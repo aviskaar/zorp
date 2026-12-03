@@ -259,7 +259,20 @@ resulting artifact, deliver it in the right form.
   against the workspace before it or its directory is made. `GET
   /api/code/file` checks the path after canonicalization, the way
   `artifacts::resolve` does, and serves only files the index read, so it is
-  not a second door to the workspace. Run `cargo test -p zorp-code-intel`
+  not a second door to the workspace. `POST /api/code/explain` (#364) keeps
+  two parts apart: `facts`, built by `Index::facts` in code from the index
+  and the file (refused as stale if the file changed since indexing), and
+  `reading`, a model's JSON over those facts, labelled `authored_by: model`.
+  The facts go to the model fenced with a per-call nonce in a `user`
+  message, the shape `title` uses, and a reply that is not the asked-for
+  JSON is a 502, never a partial explanation. The model comes from
+  `SettingsState::model_for`, so it can be remote, and
+  `GET /api/code/explain/target` names the model, host and whether it is on
+  this machine (`zorp_loopback::LoopbackUrl::parse`) before anything is
+  sent. Readings are cached in `explanations` in `code.db`, keyed on the
+  symbol's hash, the facts hash and the model, and nothing that decides
+  reads that table; `zorp-web/tests/code_explain.rs` pins it on the source
+  of recall, memory, titling, dreams and the detectors. Run `cargo test -p zorp-code-intel`
   and `cargo test -p zorp-web --features code` whenever it changes, and read
   `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
 - `zorp-search/` is zorp's own web search capability: a

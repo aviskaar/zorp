@@ -137,6 +137,12 @@ mod handlers {
     pub async fn impact() -> Response {
         absent()
     }
+    pub async fn explain() -> Response {
+        absent()
+    }
+    pub async fn explain_target() -> Response {
+        absent()
+    }
 }
 
 #[cfg(feature = "code")]
@@ -621,6 +627,182 @@ mod handlers {
             Ok(impact_json(index.impact(&id, q.depth).map_err(internal)?))
         })
         .await
+    }
+
+    #[derive(Deserialize)]
+    pub struct ExplainBody {
+        symbol: String,
+        connection: Option<String>,
+        model: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    pub struct TargetQuery {
+        connection: Option<String>,
+        model: Option<String>,
+    }
+
+    /// The model an explanation would use, and where it would send the code.
+    fn target(
+        state: &AppState,
+        connection: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<crate::settings::EffectiveModel, Response> {
+        let resolved = state
+            .settings
+            .lock()
+            .unwrap()
+            .model_for(connection, model)
+            .map_err(|e| refuse(StatusCode::BAD_REQUEST, e))?;
+        if !resolved.configured || resolved.model.trim().is_empty() {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                "no model is configured; pick one in Settings",
+            ));
+        }
+        Ok(resolved)
+    }
+
+    fn model_json(m: &crate::settings::EffectiveModel) -> Value {
+        json!({
+            "id": m.model,
+            "host": crate::code_explain::host_of(&m.base_url),
+            "on_this_machine": crate::code_explain::on_this_machine(&m.base_url),
+        })
+    }
+
+    /// `GET /api/code/explain/target`: which model and host pressing
+    /// Explain would send the code to, asked before anything is sent.
+    pub async fn explain_target(
+        State(state): State<AppState>,
+        Query(q): Query<TargetQuery>,
+    ) -> Response {
+        let resolved = match target(&state, q.connection.as_deref(), q.model.as_deref()) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        // `on_this_machine` may resolve a host name, so off the async thread.
+        match tokio::task::spawn_blocking(move || model_json(&resolved)).await {
+            Ok(v) => axum::Json(json!({ "model": v })).into_response(),
+            Err(e) => internal(e),
+        }
+    }
+
+    /// `POST /api/code/explain`: the facts code built about one symbol, and
+    /// a model's reading of them, kept apart and labelled.
+    pub async fn explain(
+        State(state): State<AppState>,
+        axum::Json(body): axum::Json<ExplainBody>,
+    ) -> Response {
+        let id = match checked(&body.symbol) {
+            Ok(id) => id,
+            Err(r) => return r,
+        };
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        if state.code_index.running() {
+            return refuse(
+                StatusCode::CONFLICT,
+                "the index is being refreshed; explain once it finishes",
+            );
+        }
+        let resolved = match target(&state, body.connection.as_deref(), body.model.as_deref()) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        let joined = tokio::task::spawn_blocking(move || -> Result<Value, Response> {
+            let index = open()?;
+            let facts = match index.facts(&root, &id) {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    return Err(refuse(
+                        StatusCode::NOT_FOUND,
+                        "no such symbol in this workspace",
+                    ))
+                }
+                Err(e @ zorp_code_intel::Error::Stale(_)) => {
+                    return Err(refuse(StatusCode::CONFLICT, e.to_string()))
+                }
+                Err(e) => return Err(internal(e)),
+            };
+            let model = model_json(&resolved);
+            let host = model["host"].as_str().unwrap_or_default().to_string();
+            let facts_text = facts.render();
+            let facts_json = json!({
+                "authored_by": "code",
+                "symbol": symbol_json(&facts.symbol),
+                "source": facts.source,
+                "source_truncated": facts.source_truncated,
+                "callers": links_json(facts.callers.clone()),
+                "callees": links_json(facts.callees.clone()),
+                "importers": links_json(facts.importers.clone()),
+                "impact": impact_json(facts.impact.clone()),
+                "text": facts_text,
+            });
+            let answer = |reading: Value, cached: bool, created_at: i64| {
+                json!({
+                    "facts": facts_json,
+                    "reading": {
+                        "authored_by": "model",
+                        "fields": reading,
+                        "created_at": created_at,
+                    },
+                    "model": model,
+                    "cached": cached,
+                })
+            };
+            if let Some(hit) = index
+                .cached_reading(&root, &id, &facts, &resolved.model)
+                .map_err(internal)?
+            {
+                // Stored by this route after it passed `parse_reading`, so a
+                // row that no longer parses is treated as absent.
+                if let Ok(reading) = serde_json::from_str::<Value>(&hit.reading_model_authored) {
+                    return Ok(answer(reading, true, hit.created_at));
+                }
+            }
+            let url = zorp_agent::join_url(&resolved.base_url, resolved.provider.path_suffix());
+            let client = zorp_agent::HttpModel {
+                url,
+                api_key: resolved.api_key.clone(),
+                model: resolved.model.clone(),
+                provider: resolved.provider,
+                max_tokens: Some(crate::code_explain::MAX_TOKENS),
+            }
+            .with_default_reasoning_mode(None);
+            let reply = zorp_agent::Model::complete(
+                &client,
+                &crate::code_explain::prompt(&facts_text),
+                &[],
+            )
+            .map_err(|e| {
+                refuse(
+                    StatusCode::BAD_GATEWAY,
+                    format!("the model call failed: {e}"),
+                )
+            })?;
+            let reading = crate::code_explain::parse_reading(&reply.content)
+                .map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
+            let created_at = index
+                .store_reading(
+                    &root,
+                    &id,
+                    &facts,
+                    &resolved.model,
+                    &host,
+                    &reading.to_string(),
+                )
+                .map_err(internal)?;
+            Ok(answer(reading, false, created_at))
+        })
+        .await;
+        match joined {
+            Ok(Ok(v)) => axum::Json(v).into_response(),
+            Ok(Err(r)) => r,
+            Err(e) => internal(e),
+        }
     }
 }
 
