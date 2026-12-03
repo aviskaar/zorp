@@ -225,6 +225,8 @@ fn api_router(state: AppState) -> Router {
             get(crate::code::importers),
         )
         .route("/api/code/symbols/:id/impact", get(crate::code::impact))
+        .route("/api/code/explain", post(crate::code::explain))
+        .route("/api/code/explain/target", get(crate::code::explain_target))
         .route("/api/artifacts", get(list_artifacts))
         .route("/api/artifacts/raw", get(read_artifact))
         // Custom emoji a person adds, as files in the config directory. The

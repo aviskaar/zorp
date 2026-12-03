@@ -25,6 +25,7 @@
 //! has already checked the root.
 
 mod extract;
+mod facts;
 mod resolve;
 mod schema;
 mod walk;
@@ -35,6 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use extract::Language;
+pub use facts::{CachedReading, Facts, FACT_IMPACT_DEPTH, FACT_LINKS, FACT_SOURCE_LINES};
 
 /// Files over this size are skipped and recorded, never parsed.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -61,6 +63,11 @@ pub enum Error {
     },
     NotADirectory(PathBuf),
     BadSymbolId,
+    /// The file a symbol came from is not what was indexed: it changed,
+    /// moved, or no longer resolves under the root. Its line numbers no
+    /// longer match the graph's, so nothing is read from it until the next
+    /// refresh.
+    Stale(String),
 }
 
 impl std::fmt::Display for Error {
@@ -76,6 +83,10 @@ impl std::fmt::Display for Error {
             ),
             Error::NotADirectory(p) => write!(f, "{} is not a directory", p.display()),
             Error::BadSymbolId => write!(f, "not a symbol id"),
+            Error::Stale(p) => write!(
+                f,
+                "{p} changed since it was indexed; refresh the index to read it"
+            ),
         }
     }
 }
@@ -525,7 +536,7 @@ impl Index {
         Ok(canonical)
     }
 
-    fn root_id(&self, root: &Path) -> Result<Option<i64>, Error> {
+    pub(crate) fn root_id(&self, root: &Path) -> Result<Option<i64>, Error> {
         let root = Self::canonical_root(root)?;
         Ok(self
             .conn

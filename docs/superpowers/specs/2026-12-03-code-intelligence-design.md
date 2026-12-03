@@ -184,6 +184,7 @@ With no workspace chosen, 409 `no workspace chosen`.
 | `GET /api/code/symbols/:id/importers` | for a module | same row shape |
 | `GET /api/code/symbols/:id/impact?depth=` | reverse reachability | paths with `certain` or `possible` |
 | `POST /api/code/explain` | explain one symbol (#364) | body `{ symbol, connection?, model? }` |
+| `GET /api/code/explain/target?connection=&model=` | the model and host Explain would send to, and `on_this_machine` (#364) | sends nothing |
 
 `GET /api/capabilities` gains `code: { available, reason }`, observed
 rather than re-derived. `GET /api/data` and `zorp-agent data` list the index

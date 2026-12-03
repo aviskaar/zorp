@@ -92,7 +92,22 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              )
          );
          CREATE INDEX IF NOT EXISTS edges_by_from ON edges(from_symbol);
-         CREATE INDEX IF NOT EXISTS edges_by_to ON edges(to_symbol);",
+         CREATE INDEX IF NOT EXISTS edges_by_to ON edges(to_symbol);
+         -- A model's reading of one symbol, written over a facts block code
+         -- assembled. Model-authored, and the column says so in its name.
+         -- Nothing in this crate reads it to decide anything; it is handed
+         -- back only when both hashes still match what it was written about.
+         CREATE TABLE IF NOT EXISTS explanations (
+             root_id     INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             symbol_id   TEXT NOT NULL,
+             model       TEXT NOT NULL,
+             symbol_hash TEXT NOT NULL,
+             facts_hash  TEXT NOT NULL,
+             host        TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             reading_model_authored TEXT NOT NULL,
+             PRIMARY KEY (root_id, symbol_id, model)
+         );",
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
