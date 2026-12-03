@@ -571,3 +571,32 @@ fn listings_say_when_they_were_cut() {
         .unwrap();
     assert_eq!(page.rows.len(), 1);
 }
+
+/// `_` and `%` in a name are literal characters, not wildcards. Stripping
+/// them made every snake_case search come back empty.
+#[test]
+fn a_name_search_takes_underscores_and_percents_literally() {
+    let f = fixture();
+    let mut index = Index::open(&f.db).unwrap();
+    index.refresh(&f.root, |_| {}).unwrap();
+    let search = |name: &str| -> Vec<String> {
+        index
+            .symbols(
+                &f.root,
+                &SymbolQuery {
+                    name: Some(name.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    };
+    assert_eq!(search("parse_all"), vec!["parse_all"]);
+    assert_eq!(search("e_a"), vec!["parse_all"]);
+    // As wildcards, `_` would match any one character and `%` anything.
+    assert!(search("_").iter().all(|n| n.contains('_')), "{:?}", search("_"));
+    assert!(search("%").is_empty(), "{:?}", search("%"));
+}
