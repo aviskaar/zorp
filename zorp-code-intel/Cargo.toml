@@ -1,0 +1,23 @@
+[package]
+name        = "zorp-code-intel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Read-only code index for zorp: tree-sitter symbols and edges in SQLite."
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Depends on no other workspace member, like zorp-search and zorp-skill. It
+# reads files and nothing else: no process, no network. See ADR 0154.
+[dependencies]
+tree-sitter        = { workspace = true }
+tree-sitter-rust   = { workspace = true }
+tree-sitter-python = { workspace = true }
+rusqlite           = { workspace = true }
+sha2               = { workspace = true }
+ignore             = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

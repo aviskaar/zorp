@@ -1,0 +1,73 @@
+//! The index file's tables. One file holds every indexed root, keyed by its
+//! canonical path, so indexing a second workspace leaves the first intact.
+//! Every table here is reproducible from the source alone.
+
+use rusqlite::Connection;
+
+pub const VERSION: i64 = 1;
+
+pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS meta (
+             key   TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS roots (
+             id           INTEGER PRIMARY KEY,
+             path         TEXT NOT NULL UNIQUE,
+             refreshed_at INTEGER NOT NULL DEFAULT 0,
+             generation   INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS files (
+             root_id          INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             path             TEXT NOT NULL,
+             language         TEXT NOT NULL,
+             content_hash     TEXT NOT NULL,
+             size             INTEGER NOT NULL,
+             has_parse_errors INTEGER NOT NULL,
+             generation       INTEGER NOT NULL,
+             PRIMARY KEY (root_id, path)
+         );
+         CREATE TABLE IF NOT EXISTS problems (
+             root_id INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             path    TEXT NOT NULL,
+             kind    TEXT NOT NULL,
+             detail  TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS problems_by_path ON problems(root_id, path);
+         CREATE TABLE IF NOT EXISTS symbols (
+             id             TEXT PRIMARY KEY,
+             root_id        INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             path           TEXT NOT NULL,
+             language       TEXT NOT NULL,
+             kind           TEXT NOT NULL,
+             name           TEXT NOT NULL,
+             qualified_name TEXT NOT NULL,
+             container      TEXT,
+             signature      TEXT NOT NULL,
+             start_line     INTEGER NOT NULL,
+             end_line       INTEGER NOT NULL,
+             content_hash   TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS symbols_by_path ON symbols(root_id, path);
+         CREATE INDEX IF NOT EXISTS symbols_by_name ON symbols(root_id, name);
+         CREATE TABLE IF NOT EXISTS raw_edges (
+             root_id     INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             from_symbol TEXT NOT NULL,
+             kind        TEXT NOT NULL,
+             target      TEXT NOT NULL,
+             written     TEXT NOT NULL,
+             path        TEXT NOT NULL,
+             line        INTEGER NOT NULL,
+             col         INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS raw_edges_by_path ON raw_edges(root_id, path);
+         CREATE INDEX IF NOT EXISTS raw_edges_by_from ON raw_edges(from_symbol);",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
+        [VERSION.to_string()],
+    )?;
+    Ok(())
+}

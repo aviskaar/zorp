@@ -4622,6 +4622,37 @@ mod tests {
         }
     }
 
+    /// Indexing a workspace's code is a person's decision (ADR 0154).
+    ///
+    /// The code index reads a whole tree and writes a database beside the
+    /// session store. A person presses Index; no model starts, refreshes or
+    /// deletes one. The read-only code tools that come later (#363) answer
+    /// questions from an index somebody already built and never build one.
+    #[test]
+    fn no_tool_starts_a_code_index() {
+        let a = agent(Scripted::new(vec![])).register_builtins_filtered(None);
+        let names = a.tool_names();
+        for forbidden in [
+            "code_index",
+            "index_code",
+            "index_workspace",
+            "start_code_index",
+            "refresh_code_index",
+            "reindex_code",
+            "delete_code_index",
+            "clear_code_index",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == forbidden),
+                "{forbidden} is registered as a tool: {names:?}"
+            );
+        }
+        assert!(
+            !names.iter().any(|n| n.contains("code_index")),
+            "a tool reaches the code index: {names:?}"
+        );
+    }
+
     /// Training a model on this machine is a person's decision.
     ///
     /// Developer mode installs a Python environment, starts a pretraining
