@@ -2,8 +2,10 @@
 //!
 //! This crate walks a directory, parses Rust and Python with tree-sitter,
 //! and stores what it found: files, symbols and the raw call and import
-//! edges, as written. Resolving those edges into a graph is a separate step
-//! (#361). Everything is decided in code; no model is involved.
+//! edges, as written, then resolves those edges into a call and import
+//! graph: callers, callees, importers and impact. Everything is decided in
+//! code; no model is involved. An edge the source does not settle stays
+//! `unresolved` with its reason, and is never reported as resolved.
 //!
 //! Three rules hold the whole thing up (ADR 0154):
 //!
@@ -23,6 +25,7 @@
 //! has already checked the root.
 
 mod extract;
+mod resolve;
 mod schema;
 mod walk;
 
@@ -38,6 +41,13 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// The most rows a listing returns before it says it was truncated.
 pub const DEFAULT_LIMIT: usize = 200;
+
+/// How many callers deep impact goes unless asked otherwise.
+pub const DEFAULT_IMPACT_DEPTH: usize = 3;
+/// The deepest impact goes, whatever is asked.
+pub const MAX_IMPACT_DEPTH: usize = 6;
+/// The most paths impact returns before it says it was truncated.
+pub const MAX_IMPACT_PATHS: usize = 500;
 
 #[derive(Debug)]
 pub enum Error {
@@ -164,6 +174,9 @@ pub struct Report {
     pub removed: usize,
     /// Problems recorded across the root after this refresh.
     pub problems: usize,
+    /// Whether the graph was recomputed. It is skipped when no file and no
+    /// `Cargo.toml` changed, because then nothing it reads did either.
+    pub resolved: bool,
 }
 
 /// Progress during a refresh, for a status line.
@@ -181,6 +194,7 @@ pub struct Status {
     pub files: usize,
     pub symbols: usize,
     pub raw_edges: usize,
+    pub edges: usize,
     pub problems: usize,
 }
 
@@ -306,6 +320,121 @@ pub struct RawEdge {
     pub path: String,
     pub line: u32,
     pub column: u32,
+}
+
+/// Whether the source settles what an edge points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Resolved,
+    Unresolved,
+}
+
+impl Resolution {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Resolution::Resolved => "resolved",
+            Resolution::Unresolved => "unresolved",
+        }
+    }
+}
+
+/// Why an edge is unresolved. See `resolve.rs` for what each one means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reason {
+    NameOnly,
+    TraitObject,
+    Dynamic,
+    External,
+    Macro,
+}
+
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::NameOnly => "name_only",
+            Reason::TraitObject => "trait_object",
+            Reason::Dynamic => "dynamic",
+            Reason::External => "external",
+            Reason::Macro => "macro",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Reason> {
+        Some(match s {
+            "name_only" => Reason::NameOnly,
+            "trait_object" => Reason::TraitObject,
+            "dynamic" => Reason::Dynamic,
+            "external" => Reason::External,
+            "macro" => Reason::Macro,
+            _ => return None,
+        })
+    }
+}
+
+/// One edge of the graph, with its evidence: where it is written, and
+/// whether the source settles what it points at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub from: SymbolId,
+    /// The target, when there is one. An unresolved edge may still name a
+    /// candidate; that does not make it resolved.
+    pub to: Option<SymbolId>,
+    pub kind: RawEdgeKind,
+    pub resolution: Resolution,
+    /// Set exactly when `resolution` is `Unresolved`.
+    pub reason: Option<Reason>,
+    pub written: String,
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// An edge and the symbol at its other end: the caller for `callers`, the
+/// callee for `callees`. `None` when the edge names nothing in the index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub edge: Edge,
+    pub symbol: Option<SymbolRow>,
+}
+
+/// Whether every hop of an impact path is resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Certainty {
+    Certain,
+    Possible,
+}
+
+impl Certainty {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Certainty::Certain => "certain",
+            Certainty::Possible => "possible",
+        }
+    }
+}
+
+/// One step outward from the changed symbol: `symbol` calls the previous
+/// hop's symbol (or the changed one, for the first hop) through `edge`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hop {
+    pub symbol: SymbolRow,
+    pub edge: Edge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImpactPath {
+    pub hops: Vec<Hop>,
+    /// `Possible` when any hop is unresolved.
+    pub certainty: Certainty,
+}
+
+/// What a change to one symbol can reach through its callers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Impact {
+    /// The depth actually used, after clamping.
+    pub depth: usize,
+    pub paths: Vec<ImpactPath>,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -525,6 +654,40 @@ impl Index {
                 params![root_id, p.path, p.kind.as_str(), p.detail],
             )?;
         }
+        let crates_before: Vec<(String, Option<String>)> = {
+            let mut stmt =
+                tx.prepare("SELECT dir, name FROM crates WHERE root_id = ?1 ORDER BY dir")?;
+            let rows = stmt
+                .query_map(params![root_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            rows
+        };
+        let crates_now: Vec<(String, Option<String>)> = walked
+            .manifests
+            .iter()
+            .map(|m| (m.dir.clone(), m.name.clone()))
+            .collect();
+        let first_time = generation == 1;
+        if report.indexed > 0 || report.removed > 0 || crates_before != crates_now || first_time {
+            tx.execute("DELETE FROM crates WHERE root_id = ?1", params![root_id])?;
+            for (dir, name) in &crates_now {
+                tx.execute(
+                    "INSERT INTO crates (root_id, dir, name) VALUES (?1, ?2, ?3)",
+                    params![root_id, dir, name],
+                )?;
+            }
+            let manifests: Vec<resolve::Manifest<'_>> = crates_now
+                .iter()
+                .filter_map(|(dir, name)| {
+                    name.as_deref().map(|name| resolve::Manifest { dir, name })
+                })
+                .collect();
+            // The graph is recomputed for the whole root: a change in one
+            // file can change what a name in another resolves to.
+            resolve::resolve(&tx, root_id, &manifests)?;
+            report.resolved = true;
+        }
+
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -565,6 +728,7 @@ impl Index {
             files: count("files")?,
             symbols: count("symbols")?,
             raw_edges: count("raw_edges")?,
+            edges: count("edges")?,
             problems: count("problems")?,
         }))
     }
@@ -687,22 +851,195 @@ impl Index {
         Ok(rows)
     }
 
-    /// The underlying connection, for the resolver in this crate.
-    #[allow(dead_code)]
-    pub(crate) fn conn(&self) -> &Connection {
-        &self.conn
+    /// What a symbol calls, in source order, resolved or not.
+    pub fn callees(&self, id: &SymbolId, limit: Option<usize>) -> Result<Page<Link>, Error> {
+        self.links(
+            "from_symbol = ?1 AND kind != 'import'",
+            "to_symbol",
+            id,
+            limit,
+        )
+    }
+
+    /// Who calls a symbol: resolved callers first, then the unresolved
+    /// edges that name it as a candidate.
+    pub fn callers(&self, id: &SymbolId, limit: Option<usize>) -> Result<Page<Link>, Error> {
+        self.links(
+            "to_symbol = ?1 AND kind != 'import'",
+            "from_symbol",
+            id,
+            limit,
+        )
+    }
+
+    /// Which modules import a module.
+    pub fn importers(&self, id: &SymbolId, limit: Option<usize>) -> Result<Page<Link>, Error> {
+        self.links(
+            "to_symbol = ?1 AND kind = 'import'",
+            "from_symbol",
+            id,
+            limit,
+        )
+    }
+
+    fn links(
+        &self,
+        filter: &str,
+        other: &str,
+        id: &SymbolId,
+        limit: Option<usize>,
+    ) -> Result<Page<Link>, Error> {
+        let limit = limit.unwrap_or(DEFAULT_LIMIT).max(1);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {EDGE_COLUMNS}, {other} FROM edges WHERE {filter}
+             ORDER BY resolution = 'unresolved', path, line, col, rowid
+             LIMIT ?2"
+        ))?;
+        let rows = stmt
+            .query_map(params![id.as_str(), (limit + 1) as i64], |r| {
+                Ok((edge_row(r)?, r.get::<_, Option<String>>(10)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let truncated = rows.len() > limit;
+        let mut out = Vec::new();
+        for (edge, other) in rows.into_iter().take(limit) {
+            let symbol = match other {
+                Some(o) => self.symbol(&SymbolId(o))?,
+                None => None,
+            };
+            out.push(Link { edge, symbol });
+        }
+        Ok(Page {
+            rows: out,
+            truncated,
+        })
+    }
+
+    /// Reverse reachability over callers: every chain of callers up to
+    /// `depth` (3 by default, 6 at most) that leads to `id`. A chain never
+    /// visits a symbol twice, so a cycle ends it rather than looping. A
+    /// caller that calls the same symbol on several lines is one hop, using
+    /// its resolved edge when it has one.
+    pub fn impact(&self, id: &SymbolId, depth: Option<usize>) -> Result<Impact, Error> {
+        let depth = depth
+            .unwrap_or(DEFAULT_IMPACT_DEPTH)
+            .clamp(1, MAX_IMPACT_DEPTH);
+        let mut paths = Vec::new();
+        let mut truncated = false;
+        let mut on_path = vec![id.clone()];
+        let mut hops = Vec::new();
+        self.walk_callers(
+            id,
+            depth,
+            &mut on_path,
+            &mut hops,
+            &mut paths,
+            &mut truncated,
+        )?;
+        Ok(Impact {
+            depth,
+            paths,
+            truncated,
+        })
+    }
+
+    fn walk_callers(
+        &self,
+        id: &SymbolId,
+        depth: usize,
+        on_path: &mut Vec<SymbolId>,
+        hops: &mut Vec<Hop>,
+        paths: &mut Vec<ImpactPath>,
+        truncated: &mut bool,
+    ) -> Result<(), Error> {
+        let mut best: Vec<(SymbolId, Edge)> = Vec::new();
+        for link in self.callers(id, Some(usize::MAX / 2))?.rows {
+            let caller = link.edge.from.clone();
+            match best.iter_mut().find(|(c, _)| *c == caller) {
+                Some((_, e)) => {
+                    if e.resolution == Resolution::Unresolved
+                        && link.edge.resolution == Resolution::Resolved
+                    {
+                        *e = link.edge;
+                    }
+                }
+                None => best.push((caller, link.edge)),
+            }
+        }
+        for (caller, edge) in best {
+            if on_path.contains(&caller) {
+                continue;
+            }
+            if paths.len() >= MAX_IMPACT_PATHS {
+                *truncated = true;
+                return Ok(());
+            }
+            let Some(symbol) = self.symbol(&caller)? else {
+                continue;
+            };
+            hops.push(Hop { symbol, edge });
+            let certainty = if hops
+                .iter()
+                .all(|h| h.edge.resolution == Resolution::Resolved)
+            {
+                Certainty::Certain
+            } else {
+                Certainty::Possible
+            };
+            paths.push(ImpactPath {
+                hops: hops.clone(),
+                certainty,
+            });
+            if hops.len() < depth {
+                on_path.push(caller.clone());
+                self.walk_callers(&caller, depth, on_path, hops, paths, truncated)?;
+                on_path.pop();
+            }
+            hops.pop();
+        }
+        Ok(())
     }
 }
 
 /// Remove every row one file contributed.
 fn forget_file(tx: &rusqlite::Transaction<'_>, root_id: i64, path: &str) -> Result<(), Error> {
-    for table in ["files", "symbols", "raw_edges", "problems"] {
+    for table in ["files", "symbols", "raw_edges", "edges", "problems"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE root_id = ?1 AND path = ?2"),
             params![root_id, path],
         )?;
     }
     Ok(())
+}
+
+const EDGE_COLUMNS: &str =
+    "from_symbol, to_symbol, kind, resolution, reason, written, path, line, col, rowid";
+
+fn edge_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Edge> {
+    let reason: Option<String> = r.get(4)?;
+    let reason = reason.as_deref().and_then(Reason::parse);
+    // Read from the reason, which the table's CHECK ties to the stored
+    // resolution, so a row can only come back resolved with no reason.
+    let resolution = if r.get::<_, String>(3)? == "resolved" && reason.is_none() {
+        Resolution::Resolved
+    } else {
+        Resolution::Unresolved
+    };
+    Ok(Edge {
+        from: SymbolId(r.get(0)?),
+        to: r.get::<_, Option<String>>(1)?.map(SymbolId),
+        kind: RawEdgeKind::parse(&r.get::<_, String>(2)?),
+        resolution,
+        reason: if resolution == Resolution::Unresolved {
+            reason.or(Some(Reason::NameOnly))
+        } else {
+            None
+        },
+        written: r.get(5)?,
+        path: r.get(6)?,
+        line: r.get::<_, i64>(7)? as u32,
+        column: r.get::<_, i64>(8)? as u32,
+    })
 }
 
 const SYMBOL_COLUMNS: &str = "id, path, language, kind, name, qualified_name, container, \

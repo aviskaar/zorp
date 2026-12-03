@@ -26,14 +26,24 @@ pub struct Found {
     pub language: Language,
 }
 
+/// A Rust crate found by reading a `Cargo.toml` as text.
+pub struct Manifest {
+    /// The directory holding it, relative to the root; empty for the root.
+    pub dir: String,
+    /// `[package] name`, or `None` for a workspace manifest with no package.
+    pub name: Option<String>,
+}
+
 pub struct Walked {
     pub files: Vec<Found>,
     pub problems: Vec<Problem>,
+    pub manifests: Vec<Manifest>,
 }
 
 pub fn walk(root: &Path) -> Walked {
     let mut files = Vec::new();
     let mut problems = Vec::new();
+    let mut manifests = Vec::new();
     let walker = ignore::WalkBuilder::new(root)
         .hidden(true)
         .git_ignore(true)
@@ -89,6 +99,16 @@ pub fn walk(root: &Path) -> Walked {
         if !file_type.is_file() {
             continue;
         }
+        if entry.file_name() == "Cargo.toml" {
+            if let Read::Text(text) = read(path) {
+                let dir = path.parent().map(|d| relative(root, d)).unwrap_or_default();
+                manifests.push(Manifest {
+                    dir,
+                    name: package_name(&text),
+                });
+            }
+            continue;
+        }
         let Some(language) = path
             .extension()
             .and_then(|e| e.to_str())
@@ -104,7 +124,43 @@ pub fn walk(root: &Path) -> Walked {
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     problems.sort_by(|a, b| a.path.cmp(&b.path));
-    Walked { files, problems }
+    manifests.sort_by(|a, b| a.dir.cmp(&b.dir));
+    Walked {
+        files,
+        problems,
+        manifests,
+    }
+}
+
+/// `name` under `[package]`, read as text. Nothing is run: not cargo, not
+/// a build script, not a TOML parser that could be asked to do more.
+pub fn package_name(text: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("name") else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"').trim_matches('\'');
+        if !value.is_empty()
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 /// What reading one found file gave.

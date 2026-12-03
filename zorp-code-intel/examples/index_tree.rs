@@ -25,7 +25,7 @@ fn main() {
     }
     let status = index.status(&root).unwrap().unwrap();
     println!(
-        "files {} symbols {} raw edges {} problems {}",
-        status.files, status.symbols, status.raw_edges, status.problems
+        "files {} symbols {} raw edges {} edges {} problems {}",
+        status.files, status.symbols, status.raw_edges, status.edges, status.problems
     );
 }

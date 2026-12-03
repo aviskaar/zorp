@@ -63,7 +63,36 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              col         INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS raw_edges_by_path ON raw_edges(root_id, path);
-         CREATE INDEX IF NOT EXISTS raw_edges_by_from ON raw_edges(from_symbol);",
+         CREATE INDEX IF NOT EXISTS raw_edges_by_from ON raw_edges(from_symbol);
+         CREATE TABLE IF NOT EXISTS crates (
+             root_id INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             dir     TEXT NOT NULL,
+             name    TEXT
+         );
+         CREATE TABLE IF NOT EXISTS edges (
+             root_id     INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             from_symbol TEXT NOT NULL,
+             to_symbol   TEXT,
+             kind        TEXT NOT NULL,
+             resolution  TEXT NOT NULL,
+             reason      TEXT,
+             written     TEXT NOT NULL,
+             path        TEXT NOT NULL,
+             line        INTEGER NOT NULL,
+             col         INTEGER NOT NULL,
+             -- A resolved edge names its target and gives no reason. An
+             -- unresolved one always says why. Nothing can store a row that
+             -- is both, so nothing can read one back as resolved. A CHECK
+             -- that evaluates to NULL passes, hence the explicit IS NOT NULL.
+             CHECK (
+                 (resolution = 'resolved' AND reason IS NULL AND to_symbol IS NOT NULL)
+                 OR (resolution = 'unresolved'
+                     AND reason IS NOT NULL
+                     AND reason IN ('name_only', 'trait_object', 'dynamic', 'external', 'macro'))
+             )
+         );
+         CREATE INDEX IF NOT EXISTS edges_by_from ON edges(from_symbol);
+         CREATE INDEX IF NOT EXISTS edges_by_to ON edges(to_symbol);",
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",

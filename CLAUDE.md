@@ -244,7 +244,13 @@ resulting artifact, deliver it in the right form.
   it indexes is refused; a test hashes the tree before and after. Nothing is
   dropped silently: a file too large, unreadable, not UTF-8, a symlink
   leaving the root, or one with parse errors is a recorded problem. A symbol
-  id is a format-checked lookup key and never joined onto a path. And no
+  id is a format-checked lookup key and never joined onto a path. The
+  graph (callers, callees, importers, impact) is resolved in code from what
+  the source says; an edge it cannot settle stays `unresolved` with a reason
+  (`name_only`, `trait_object`, `dynamic`, `external`, `macro`) and a CHECK
+  constraint on `edges` refuses a row that claims both, so nothing can read
+  one back as resolved. An impact path through an unresolved hop is
+  `possible`, never `certain`. And no
   model tool starts, refreshes or deletes an index;
   `no_tool_starts_a_code_index` in `agent.rs` says so. Run `cargo test -p
   zorp-code-intel` whenever it changes, and read
