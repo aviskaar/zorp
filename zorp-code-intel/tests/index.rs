@@ -571,3 +571,36 @@ fn listings_say_when_they_were_cut() {
         .unwrap();
     assert_eq!(page.rows.len(), 1);
 }
+
+#[test]
+fn the_location_check_runs_before_anything_exists() {
+    let f = fixture();
+    // Not yet created, two directories deep inside the root.
+    let inside = f.root.join("deep/er/code.db");
+    let err = zorp_code_intel::check_location(&inside, &f.root).unwrap_err();
+    assert!(matches!(err, Error::IndexInsideRoot { .. }), "{err}");
+    assert!(!f.root.join("deep").exists());
+    zorp_code_intel::check_location(&f.db, &f.root).unwrap();
+}
+
+#[test]
+fn a_symbol_from_another_root_is_not_this_roots() {
+    let f = fixture();
+    let g = fixture();
+    let mut index = Index::open(&f.db).unwrap();
+    index.refresh(&f.root, |_| {}).unwrap();
+    index.refresh(&g.root, |_| {}).unwrap();
+    let theirs = find(&index, &g.root, "Parser::parse");
+    assert!(index.symbol_in(&g.root, &theirs.id).unwrap().is_some());
+    assert!(index.symbol_in(&f.root, &theirs.id).unwrap().is_none());
+}
+
+#[test]
+fn the_content_hash_matches_what_was_indexed() {
+    let f = fixture();
+    let mut index = Index::open(&f.db).unwrap();
+    index.refresh(&f.root, |_| {}).unwrap();
+    let row = index.file(&f.root, "src/lib.rs").unwrap().unwrap();
+    assert_eq!(row.content_hash, zorp_code_intel::content_hash(RUST));
+    assert!(index.file(&f.root, "nope.rs").unwrap().is_none());
+}

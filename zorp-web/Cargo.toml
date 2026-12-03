@@ -49,6 +49,13 @@ memory = ["zorp-agent/memory", "recall"]
 # Browser voice transcription through a local Qwen3-ASR runtime. The route
 # shape exists without this feature and explains that it is off.
 voice = ["dep:zorp-voice"]
+# Code Intelligence (#358, ADR 0154): index the workspace's Rust and Python
+# with tree-sitter and answer callers, callees, importers and impact. Off by
+# default because it reads the whole workspace into a second database, which
+# an ordinary chat server has no reason to do. Nothing in it writes to the
+# workspace or runs anything from it. The `/api/code` routes exist either way
+# and answer 501 without it.
+code = ["dep:zorp-code-intel"]
 
 [dependencies]
 zorp-agent = { path = "../zorp-agent" }
@@ -62,6 +69,7 @@ zorp-mcp = { path = "../zorp-mcp" }
 zorp-recall = { path = "../zorp-recall", optional = true }
 zorp-track = { path = "../zorp-track", optional = true }
 zorp-voice = { path = "../zorp-voice", optional = true }
+zorp-code-intel = { path = "../zorp-code-intel", optional = true }
 zorp-train = { path = "../zorp-train", optional = true }
 sha2 = { workspace = true, optional = true }
 axum = { workspace = true }
@@ -84,6 +92,8 @@ tempfile = { workspace = true }
 # The recall tests seed and then edit a scratch session store directly, to
 # stand in for a conversation the user deleted.
 rusqlite = { workspace = true }
+# The code tests hash the workspace before and after indexing it.
+sha2 = { workspace = true }
 # `drain_request`, so a hand-rolled stub reads the whole request before it
 # replies and never closes on unread bytes.
 zorp-stub = { path = "../zorp-stub" }

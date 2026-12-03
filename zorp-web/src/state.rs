@@ -170,6 +170,9 @@ pub struct AppState {
     /// only this package/process boundary while exercising the real route.
     #[cfg(feature = "voice")]
     pub voice_bootstrap: Option<Arc<dyn crate::voice::VoiceBootstrap>>,
+    /// The one code index run this server may have going (#362). In every
+    /// build, because deleting the index is too.
+    pub code_index: Arc<crate::code::IndexJob>,
     /// Developer mode pretraining state (env, supervisor, model registry).
     #[cfg(feature = "train")]
     pub dev_state: Option<Arc<crate::train::DevState>>,

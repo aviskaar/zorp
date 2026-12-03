@@ -1,0 +1,421 @@
+//! Code Intelligence routes, with the `code` feature (#362, ADR 0154).
+//!
+//! What matters most here is what the routes must never do: write into the
+//! workspace, serve a file outside it, or take a symbol id as a path.
+#![cfg(feature = "code")]
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use zorp_web::state::AppState;
+
+/// `ZORP_CODE_DB` is process-wide, so these take turns.
+static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const LIB_RS: &str = "mod shapes;\nuse shapes::Circle;\n\npub fn helper() -> f64 {\n    area()\n}\n\npub fn area() -> f64 {\n    Circle { r: 1.0 }.area()\n}\n";
+const SHAPES_RS: &str =
+    "pub struct Circle {\n    pub r: f64,\n}\n\nimpl Circle {\n    pub fn area(&self) -> f64 {\n        self.r\n    }\n}\n";
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    addr: SocketAddr,
+}
+
+impl Fixture {
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("workspace")
+    }
+    fn db(&self) -> PathBuf {
+        self.dir.path().join("state/code.db")
+    }
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+}
+
+async fn fixture() -> Fixture {
+    fixture_with_db(None).await
+}
+
+/// A workspace with a small crate in it, a secret beside it that nothing
+/// served from it may reach, and a symlink pointing at that secret.
+async fn fixture_with_db(db: Option<&str>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), LIB_RS).unwrap();
+    std::fs::write(root.join("src/shapes.rs"), SHAPES_RS).unwrap();
+    std::fs::write(root.join("secret.env"), "TOKEN=hunter2\n").unwrap();
+    std::fs::write(dir.path().join("outside.rs"), "fn outside() {}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("outside.rs"), root.join("src/escape.rs")).unwrap();
+    std::fs::create_dir_all(dir.path().join("state")).unwrap();
+    let db = match db {
+        Some(rel) => root.join(rel),
+        None => dir.path().join("state/code.db"),
+    };
+    std::env::set_var("ZORP_CODE_DB", &db);
+    let addr = spawn(Some(&root)).await;
+    Fixture { dir, addr }
+}
+
+async fn spawn(root: Option<&Path>) -> SocketAddr {
+    std::env::remove_var("ZORP_WORKSPACE");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = AppState::with_token(None);
+    if let Some(root) = root {
+        state = state.with_workspace(root.to_path_buf());
+    }
+    tokio::spawn(async move {
+        axum::serve(listener, zorp_web::api::router_with_state(state))
+            .await
+            .unwrap();
+    });
+    addr
+}
+
+async fn call(method: &'static str, url: String) -> (u16, String) {
+    tokio::task::spawn_blocking(move || {
+        match ureq::AgentBuilder::new()
+            .redirects(0)
+            .build()
+            .request(method, &url)
+            .call()
+        {
+            Ok(r) => (r.status(), r.into_string().unwrap_or_default()),
+            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap_or_default()),
+            Err(e) => panic!("{method} {url}: {e}"),
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn json(method: &'static str, url: String) -> Value {
+    let (status, body) = call(method, url.clone()).await;
+    assert!(status < 300, "{method} {url} answered {status}: {body}");
+    serde_json::from_str(&body).unwrap_or_else(|e| panic!("{url}: {e}: {body}"))
+}
+
+/// Press Index and wait for it to finish.
+async fn index(f: &Fixture) -> Value {
+    let (status, body) = call("POST", f.url("/api/code/index")).await;
+    assert_eq!(status, 202, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let s = json("GET", f.url("/api/code/index/status")).await;
+        if s["running"] == false && !s["last"].is_null() {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "indexing never finished: {s}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn tree_hash(root: &Path) -> BTreeMap<PathBuf, String> {
+    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, String>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect();
+        entries.sort_by_key(|e| e.path());
+        for e in entries {
+            let p = e.path();
+            let meta = std::fs::symlink_metadata(&p).unwrap();
+            if meta.is_dir() {
+                out.insert(p.clone(), "dir".into());
+                walk(&p, out);
+            } else if meta.file_type().is_symlink() {
+                out.insert(
+                    p.clone(),
+                    format!("link {}", std::fs::read_link(&p).unwrap().display()),
+                );
+            } else {
+                out.insert(
+                    p.clone(),
+                    format!("{:x}", Sha256::digest(std::fs::read(&p).unwrap())),
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, &mut out);
+    out
+}
+
+async fn symbol_id(f: &Fixture, name: &str, path: &str) -> String {
+    let v = json(
+        "GET",
+        f.url(&format!("/api/code/symbols?q={name}&path={path}")),
+    )
+    .await;
+    v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {v}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn indexing_through_the_route_leaves_the_workspace_byte_identical() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    let before = tree_hash(&f.root());
+    let status = index(&f).await;
+    assert_eq!(status["last"]["error"], Value::Null, "{status}");
+    assert_eq!(status["index"]["files"], 2, "{status}");
+    // Pressing it again refreshes, and still writes nothing in the tree.
+    let again = index(&f).await;
+    assert_eq!(again["last"]["report"]["unchanged"], 2, "{again}");
+    json("GET", f.url("/api/code/files")).await;
+    json("GET", f.url("/api/code/file?path=src/lib.rs")).await;
+    assert_eq!(before, tree_hash(&f.root()));
+    assert!(f.db().exists());
+}
+
+#[tokio::test]
+async fn every_route_answers() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    index(&f).await;
+
+    let files = json("GET", f.url("/api/code/files")).await;
+    let paths: Vec<&str> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["src/lib.rs", "src/shapes.rs"]);
+    // The escaping symlink is a problem the page can show, not a file.
+    assert!(files["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["path"] == "src/escape.rs" && p["kind"] == "symlink_outside"));
+
+    let file = json("GET", f.url("/api/code/file?path=src/lib.rs")).await;
+    assert_eq!(file["text"], LIB_RS);
+    assert_eq!(file["stale"], false);
+
+    let area = symbol_id(&f, "area", "src/shapes.rs").await;
+    let one = json("GET", f.url(&format!("/api/code/symbols/{area}"))).await;
+    assert_eq!(one["qualified_name"], "Circle::area");
+    assert_eq!(one["kind"], "method");
+
+    let callers = json("GET", f.url(&format!("/api/code/symbols/{area}/callers"))).await;
+    let rows = callers["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{callers}");
+    assert_eq!(rows[0]["symbol"]["qualified_name"], "area");
+    assert_eq!(rows[0]["edge"]["resolution"], "resolved");
+    assert_eq!(rows[0]["edge"]["path"], "src/lib.rs");
+    assert_eq!(rows[0]["edge"]["line"], 9);
+    assert_eq!(callers["truncated"], false);
+
+    let lib_area = symbol_id(&f, "area", "src/lib.rs").await;
+    let callees = json(
+        "GET",
+        f.url(&format!("/api/code/symbols/{lib_area}/callees")),
+    )
+    .await;
+    assert_eq!(
+        callees["rows"][0]["symbol"]["qualified_name"],
+        "Circle::area"
+    );
+
+    let impact = json(
+        "GET",
+        f.url(&format!("/api/code/symbols/{area}/impact?depth=2")),
+    )
+    .await;
+    assert_eq!(impact["depth"], 2);
+    let paths: Vec<Vec<&str>> = impact["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            assert_eq!(p["certainty"], "certain");
+            p["hops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["symbol"]["qualified_name"].as_str().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(paths, vec![vec!["area"], vec!["area", "helper"]]);
+
+    let shapes = json(
+        "GET",
+        f.url("/api/code/symbols?kind=module&path=src/shapes.rs"),
+    )
+    .await;
+    let module = shapes["rows"][0]["id"].as_str().unwrap().to_string();
+    let importers = json(
+        "GET",
+        f.url(&format!("/api/code/symbols/{module}/importers")),
+    )
+    .await;
+    assert_eq!(importers["rows"][0]["symbol"]["qualified_name"], "lib");
+
+    let limited = json("GET", f.url("/api/code/symbols?limit=1")).await;
+    assert_eq!(limited["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(limited["truncated"], true);
+}
+
+#[tokio::test]
+async fn paths_out_of_the_workspace_are_refused() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    index(&f).await;
+    let abs = f.dir.path().join("outside.rs").display().to_string();
+    for (path, want) in [
+        ("../outside.rs", 403),
+        ("src/../../outside.rs", 403),
+        (abs.as_str(), 403),
+        ("src/escape.rs", 403),
+        // Inside the workspace, but not source the index read.
+        ("secret.env", 404),
+        ("Cargo.toml", 404),
+        ("src/missing.rs", 404),
+        ("", 400),
+    ] {
+        let (status, body) = call(
+            "GET",
+            f.url(&format!("/api/code/file?path={}", urlencode(path))),
+        )
+        .await;
+        assert_eq!(status, want, "{path:?} answered {status}: {body}");
+        assert!(
+            !body.contains("hunter2") && !body.contains("fn outside"),
+            "{body}"
+        );
+    }
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_malformed_symbol_id_is_refused_before_anything_reads_it() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    index(&f).await;
+    for bad in [
+        "..%2F..%2Fetc%2Fpasswd",
+        "ABCDEF0123456789abcdef0123456789",
+        "123",
+        "0123456789abcdef0123456789abcdeg",
+    ] {
+        for tail in ["", "/callers", "/callees", "/importers", "/impact"] {
+            let (status, body) =
+                call("GET", f.url(&format!("/api/code/symbols/{bad}{tail}"))).await;
+            assert_eq!(status, 400, "{bad}{tail}: {body}");
+        }
+    }
+    let unknown = "0".repeat(32);
+    let (status, _) = call("GET", f.url(&format!("/api/code/symbols/{unknown}"))).await;
+    assert_eq!(status, 404);
+    let (status, _) = call("GET", f.url("/api/code/symbols?kind=spaceship")).await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn with_no_workspace_every_route_says_so() {
+    let _env = ENV.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("ZORP_CODE_DB", dir.path().join("code.db"));
+    let addr = spawn(None).await;
+    let id = "0".repeat(32);
+    for (method, path) in [
+        ("POST", "/api/code/index".to_string()),
+        ("GET", "/api/code/index/status".to_string()),
+        ("GET", "/api/code/files".to_string()),
+        ("GET", "/api/code/file?path=src/lib.rs".to_string()),
+        ("GET", "/api/code/symbols?q=a".to_string()),
+        ("GET", format!("/api/code/symbols/{id}")),
+        ("GET", format!("/api/code/symbols/{id}/callers")),
+        ("GET", format!("/api/code/symbols/{id}/callees")),
+        ("GET", format!("/api/code/symbols/{id}/importers")),
+        ("GET", format!("/api/code/symbols/{id}/impact")),
+    ] {
+        let (status, body) = call(method, format!("http://{addr}{path}")).await;
+        assert_eq!(status, 409, "{method} {path}: {body}");
+        assert_eq!(body, "no workspace chosen");
+    }
+}
+
+#[tokio::test]
+async fn an_index_file_inside_the_workspace_is_refused_before_it_is_made() {
+    let _env = ENV.lock().await;
+    let f = fixture_with_db(Some(".zorp/code.db")).await;
+    let before = tree_hash(&f.root());
+    let (status, body) = call("POST", f.url("/api/code/index")).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("inside"), "{body}");
+    assert_eq!(before, tree_hash(&f.root()));
+    assert!(!f.root().join(".zorp").exists());
+}
+
+#[tokio::test]
+async fn before_an_index_exists_the_routes_say_so_and_create_nothing() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    let status = json("GET", f.url("/api/code/index/status")).await;
+    assert_eq!(status["index"], Value::Null);
+    assert_eq!(status["running"], false);
+    let (code, body) = call("GET", f.url("/api/code/files")).await;
+    assert_eq!(code, 404, "{body}");
+    assert!(body.contains("Index"), "{body}");
+    assert!(!f.db().exists(), "a read created the index file");
+}
+
+#[tokio::test]
+async fn the_index_is_listed_with_the_data_and_deleted_on_request() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    index(&f).await;
+    let data = json("GET", f.url("/api/data")).await;
+    let code = data["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["label"] == "code index")
+        .unwrap_or_else(|| panic!("{data}"))
+        .clone();
+    assert_eq!(code["exists"], true);
+    assert_eq!(code["env_var"], "ZORP_CODE_DB");
+    let before = tree_hash(&f.root());
+    let deleted = json("DELETE", f.url("/api/code/index")).await;
+    assert!(
+        !deleted["removed"].as_array().unwrap().is_empty(),
+        "{deleted}"
+    );
+    assert!(!f.db().exists());
+    assert_eq!(before, tree_hash(&f.root()));
+}
+
+#[tokio::test]
+async fn capabilities_report_code_on() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    let caps = json("GET", f.url("/api/capabilities")).await;
+    assert_eq!(caps["code"]["available"], true, "{caps}");
+}

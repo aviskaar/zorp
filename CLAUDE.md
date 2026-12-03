@@ -252,8 +252,15 @@ resulting artifact, deliver it in the right form.
   one back as resolved. An impact path through an unresolved hop is
   `possible`, never `certain`. And no
   model tool starts, refreshes or deletes an index;
-  `no_tool_starts_a_code_index` in `agent.rs` says so. Run `cargo test -p
-  zorp-code-intel` whenever it changes, and read
+  `no_tool_starts_a_code_index` in `agent.rs` says so. `zorp-web` exposes
+  it behind a non-default `code` feature at `/api/code/*`, registered in
+  every build and answering 501 without it, 409 `no workspace chosen`
+  without a workspace. A person presses Index; the index file is checked
+  against the workspace before it or its directory is made. `GET
+  /api/code/file` checks the path after canonicalization, the way
+  `artifacts::resolve` does, and serves only files the index read, so it is
+  not a second door to the workspace. Run `cargo test -p zorp-code-intel`
+  and `cargo test -p zorp-web --features code` whenever it changes, and read
   `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
 - `zorp-search/` is zorp's own web search capability: a
   `SearchProvider` trait with two providers, Tavily and a self-hosted
