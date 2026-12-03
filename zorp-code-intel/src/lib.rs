@@ -94,6 +94,41 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
+/// Refuse an index file that is, or would be, inside `root`.
+///
+/// The file may not exist yet, and neither may its directory, so the
+/// nearest ancestor that does exist is what gets canonicalized. Run it
+/// before creating anything: creating the directory and then refusing
+/// would already have written into the tree.
+pub fn check_location(db: &Path, root: &Path) -> Result<(), Error> {
+    let root = root.canonicalize()?;
+    let db = if db.is_absolute() {
+        db.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(db)
+    };
+    let mut existing = db.as_path();
+    let resolved = loop {
+        match existing.canonicalize() {
+            Ok(p) => break p,
+            Err(_) => match existing.parent() {
+                Some(parent) => existing = parent,
+                None => return Ok(()),
+            },
+        }
+    };
+    if resolved.starts_with(&root) {
+        return Err(Error::IndexInsideRoot { index: db, root });
+    }
+    Ok(())
+}
+
+/// The content hash the index records for a file's text, so a caller can
+/// tell whether what it just read is what was indexed.
+pub fn content_hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 /// A symbol id: 32 lowercase hex characters. Anything else is refused
 /// before a query runs, and an id is never used to build a path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -463,8 +498,17 @@ pub struct Index {
 
 impl Index {
     /// Open or create the index file.
+    ///
+    /// Callers that may be about to create it should run [`check_location`]
+    /// first: `refresh` refuses an index inside its root, but by then the
+    /// file this call created is already there.
     pub fn open(db: &Path) -> Result<Index, Error> {
         let conn = Connection::open(db)?;
+        // Readers (a status page, a query) see the last committed refresh
+        // while another one is being written, instead of `database is
+        // locked`.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         schema::migrate(&conn)?;
         Ok(Index {
             conn,
@@ -493,22 +537,30 @@ impl Index {
             .optional()?)
     }
 
-    /// Refuse when the index file is inside `root`. The file may not exist
-    /// yet, so its directory is what gets canonicalized.
     fn refuse_index_inside(&self, root: &Path) -> Result<(), Error> {
-        let dir = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let dir = dir.canonicalize()?;
-        if dir.starts_with(root) {
-            return Err(Error::IndexInsideRoot {
-                index: self.path.clone(),
-                root: root.to_path_buf(),
-            });
-        }
-        Ok(())
+        check_location(&self.path, root)
+    }
+
+    /// One symbol, only if it belongs to `root`. The index holds every root
+    /// that was ever indexed, and an id from another workspace is not an
+    /// answer about this one.
+    pub fn symbol_in(&self, root: &Path, id: &SymbolId) -> Result<Option<SymbolRow>, Error> {
+        let Some(root_id) = self.root_id(root)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {SYMBOL_COLUMNS} FROM symbols WHERE id = ?1 AND root_id = ?2"),
+                params![id.as_str(), root_id],
+                symbol_row,
+            )
+            .optional()?)
+    }
+
+    /// One indexed file by its path relative to the root.
+    pub fn file(&self, root: &Path, path: &str) -> Result<Option<FileRow>, Error> {
+        Ok(self.files(root)?.into_iter().find(|f| f.path == path))
     }
 
     /// Walk `root` and bring its rows up to date: new and changed files are

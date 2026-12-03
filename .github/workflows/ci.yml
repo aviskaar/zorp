@@ -293,8 +293,8 @@ jobs:
       # `clippy` job only sees the default build, so a lint inside a
       # `#[cfg(feature = "recall")]` block got past every job until somebody
       # ran clippy with the feature by hand.
-      - name: Clippy zorp-web (search, memory, voice, train)
-        run: cargo clippy -p zorp-web --features search,memory,voice,train --all-targets --locked -- -D warnings
+      - name: Clippy zorp-web (search, memory, voice, train, code)
+        run: cargo clippy -p zorp-web --features search,memory,voice,train,code --all-targets --locked -- -D warnings
 
       # System One (#279) gates the `decide` tool's registration and a doctor
       # probe behind the `systemone` feature; the client itself is always
@@ -312,14 +312,17 @@ jobs:
       # covers the routes that only exist with the feature, and
       # `train_api.rs` covers developer mode's, including the one that says
       # a checkpoint id is looked up in the registry rather than joined onto
-      # a path. A default build compiles none of those routes, so without
-      # this step they were ungated.
+      # a path. `code.rs` covers Code Intelligence's routes, including the
+      # ones that refuse a path out of the workspace and a malformed symbol
+      # id, and hashes the workspace before and after indexing it. A default
+      # build compiles none of those routes, so without this step they were
+      # ungated.
       # None of it touches the network: the search tests use a nonsense key
       # and never spend a search, and the memory, voice and train tests run
       # their servers on loopback. Developer mode's tests start no Python:
       # they point it at a training environment that was never installed.
-      - name: Test zorp-web (search, memory, voice, train)
-        run: cargo test -p zorp-web --features search,memory,voice,train --locked
+      - name: Test zorp-web (search, memory, voice, train, code)
+        run: cargo test -p zorp-web --features search,memory,voice,train,code --locked
 
       # The same two features on the terminal side, which is where the
       # chunker, the fingerprint and the indexer actually live now. `memory`
