@@ -11,6 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
+| 0154 | 2026-12-03 | [Code Intelligence: our own tree-sitter crate, read only, structure in code](0154-code-intelligence.md) | proposed |
 | 0150 | 2026-11-02 | [a System One decision model is a tool the model reads, not a gate code reads](0150-a-system-one-decision-model-is-a-tool-the-model-reads-not-a-gate.md) | accepted |
 | 0149 | 2026-11-02 | [emoji: standard ones expand at send, custom ones draw on the way back](0149-emoji-standard-expand-at-send-custom-draw-on-the-way-back.md) | accepted |
 | 0148 | 2026-11-02 | [the speed dial is nine saved slots, and a press is a settings save](0148-the-speed-dial-is-nine-saved-slots-and-a-press-is-a-settings-save.md) | accepted |
