@@ -849,11 +849,18 @@ impl Index {
         let name = query
             .name
             .as_deref()
-            .map(|n| format!("%{}%", n.replace(['%', '_'], "")));
+            // `%` and `_` are LIKE wildcards; a name holds them literally.
+            .map(|n| {
+                let escaped = n
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                format!("%{escaped}%")
+            });
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {SYMBOL_COLUMNS} FROM symbols
              WHERE root_id = ?1
-               AND (?2 IS NULL OR name LIKE ?2)
+               AND (?2 IS NULL OR name LIKE ?2 ESCAPE '\\')
                AND (?3 IS NULL OR path = ?3)
                AND (?4 IS NULL OR kind = ?4)
              ORDER BY path, start_line, name
