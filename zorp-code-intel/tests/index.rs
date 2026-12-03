@@ -597,6 +597,10 @@ fn a_name_search_takes_underscores_and_percents_literally() {
     assert_eq!(search("parse_all"), vec!["parse_all"]);
     assert_eq!(search("e_a"), vec!["parse_all"]);
     // As wildcards, `_` would match any one character and `%` anything.
-    assert!(search("_").iter().all(|n| n.contains('_')), "{:?}", search("_"));
+    assert!(
+        search("_").iter().all(|n| n.contains('_')),
+        "{:?}",
+        search("_")
+    );
     assert!(search("%").is_empty(), "{:?}", search("%"));
 }
