@@ -604,3 +604,36 @@ fn the_content_hash_matches_what_was_indexed() {
     assert_eq!(row.content_hash, zorp_code_intel::content_hash(RUST));
     assert!(index.file(&f.root, "nope.rs").unwrap().is_none());
 }
+
+/// `_` and `%` in a name are literal characters, not wildcards. Stripping
+/// them made every snake_case search come back empty.
+#[test]
+fn a_name_search_takes_underscores_and_percents_literally() {
+    let f = fixture();
+    let mut index = Index::open(&f.db).unwrap();
+    index.refresh(&f.root, |_| {}).unwrap();
+    let search = |name: &str| -> Vec<String> {
+        index
+            .symbols(
+                &f.root,
+                &SymbolQuery {
+                    name: Some(name.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    };
+    assert_eq!(search("parse_all"), vec!["parse_all"]);
+    assert_eq!(search("e_a"), vec!["parse_all"]);
+    // As wildcards, `_` would match any one character and `%` anything.
+    assert!(
+        search("_").iter().all(|n| n.contains('_')),
+        "{:?}",
+        search("_")
+    );
+    assert!(search("%").is_empty(), "{:?}", search("%"));
+}
