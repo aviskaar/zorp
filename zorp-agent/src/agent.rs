@@ -776,6 +776,27 @@ impl Agent {
             self.registry
                 .register(Box::new(crate::systemone::Decide::from_env()));
         }
+        // Read-only tools over the code index (#363). They read the file
+        // `state.rs` lists and never create it; an unindexed workspace is
+        // a tool error that says a person starts indexing.
+        #[cfg(feature = "code")]
+        {
+            self = self.register_code_tools_filtered(crate::state::code_index_path(), enabled);
+        }
+        self
+    }
+
+    /// Register the code index tools reading the index at `db`, the ones
+    /// `enabled` allows. Split out so a test can point them at its own
+    /// index without touching `ZORP_CODE_DB`.
+    #[cfg(feature = "code")]
+    pub fn register_code_tools_filtered(mut self, db: PathBuf, enabled: Option<&[String]>) -> Self {
+        let allow = |name: &str| enabled.is_none_or(|list| list.iter().any(|n| n == name));
+        for tool in crate::code_tools::tools(db) {
+            if allow(tool.name()) {
+                self.registry.register(tool);
+            }
+        }
         self
     }
 
@@ -4626,7 +4647,7 @@ mod tests {
     ///
     /// The code index reads a whole tree and writes a database beside the
     /// session store. A person presses Index; no model starts, refreshes or
-    /// deletes one. The read-only code tools that come later (#363) answer
+    /// deletes one. The read-only code tools (#363, `code_tools.rs`) answer
     /// questions from an index somebody already built and never build one.
     #[test]
     fn no_tool_starts_a_code_index() {
@@ -4651,6 +4672,246 @@ mod tests {
             !names.iter().any(|n| n.contains("code_index")),
             "a tool reaches the code index: {names:?}"
         );
+    }
+
+    // ------------------------------------------------------------ code tools (#363)
+
+    #[cfg(feature = "code")]
+    const CODE_LIB_RS: &str = "pub trait Shape {\n    fn area(&self) -> f64;\n}\n\npub fn helper(s: &str) -> String {\n    s.trim().to_string()\n}\n\npub fn parse(s: &str) -> String {\n    helper(s)\n}\n\npub fn parse_all(items: &[&str]) -> Vec<String> {\n    items.iter().map(|s| parse(s)).collect()\n}\n\npub fn total_area(shapes: &[Box<dyn Shape>]) -> f64 {\n    shapes.iter().map(|s| s.area()).sum()\n}\n";
+
+    /// A workspace with one small crate, and an index of it kept outside.
+    #[cfg(feature = "code")]
+    fn code_fixture(extra: &str) -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::write(tree.path().join("Cargo.toml"), "[package]\nname = \"fx\"\n").unwrap();
+        std::fs::create_dir(tree.path().join("src")).unwrap();
+        std::fs::write(
+            tree.path().join("src/lib.rs"),
+            format!("{CODE_LIB_RS}{extra}"),
+        )
+        .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let db = state.path().join("code.db");
+        let mut index = zorp_code_intel::Index::open(&db).unwrap();
+        index.refresh(tree.path(), |_| {}).unwrap();
+        (tree, state, db)
+    }
+
+    #[cfg(feature = "code")]
+    fn code_id(db: &std::path::Path, root: &std::path::Path, name: &str) -> String {
+        let index = zorp_code_intel::Index::open(db).unwrap();
+        let q = zorp_code_intel::SymbolQuery {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        index
+            .symbols(root, &q)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .id
+            .as_str()
+            .to_string()
+    }
+
+    /// Drive one turn whose model calls `tool` with `args`, and hand back
+    /// what the tool answered.
+    #[cfg(feature = "code")]
+    fn code_turn(root: &std::path::Path, db: &std::path::Path, tool: &str, args: Value) -> String {
+        let model = Scripted::new(vec![wants_tool_with(tool, args), text("done")]);
+        let mut a = Agent::new(
+            Box::new(model),
+            "sys",
+            5,
+            root.to_path_buf(),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .register_code_tools_filtered(db.to_path_buf(), None);
+        assert!(matches!(a.run("look"), Outcome::Complete(_)));
+        a.messages
+            .iter()
+            .find(|m| m.role == "tool")
+            .expect("the tool was not called")
+            .text()
+            .into_owned()
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_symbols_finds_a_symbol_with_its_place_and_id() {
+        let (tree, _state, db) = code_fixture("");
+        let out = code_turn(tree.path(), &db, "code_symbols", json!({"name": "helper"}));
+        let id = code_id(&db, tree.path(), "helper");
+        assert!(out.contains("function helper at src/lib.rs:5-7"), "{out}");
+        assert!(out.contains(&format!("id={id}")), "{out}");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_callers_carry_file_line_and_resolution() {
+        let (tree, _state, db) = code_fixture("");
+        let id = code_id(&db, tree.path(), "helper");
+        let out = code_turn(tree.path(), &db, "code_callers", json!({"id": id}));
+        assert!(out.contains("function parse"), "{out}");
+        assert!(out.contains("written at src/lib.rs:10, resolved"), "{out}");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_callees_say_possibly_for_an_unresolved_link() {
+        let (tree, _state, db) = code_fixture("");
+        let id = code_id(&db, tree.path(), "total_area");
+        let out = code_turn(tree.path(), &db, "code_callees", json!({"id": id}));
+        let area = out
+            .lines()
+            .find(|l| l.contains("area") && l.contains("method"))
+            .unwrap_or_else(|| panic!("no area row: {out}"));
+        assert!(
+            area.contains("unresolved (trait_object), possibly"),
+            "{area}"
+        );
+        assert!(!area.ends_with(", resolved"), "{area}");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_impact_walks_callers_of_callers() {
+        let (tree, _state, db) = code_fixture("");
+        let id = code_id(&db, tree.path(), "helper");
+        let out = code_turn(
+            tree.path(),
+            &db,
+            "code_impact",
+            json!({"id": id, "depth": 99}),
+        );
+        assert!(
+            out.contains("to depth 3"),
+            "the depth was not clamped: {out}"
+        );
+        assert!(out.contains("certain: parse"), "{out}");
+        assert!(out.contains("parse_all"), "{out}");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_tool_output_is_bounded_whatever_is_asked() {
+        let many: String = (0..70)
+            .map(|i| format!("\npub fn caller_{i}() -> String {{\n    helper(\"x\")\n}}\n"))
+            .collect();
+        let (tree, _state, db) = code_fixture(&many);
+        let id = code_id(&db, tree.path(), "helper");
+        let out = code_turn(
+            tree.path(),
+            &db,
+            "code_callers",
+            json!({"id": id, "limit": 10_000}),
+        );
+        let rows = out.lines().filter(|l| l.starts_with("- ")).count();
+        assert_eq!(rows, crate::code_tools::MAX_ROWS, "{out}");
+        assert!(out.contains("more not shown"), "{out}");
+        let out = code_turn(tree.path(), &db, "code_callers", json!({"id": id}));
+        let rows = out.lines().filter(|l| l.starts_with("- ")).count();
+        assert_eq!(rows, crate::code_tools::DEFAULT_ROWS, "{out}");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn a_code_tool_never_creates_an_index_and_says_who_starts_one() {
+        let tree = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let db = state.path().join("code.db");
+        let out = code_turn(tree.path(), &db, "code_symbols", json!({"name": "x"}));
+        assert!(out.contains("a person"), "{out}");
+        assert!(!db.exists(), "a tool created the index");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn a_code_tool_refuses_a_bad_id_and_one_from_another_workspace() {
+        let (tree, _state, db) = code_fixture("");
+        let id = code_id(&db, tree.path(), "helper");
+        let out = code_turn(
+            tree.path(),
+            &db,
+            "code_callers",
+            json!({"id": "../../etc/passwd"}),
+        );
+        assert!(out.contains("not a symbol id"), "{out}");
+        let other = tempfile::tempdir().unwrap();
+        let out = code_turn(other.path(), &db, "code_callers", json!({"id": id}));
+        assert!(out.contains("no symbol with that id"), "{out}");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_tools_leave_the_workspace_byte_identical() {
+        let (tree, _state, db) = code_fixture("");
+        let before = std::fs::read(tree.path().join("src/lib.rs")).unwrap();
+        let id = code_id(&db, tree.path(), "helper");
+        for (tool, args) in [
+            ("code_symbols", json!({"path": "src/lib.rs"})),
+            ("code_callers", json!({"id": id})),
+            ("code_callees", json!({"id": id})),
+            ("code_impact", json!({"id": id})),
+        ] {
+            code_turn(tree.path(), &db, tool, args);
+        }
+        assert_eq!(
+            std::fs::read(tree.path().join("src/lib.rs")).unwrap(),
+            before
+        );
+        let names: Vec<_> = std::fs::read_dir(tree.path()).unwrap().collect();
+        assert_eq!(names.len(), 2, "something was written into the workspace");
+    }
+
+    /// A cached reading is a model's words, and a code tool hands a model
+    /// facts. If a tool read the `explanations` table, one model's guess
+    /// about a function would come back to the next as something code
+    /// found. This reads the tools' own source, the way the isolation test
+    /// in `zorp-web/tests/code_explain.rs` reads recall and memory.
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_tools_never_read_a_cached_model_reading() {
+        let src = include_str!("code_tools.rs");
+        for word in [
+            "cached_reading",
+            "CachedReading",
+            "reading_model_authored",
+            "store_reading",
+            "Facts",
+        ] {
+            assert!(!src.contains(word), "code_tools.rs mentions {word}");
+        }
+    }
+
+    /// The code tools only read, so they are allowed without asking and a
+    /// reviewer, panel or ensemble, may have them.
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_tools_are_local_reads_and_reviewers_get_them() {
+        let policy = Policy::from_preset(crate::policy::Preset::ReadOnly);
+        let reviewers = crate::panel::reviewer_tools();
+        for name in crate::code_tools::NAMES {
+            let call = crate::model::ToolCall {
+                id: "1".into(),
+                name: name.into(),
+                arguments: json!({}),
+            };
+            assert_eq!(policy.decide(&call), Decision::Allow, "{name}");
+            assert!(reviewers.contains(&name.to_string()), "{name}");
+        }
+        let names = agent(Scripted::new(vec![]))
+            .register_builtins_filtered(Some(&reviewers))
+            .tool_names();
+        for name in crate::code_tools::NAMES {
+            assert!(
+                names.contains(&name.to_string()),
+                "{name} did not reach a reviewer"
+            );
+        }
     }
 
     /// Training a model on this machine is a person's decision.

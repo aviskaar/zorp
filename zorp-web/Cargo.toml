@@ -55,7 +55,7 @@ voice = ["dep:zorp-voice"]
 # an ordinary chat server has no reason to do. Nothing in it writes to the
 # workspace or runs anything from it. The `/api/code` routes exist either way
 # and answer 501 without it.
-code = ["dep:zorp-code-intel", "dep:zorp-loopback"]
+code = ["zorp-agent/code", "dep:zorp-code-intel", "dep:zorp-loopback"]
 
 [dependencies]
 zorp-agent = { path = "../zorp-agent" }

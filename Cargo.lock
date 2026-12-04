@@ -5404,6 +5404,7 @@ dependencies = [
  "ureq",
  "windows-sys 0.61.2",
  "zorp",
+ "zorp-code-intel",
  "zorp-mcp",
  "zorp-recall",
  "zorp-search",

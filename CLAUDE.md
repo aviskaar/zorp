@@ -278,7 +278,18 @@ resulting artifact, deliver it in the right form.
   per line, the open file's symbols, and a side panel whose unresolved rows
   say so in words. Every string lands through `textContent`, the Explain
   button names the model and host before it is pressed, and the reading is
-  labelled as model text. The Mac app's mirror of these routes is #366. Run `cargo test -p zorp-code-intel`
+  labelled as model text. The Mac app's mirror of these routes is #366.
+  The model can read the index too, through four tools behind
+  `zorp-agent`'s `code` feature (`zorp-agent/src/code_tools.rs`, #363):
+  `code_symbols`, `code_callers`, `code_callees` and `code_impact`. They
+  open `code.db` and never create it, so with no index they say a person
+  starts one. They answer only about the workspace the agent runs in, cap
+  every list at 50 rows and impact at depth 3, print every link with its
+  file, line and resolution, and print an unresolved one as "possibly".
+  They never read the cached readings, and a test reads their source to
+  say so. They are local reads, allowed without asking, and panel and
+  ensemble reviewers get them. Run `cargo test -p zorp-code-intel`,
+  `cargo test -p zorp-agent --features code`
   and `cargo test -p zorp-web --features code` whenever it changes, and read
   `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
 - `zorp-search/` is zorp's own web search capability: a
