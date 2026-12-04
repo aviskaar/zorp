@@ -428,9 +428,8 @@ fn to_blob(v: &[f32]) -> Vec<u8> {
 }
 
 fn from_blob(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    let (words, _) = b.as_chunks::<4>();
+    words.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
