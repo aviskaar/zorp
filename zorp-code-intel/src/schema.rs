@@ -107,7 +107,58 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              created_at  INTEGER NOT NULL,
              reading_model_authored TEXT NOT NULL,
              PRIMARY KEY (root_id, symbol_id, model)
-         );",
+         );
+         -- Diagrams in the repository (#367): Mermaid and PlantUML read as
+         -- text. A file's hash decides whether it is read again.
+         CREATE TABLE IF NOT EXISTS diagram_files (
+             root_id      INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             path         TEXT NOT NULL,
+             content_hash TEXT NOT NULL,
+             PRIMARY KEY (root_id, path)
+         );
+         -- AUTOINCREMENT so an id is never reused: a page holding the id of
+         -- a diagram that was edited away must get nothing back, not
+         -- whichever diagram took its number.
+         CREATE TABLE IF NOT EXISTS diagrams (
+             id         INTEGER PRIMARY KEY AUTOINCREMENT,
+             root_id    INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+             path       TEXT NOT NULL,
+             start_line INTEGER NOT NULL,
+             format     TEXT NOT NULL CHECK (format IN ('mermaid', 'plantuml')),
+             kind       TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS diagrams_by_path ON diagrams(root_id, path);
+         CREATE TABLE IF NOT EXISTS diagram_components (
+             diagram_id INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+             key        TEXT NOT NULL,
+             label      TEXT NOT NULL,
+             line       INTEGER NOT NULL,
+             PRIMARY KEY (diagram_id, key)
+         );
+         CREATE TABLE IF NOT EXISTS diagram_arrows (
+             diagram_id INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+             from_key   TEXT NOT NULL,
+             to_key     TEXT NOT NULL,
+             label      TEXT NOT NULL,
+             line       INTEGER NOT NULL
+         );
+         -- A component linked to code because the names match. There is no
+         -- column that could call a link verified: what the code connects
+         -- is read from `edges` when it is asked for, and kept apart.
+         CREATE TABLE IF NOT EXISTS diagram_links (
+             diagram_id    INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+             component_key TEXT NOT NULL,
+             target_kind   TEXT NOT NULL
+                 CHECK (target_kind IN ('symbol', 'file', 'directory', 'crate')),
+             target        TEXT NOT NULL,
+             target_path   TEXT NOT NULL,
+             target_name   TEXT NOT NULL,
+             strength      TEXT NOT NULL CHECK (strength IN ('exact', 'normalized', 'partial')),
+             matched       TEXT NOT NULL,
+             evidence      TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS diagram_links_by_diagram ON diagram_links(diagram_id);
+         CREATE INDEX IF NOT EXISTS diagram_links_by_target ON diagram_links(target);",
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",

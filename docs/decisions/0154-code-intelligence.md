@@ -180,8 +180,41 @@ and on a tree the size of django it is four seconds. Resolving only the
 edges that could see the change is the optimisation to reach for if that
 number matters.
 
-Not yet measured: diagram correlation accuracy, which needs the diagram
-fixtures from #367.
+Diagram correlation (#367) is scored against `diagrams.txt` in the Rust
+and Python fixtures: what each box is in the code, one target per box, and
+what each arrow's support would be if every box were linked right.
+
+| diagram links right | wrong | missed | precision | recall | arrows agreeing | found when labelled found | found when not |
+|---|---|---|---|---|---|---|---|
+| 4 | 0 | 3 | 1.00 | 0.57 | 4 of 8 | 2 of 6 | 0 |
+
+The last column is the one that matters most: no arrow was reported as
+backed by code when it is not. The three misses are the linking rules
+doing what they say. A box named after a function (`Checkout`) finds
+nothing, because functions are not candidates; a box named `Main` finds
+nothing, because `main` is a stem too generic to link; and `Job Queue`
+does not reach `Queue`, because a partial match needs two words left on
+both sides. Every arrow the index could not judge is one with an end in
+those boxes, so it reads `unlinked`, never `none`.
+
+The tables above are small, so the same listing was read by hand on real
+trees (`code_eval diagrams <root>`). zorp's README diagram linked ten of
+its boxes to their crates exactly once a box's first line was tried before
+its whole label, and seven of its arrows between crates read `found` with
+resolved calls behind them. Its `Browser` box, whose first line is not a
+code name, fell back to its key `WEB` and linked to `web/` rather than
+`zorp-web`, so its arrows read `none`: true of what it linked, and a
+reminder that a link is a guess. vite's cyclic-import fixtures linked `dep1.js` to the
+six files of that name beside the diagram rather than the two elsewhere in
+the tree. Both are what made three rules: a label's first line is tried
+first, a file matches by its full name, and equal matches are narrowed to
+the ones nearest the diagram. Reading them also found that a call inside
+code two boxes share (a type and the crate it is in) was backing any arrow
+between them, so an edge now counts only when it leaves code only the
+first box covers for code only the second covers.
+
+Indexing the diagrams costs little: zorp has five and still indexes in
+3.2 s, vite has two at 1.8 s.
 
 ## Later
 
@@ -189,3 +222,8 @@ TypeScript and JavaScript (#370) joined Rust and Python under the same
 rules: grammars compiled in, nothing run, and an edge the source does not
 settle left unresolved with its reason. Their fixtures and the vite and
 `web/` rows in the tables above came with it.
+
+Diagrams (#367) joined in the same refresh, under the same rules: parsed
+in code with nothing run, links between boxes and code stored as inferred
+with their evidence, and what the call graph says about each arrow kept
+apart from the links and counted from resolved and unresolved edges.

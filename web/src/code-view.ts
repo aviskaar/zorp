@@ -26,6 +26,7 @@
 
 import { artifactTree } from "./artifact-tree.ts";
 import type {
+  CodeDiagramMentions,
   CodeEdge,
   CodeFiles,
   CodeImpact,
@@ -47,6 +48,7 @@ export interface CodeApi {
   getCodeSymbols(path: string): Promise<{ rows: CodeSymbol[]; truncated: boolean }>;
   getCodeLinks(id: string, which: "callers" | "callees" | "importers"): Promise<CodeLinks>;
   getCodeImpact(id: string): Promise<CodeImpact>;
+  getCodeDiagramMentions(id: string): Promise<CodeDiagramMentions>;
   getExplainTarget(): Promise<ExplainTarget>;
   explainSymbol(id: string): Promise<Explanation>;
 }
@@ -179,6 +181,50 @@ export function linkSection(
   if (links.truncated) {
     section.append(el(doc, "p", "code-truncated", "More not shown."));
   }
+  return section;
+}
+
+/**
+ * The diagrams whose boxes name this symbol or its file (#367). Every row is
+ * a match on words, so every row is drawn as the weaker claim, with the
+ * unresolved class and the word "inferred", and the section says it is not
+ * a checked dependency.
+ */
+export function diagramSection(
+  doc: Document,
+  mentions: CodeDiagramMentions,
+  go: (path: string, line: number) => void,
+): HTMLElement {
+  const section = el(doc, "section", "code-links code-diagrams");
+  section.append(el(doc, "h3", "code-links-title", `In diagrams (${mentions.rows.length})`));
+  if (mentions.rows.length === 0) {
+    section.append(el(doc, "p", "code-empty", "No diagram in this workspace names this symbol."));
+    return section;
+  }
+  section.append(
+    el(
+      doc,
+      "p",
+      "code-note",
+      "Matched by name, not a checked dependency. The callers and callees above are what the code shows.",
+    ),
+  );
+  const list = el(doc, "ul", "code-link-list");
+  for (const m of mentions.rows) {
+    const row = el(doc, "li", "code-link code-link-unresolved code-diagram");
+    const button = el(doc, "button", "code-link-go");
+    button.type = "button";
+    button.append(
+      el(doc, "span", "code-link-name", m.component_label),
+      el(doc, "span", "code-link-where", `${m.diagram.path}:${m.line}`),
+    );
+    button.addEventListener("click", () => go(m.diagram.path, m.line));
+    const why = el(doc, "span", "code-link-resolution", `inferred: name match (${m.link.strength})`);
+    why.title = m.link.evidence;
+    row.append(button, why);
+    list.append(row);
+  }
+  section.append(list);
   return section;
 }
 
@@ -412,10 +458,11 @@ export class CodeView {
           end: symbol.end_line,
         });
       }
-      const [callers, callees, impact, target] = await Promise.all([
+      const [callers, callees, impact, diagrams, target] = await Promise.all([
         this.api.getCodeLinks(symbol.id, "callers"),
         this.api.getCodeLinks(symbol.id, "callees"),
         this.api.getCodeImpact(symbol.id),
+        this.api.getCodeDiagramMentions(symbol.id).catch((e: unknown) => e),
         this.api.getExplainTarget().catch((e: unknown) => e),
       ]);
       const head = el(this.doc, "header", "code-panel-head");
@@ -433,6 +480,12 @@ export class CodeView {
         linkSection(this.doc, "Callees", callees, go),
         impactSection(this.doc, impact, go),
       );
+      // Its own block, outside the facts code settled: a name match is
+      // computed in code but proves no connection.
+      const inDiagrams =
+        diagrams instanceof Error || !diagrams
+          ? el(this.doc, "p", "code-error", `Diagrams are unavailable: ${message(diagrams)}`)
+          : diagramSection(this.doc, diagrams as CodeDiagramMentions, go);
       const explain = el(this.doc, "div", "code-explain");
       if (target instanceof Error || !target) {
         explain.append(el(this.doc, "p", "code-error", `Explain is unavailable: ${message(target)}`));
@@ -442,7 +495,7 @@ export class CodeView {
         button.addEventListener("click", () => void this.explain(symbol, explain, button));
         explain.append(button);
       }
-      this.panel.replaceChildren(head, facts, explain);
+      this.panel.replaceChildren(head, facts, inDiagrams, explain);
     } catch (error) {
       this.panel.replaceChildren(el(this.doc, "p", "code-error", message(error)));
     }

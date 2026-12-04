@@ -285,6 +285,25 @@ resulting artifact, deliver it in the right form.
   say so in words. Every string lands through `textContent`, the Explain
   button names the model and host before it is pressed, and the reading is
   labelled as model text. The Mac app's mirror of these routes is #366.
+  Diagrams (#367) are read in the same refresh: `.mmd` and `.mermaid`
+  files, PlantUML files, and `mermaid` or `plantuml` fences in Markdown,
+  parsed in code (Mermaid through `merman-core`, already in the tree through
+  `merman`, and PlantUML's component and sequence subset by hand) into
+  tables of their own, and a diagram file whose hash did not change is not
+  parsed again. A box is linked to a type, inline module, file, directory or
+  crate by name, in code, with its strength (`exact`, `normalized`,
+  `partial`) and an evidence sentence stored. A link is always inferred: no
+  column can mark one verified, and every row the routes return carries
+  `inferred: true`. Equal matches are narrowed to the ones nearest the
+  diagram, and the evidence says how many it set aside. What the graph says
+  about an arrow is computed apart from the links, from edges that leave
+  code only the first box covers for code only the second covers, and reads
+  `found`, `possible`, `none` or `unlinked`. An arrow with no code path is
+  the diagram's claim alone and says so. `GET /api/code/diagrams`,
+  `GET /api/code/diagrams/:id` (an integer row id that is never reused) and
+  `GET /api/code/symbols/:id/diagrams` serve it, `GET /api/code/file` also
+  serves a diagram file the index read, and the symbol panel's "In
+  diagrams" section draws every row as the weaker claim.
   The model can read the index too, through four tools behind
   `zorp-agent`'s `code` feature (`zorp-agent/src/code_tools.rs`, #363):
   `code_symbols`, `code_callers`, `code_callees` and `code_impact`. They

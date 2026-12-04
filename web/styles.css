@@ -5917,6 +5917,7 @@ html.desktop .app[data-sidebar="collapsed"] .topbar {
 
 .code-empty,
 .code-truncated,
+.code-note,
 .code-panel-where {
   color: var(--text-faint);
   font-size: 0.8rem;

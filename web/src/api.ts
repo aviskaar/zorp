@@ -2801,6 +2801,47 @@ export async function getCodeImpact(id: string): Promise<CodeImpact> {
   return request<CodeImpact>("GET", `/api/code/symbols/${segment(id)}/impact`);
 }
 
+/** A diagram in the workspace, as `GET /api/code/diagrams` lists it (#367). */
+export interface CodeDiagramSummary {
+  id: number;
+  path: string;
+  start_line: number;
+  format: "mermaid" | "plantuml";
+  kind: string;
+  components: number;
+  arrows: number;
+  linked: number;
+}
+
+/**
+ * A box in a diagram matched to a code name by its words. `inferred` is
+ * always true: a name match is never a checked dependency.
+ */
+export interface CodeDiagramLink {
+  target_kind: "symbol" | "file" | "directory" | "crate";
+  target: string;
+  target_path: string;
+  target_name: string;
+  strength: "exact" | "normalized" | "partial";
+  matched: string;
+  evidence: string;
+  inferred: true;
+}
+
+export interface CodeDiagramMentions {
+  rows: {
+    diagram: CodeDiagramSummary;
+    component_key: string;
+    component_label: string;
+    line: number;
+    link: CodeDiagramLink;
+  }[];
+}
+
+export async function getCodeDiagramMentions(id: string): Promise<CodeDiagramMentions> {
+  return request<CodeDiagramMentions>("GET", `/api/code/symbols/${segment(id)}/diagrams`);
+}
+
 export async function getExplainTarget(): Promise<ExplainTarget> {
   const body = await request<{ model: ExplainTarget }>("GET", "/api/code/explain/target");
   return body.model;
