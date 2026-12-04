@@ -225,6 +225,12 @@ fn api_router(state: AppState) -> Router {
             get(crate::code::importers),
         )
         .route("/api/code/symbols/:id/impact", get(crate::code::impact))
+        .route(
+            "/api/code/symbols/:id/diagrams",
+            get(crate::code::symbol_diagrams),
+        )
+        .route("/api/code/diagrams", get(crate::code::diagrams))
+        .route("/api/code/diagrams/:id", get(crate::code::diagram))
         .route("/api/code/explain", post(crate::code::explain))
         .route("/api/code/explain/target", get(crate::code::explain_target))
         .route("/api/artifacts", get(list_artifacts))

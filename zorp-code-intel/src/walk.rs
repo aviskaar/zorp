@@ -36,6 +36,8 @@ pub struct Manifest {
 
 pub struct Walked {
     pub files: Vec<Found>,
+    /// Files that can hold diagrams: `.mmd`, `.puml`, Markdown (#367).
+    pub diagrams: Vec<(PathBuf, String)>,
     pub problems: Vec<Problem>,
     pub manifests: Vec<Manifest>,
 }
@@ -44,6 +46,7 @@ pub fn walk(root: &Path) -> Walked {
     let mut files = Vec::new();
     let mut problems = Vec::new();
     let mut manifests = Vec::new();
+    let mut diagrams = Vec::new();
     let walker = ignore::WalkBuilder::new(root)
         .hidden(true)
         .git_ignore(true)
@@ -109,6 +112,14 @@ pub fn walk(root: &Path) -> Walked {
             }
             continue;
         }
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(crate::diagram::is_diagram_file)
+        {
+            diagrams.push((path.to_path_buf(), relative(root, path)));
+            continue;
+        }
         let Some(language) = path
             .extension()
             .and_then(|e| e.to_str())
@@ -125,8 +136,10 @@ pub fn walk(root: &Path) -> Walked {
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     problems.sort_by(|a, b| a.path.cmp(&b.path));
     manifests.sort_by(|a, b| a.dir.cmp(&b.dir));
+    diagrams.sort_by(|a, b| a.1.cmp(&b.1));
     Walked {
         files,
+        diagrams,
         problems,
         manifests,
     }

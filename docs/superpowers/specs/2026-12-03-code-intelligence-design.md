@@ -286,6 +286,55 @@ Language servers (see the ADR), agent tools (#363), the Mac app (#366),
 diagrams (#367, #368), semantic search (#369), TypeScript and JavaScript
 (#370). #371 measures accuracy and speed as each piece lands.
 
+## Diagrams (#367)
+
+Diagram source is read during the same refresh as code. `.mmd` and
+`.mermaid` files are one Mermaid diagram each, `.puml`, `.plantuml`, `.pu`
+and `.iuml` files hold `@startuml` blocks, and Markdown files contribute
+their `mermaid` and `plantuml` fences; a fence of any other language is
+skipped whole, so a diagram quoted inside a code sample is not read. A
+file over 64 KiB, more than 50 diagrams in a file, or more than 500 parts
+in a diagram is cut off there. Mermaid is parsed by `merman-core` and
+PlantUML's component and sequence subset by a small parser in
+`diagram.rs`. A diagram that does not parse is a `parse_error` problem.
+Each diagram file's hash is kept, and an unchanged file is not parsed
+again.
+
+Tables: `diagram_files`, `diagrams` (row ids are `AUTOINCREMENT`, so a page
+holding the id of a diagram that was edited away gets a 404 and never
+another diagram), `diagram_components`, `diagram_arrows` and
+`diagram_links`. `diagram_links` has no column that could say a link was
+checked.
+
+Linking is code. The candidates are types, traits, classes, inline
+modules, files (by stem, and by full name, so `dep1.js` matches), source
+directories and crates; a crate's directory is offered once, as the crate,
+and generic names (`src`, `lib`, `mod`, `index`) are not candidates on
+their own. A box is tried by its label's first line, then its whole label,
+then its key, and the first that matches anything wins. Strength is
+`exact` (the same characters), `normalized` (the same words once case and
+separators are ignored) or `partial` (one word dropped, in order, with two
+left). Only the strongest strength present is kept, ties are narrowed to
+the candidates sharing the most directories with the diagram, and at most
+eight links are kept per box. The evidence sentence names the box's text,
+the rule and the code name, and says how many farther matches were set
+aside.
+
+Code evidence for an arrow is computed when a diagram is read, from
+`edges`: resolved and unresolved edges, each way, that leave code only the
+first box's links cover for code only the second's (a type's own lines and
+its methods, a file, a directory or crate prefix). Support is `found` when
+there is a resolved one, `possible` when there are only unresolved ones,
+`none` when both ends are linked and there are none, and `unlinked` when an
+end is linked to nothing. The browser and the routes never show a link as
+a dependency, and the symbol panel's "In diagrams" section draws every row
+with the unresolved style and the word "inferred".
+
+Routes: `GET /api/code/diagrams`, `GET /api/code/diagrams/:id` and
+`GET /api/code/symbols/:id/diagrams`, read only, 501 without the `code`
+feature and 409 with no workspace. `GET /api/code/file` serves a diagram
+file the index read, so a mention can be opened where its box is written.
+
 ## Reproducing the spike
 
 Each server was installed in its own virtual environment from PyPI

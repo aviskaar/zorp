@@ -14,6 +14,7 @@ import { JSDOM } from "jsdom";
 
 import {
   CodeView,
+  diagramSection,
   explainLabel,
   impactSection,
   linkSection,
@@ -22,7 +23,13 @@ import {
   sourceView,
   type CodeApi,
 } from "../src/code-view.ts";
-import type { CodeEdge, CodeLinks, CodeSymbol, Explanation } from "../src/api.ts";
+import type {
+  CodeDiagramMentions,
+  CodeEdge,
+  CodeLinks,
+  CodeSymbol,
+  Explanation,
+} from "../src/api.ts";
 
 const dom = new JSDOM("<!doctype html><body></body>");
 const doc = dom.window.document as unknown as Document;
@@ -202,6 +209,64 @@ test("clicking a link moves the viewer to where it is written", () => {
   assert.deepEqual(seen, [["src/lib.rs", 9]]);
 });
 
+function mentions(label: string, path = "docs/arch.md"): CodeDiagramMentions {
+  return {
+    rows: [
+      {
+        diagram: {
+          id: 7,
+          path,
+          start_line: 4,
+          format: "mermaid",
+          kind: "flowchart-v2",
+          components: 3,
+          arrows: 2,
+          linked: 2,
+        },
+        component_key: "c",
+        component_label: label,
+        line: 6,
+        link: {
+          target_kind: "symbol",
+          target: "a".repeat(32),
+          target_path: "src/shapes.rs",
+          target_name: "Circle",
+          strength: "normalized",
+          matched: label,
+          evidence: `the diagram's "${label}" has the same words as struct Circle in src/shapes.rs`,
+          inferred: true,
+        },
+      },
+    ],
+  };
+}
+
+test("a diagram label and path that hold markup stay text", () => {
+  const section = diagramSection(doc, mentions(EVIL, `docs/${EVIL}.md`), () => {});
+  noMarkup(section);
+});
+
+test("a diagram mention is labelled inferred, never as a dependency", () => {
+  const section = diagramSection(doc, mentions("Circle"), () => {});
+  const row = section.querySelector(".code-diagram") as HTMLElement;
+  assert.ok(row.classList.contains("code-link-unresolved"), "drawn like a settled link");
+  assert.match(row.textContent ?? "", /inferred: name match \(normalized\)/);
+  assert.match(row.textContent ?? "", /docs\/arch\.md:6/);
+  assert.match(section.textContent ?? "", /not a checked dependency/);
+});
+
+test("a symbol in no diagram says so", () => {
+  const section = diagramSection(doc, { rows: [] }, () => {});
+  assert.match(section.textContent ?? "", /No diagram in this workspace names this symbol/);
+});
+
+test("clicking a diagram mention opens the diagram where the box is written", () => {
+  const seen: [string, number][] = [];
+  const section = diagramSection(doc, mentions("Circle"), (p, l) => seen.push([p, l]));
+  (section.querySelector(".code-link-go") as HTMLElement).click();
+  assert.deepEqual(seen, [["docs/arch.md", 6]]);
+});
+
 /** A stand-in server that records what was asked of it. */
 function fakeApi(calls: string[]): CodeApi {
   return {
@@ -239,6 +304,10 @@ function fakeApi(calls: string[]): CodeApi {
       calls.push("impact");
       return { depth: 3, truncated: false, paths: [] };
     },
+    async getCodeDiagramMentions() {
+      calls.push("diagrams");
+      return mentions("Circle");
+    },
     async getExplainTarget() {
       calls.push("target");
       return { id: "big", host: "api.example.com", on_this_machine: false };
@@ -272,6 +341,8 @@ test("the view reads only, and Explain is sent only when pressed", async () => {
     view.root.querySelector(".code-facts")?.getAttribute("data-authored-by"),
     "code",
   );
+  assert.ok(calls.includes("diagrams"), "the panel did not ask which diagrams name the symbol");
+  assert.ok(view.root.querySelector(".code-diagrams"), "no In diagrams section");
 
   button.click();
   await new Promise((r) => setTimeout(r, 0));

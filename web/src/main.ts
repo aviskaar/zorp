@@ -72,6 +72,7 @@ import {
   explainSymbol,
   getCodeFile,
   getCodeFiles,
+  getCodeDiagramMentions,
   getCodeImpact,
   getCodeIndexStatus,
   getCodeLinks,
@@ -1499,6 +1500,7 @@ const codeApi: CodeApi = {
   getCodeSymbols,
   getCodeLinks,
   getCodeImpact,
+  getCodeDiagramMentions,
   getExplainTarget,
   explainSymbol,
 };

@@ -1,0 +1,15 @@
+# What a reader means by each box and arrow, by hand. A link names what the
+# box is in the code, one target per box: the type when there is one rather
+# than its file. `none` says it is nothing in the code. An arrow's
+# support is what an index that linked every box correctly would report.
+#
+# link <diagram file> <component key> <target kind> <target path> [<name>]
+link docs/architecture.md checkout symbol src/lib.rs checkout
+link docs/architecture.md cart symbol src/cart.rs Cart
+link docs/architecture.md pricing file src/price.rs
+none docs/architecture.md payments
+# arrow <diagram file> <from key> <to key> <support>
+arrow docs/architecture.md checkout cart found
+arrow docs/architecture.md cart pricing found
+arrow docs/architecture.md checkout pricing found
+arrow docs/architecture.md checkout payments unlinked

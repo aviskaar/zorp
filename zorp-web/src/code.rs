@@ -143,6 +143,15 @@ mod handlers {
     pub async fn explain_target() -> Response {
         absent()
     }
+    pub async fn diagrams() -> Response {
+        absent()
+    }
+    pub async fn diagram() -> Response {
+        absent()
+    }
+    pub async fn symbol_diagrams() -> Response {
+        absent()
+    }
 }
 
 #[cfg(feature = "code")]
@@ -156,7 +165,8 @@ mod handlers {
     use serde_json::{json, Value};
     use std::path::PathBuf;
     use zorp_code_intel::{
-        Edge, Impact, Index, Link, Page, Problem, SymbolId, SymbolKind, SymbolQuery, SymbolRow,
+        CodeEvidence, DiagramLink, DiagramSummary, Edge, Impact, Index, Link, Page, Problem,
+        SymbolId, SymbolKind, SymbolQuery, SymbolRow,
     };
 
     #[derive(Deserialize)]
@@ -481,11 +491,19 @@ mod handlers {
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            let Some(row) = index.file(root, &rel).map_err(internal)? else {
-                return Err(refuse(
-                    StatusCode::NOT_FOUND,
-                    "not a source file in the code index",
-                ));
+            // A source file, or a diagram file the index read (#367), so a
+            // diagram mention can be opened where its box is written.
+            let (language, hash) = match index.file(root, &rel).map_err(internal)? {
+                Some(row) => (row.language.as_str(), row.content_hash),
+                None => match index.diagram_file_hash(root, &rel).map_err(internal)? {
+                    Some(hash) => ("diagram", hash),
+                    None => {
+                        return Err(refuse(
+                            StatusCode::NOT_FOUND,
+                            "not a source or diagram file in the code index",
+                        ))
+                    }
+                },
             };
             let size = std::fs::metadata(&full).map_err(internal)?.len();
             if size > zorp_code_intel::MAX_FILE_BYTES {
@@ -499,10 +517,10 @@ mod handlers {
                 .map_err(|_| refuse(StatusCode::UNPROCESSABLE_ENTITY, "not valid UTF-8"))?;
             // Edited since the last refresh: line numbers in the graph may
             // not match what is on screen, and the page says so.
-            let stale = zorp_code_intel::content_hash(&text) != row.content_hash;
+            let stale = zorp_code_intel::content_hash(&text) != hash;
             Ok(json!({
                 "path": rel,
-                "language": row.language.as_str(),
+                "language": language,
                 "text": text,
                 "stale": stale,
             }))
@@ -609,6 +627,110 @@ mod handlers {
         read(state, move |index, root| {
             known(index, root, &id)?;
             Ok(links_json(index.importers(&id, limit).map_err(internal)?))
+        })
+        .await
+    }
+
+    fn diagram_summary_json(d: &DiagramSummary) -> Value {
+        json!({
+            "id": d.id,
+            "path": d.path,
+            "start_line": d.start_line,
+            "format": d.format.as_str(),
+            "kind": d.kind,
+            "components": d.components,
+            "arrows": d.arrows,
+            "linked": d.linked,
+        })
+    }
+
+    /// A link between a box and a code name is a match on words, so it is
+    /// always inferred, and the payload says so on every row rather than
+    /// leaving the page to remember it.
+    fn diagram_link_json(l: &DiagramLink) -> Value {
+        json!({
+            "target_kind": l.target_kind.as_str(),
+            "target": l.target,
+            "target_path": l.target_path,
+            "target_name": l.target_name,
+            "strength": l.strength.as_str(),
+            "matched": l.matched,
+            "evidence": l.evidence,
+            "inferred": true,
+        })
+    }
+
+    fn code_evidence_json(e: &CodeEvidence) -> Value {
+        json!({
+            "resolved": e.resolved,
+            "unresolved": e.unresolved,
+            "example": e.example.as_ref().map(|(path, line)| json!({"path": path, "line": line})),
+        })
+    }
+
+    pub async fn diagrams(State(state): State<AppState>) -> Response {
+        read(state, |index, root| {
+            let rows = index.diagrams(root).map_err(internal)?;
+            Ok(json!({
+                "diagrams": rows.iter().map(diagram_summary_json).collect::<Vec<_>>(),
+            }))
+        })
+        .await
+    }
+
+    /// A diagram id is a row number in the index and nothing else: parsed as
+    /// an integer before anything is read, and looked up within the current
+    /// workspace's root.
+    pub async fn diagram(State(state): State<AppState>, Path(raw): Path<String>) -> Response {
+        let Ok(id) = raw.parse::<i64>() else {
+            return refuse(StatusCode::BAD_REQUEST, "not a diagram id");
+        };
+        read(state, move |index, root| {
+            let d = index.diagram(root, id).map_err(internal)?.ok_or_else(|| {
+                refuse(StatusCode::NOT_FOUND, "no such diagram in this workspace")
+            })?;
+            Ok(json!({
+                "summary": diagram_summary_json(&d.summary),
+                "components": d.components.iter().map(|c| json!({
+                    "key": c.key,
+                    "label": c.label,
+                    "line": c.line,
+                    "links": c.links.iter().map(diagram_link_json).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "arrows": d.arrows.iter().map(|a| json!({
+                    "from": a.from,
+                    "to": a.to,
+                    "label": a.label,
+                    "line": a.line,
+                    "support": a.support.as_str(),
+                    "forward": code_evidence_json(&a.forward),
+                    "backward": code_evidence_json(&a.backward),
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await
+    }
+
+    pub async fn symbol_diagrams(
+        State(state): State<AppState>,
+        Path(raw): Path<String>,
+    ) -> Response {
+        let id = match checked(&raw) {
+            Ok(id) => id,
+            Err(r) => return r,
+        };
+        read(state, move |index, root| {
+            known(index, root, &id)?;
+            let rows = index.diagram_mentions(root, &id).map_err(internal)?;
+            Ok(json!({
+                "rows": rows.iter().map(|m| json!({
+                    "diagram": diagram_summary_json(&m.diagram),
+                    "component_key": m.component_key,
+                    "component_label": m.component_label,
+                    "line": m.line,
+                    "link": diagram_link_json(&m.link),
+                })).collect::<Vec<_>>(),
+            }))
         })
         .await
     }

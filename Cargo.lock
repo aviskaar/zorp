@@ -5438,7 +5438,9 @@ name = "zorp-code-intel"
 version = "0.8.1"
 dependencies = [
  "ignore",
+ "merman-core",
  "rusqlite",
+ "serde_json",
  "sha2",
  "tempfile",
  "tree-sitter",

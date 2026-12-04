@@ -104,6 +104,9 @@ tree-sitter-python = "0.25"
 # MIT, both from the tree-sitter organization, like the two above.
 tree-sitter-typescript = "0.23"
 tree-sitter-javascript = "0.25"
+# The Mermaid parser zorp-agent already ships for rendering (through
+# `merman`), used by zorp-code-intel to read diagrams as text (#367).
+merman-core = "0.7"
 # Directory walking that honours .gitignore. Used by zorp-agent and
 # zorp-code-intel.
 ignore = "0.4"
