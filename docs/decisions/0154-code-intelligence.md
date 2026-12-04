@@ -143,16 +143,23 @@ call.
 
 | language | resolved right | resolved wrong | missed | precision | recall | unresolved candidates | of which right |
 |---|---|---|---|---|---|---|---|
+| JavaScript | 5 | 0 | 1 | 1.00 | 0.83 | 1 | 1 |
 | Python | 10 | 0 | 2 | 1.00 | 0.83 | 2 | 2 |
 | Rust | 7 | 0 | 2 | 1.00 | 0.78 | 2 | 2 |
+| TypeScript | 6 | 0 | 2 | 1.00 | 0.75 | 6 | 2 |
 
-All four misses are one pattern: a method called on a local variable
-(`let c = Cart::new(); c.add(..)`, `q = Queue(); q.push(..)`). The resolver
+Six of the seven misses are one pattern: a method called on a local
+variable (`let c = Cart::new(); c.add(..)`, `q = Queue(); q.push(..)`,
+`const t = new Table(); t.render()`). The seventh is a method on the
+result of an optional call, `store.get(id)?.title()`. The resolver
 reads a parameter's written type but not a local's inferred one, so it
 reports the call as unresolved with the right method among the
 candidates. That is the honest answer for what it reads, and the place to
 improve recall next. The fixtures are small, so the precision says there
-was no wrong resolved edge in 17, not that there never is one.
+was no wrong resolved edge in 28, not that there never is one. The
+TypeScript row's six unresolved candidates include the two methods behind
+an interface call, `store.get(id)`, which is deliberately not labelled:
+the source does not say which implementation answers.
 
 Speed and memory, release build, one 4-core Linux container, indexing a
 copy of each tree:
@@ -162,6 +169,8 @@ copy of each tree:
 | zorp at e89a322 | 338 | 9,803 | 77,997 | 2.5 s | 0.02 s | 0.8 s | 60 MB |
 | tokio at d64421a | 816 | 16,998 | 72,718 | 2.7 s | 0.03 s | 0.8 s | 46 MB |
 | django at 5b0c26e | 2,941 | 59,224 | 284,686 | 10.0 s | 0.09 s | 4.0 s | 171 MB |
+| vite at c126c33 | 1,695 | 9,258 | 42,858 | 1.8 s | 0.03 s | 0.6 s | 36 MB |
+| zorp's `web/` | 94 | 1,536 | 11,640 | 0.5 s | 0.004 s | 0.2 s | 15 MB |
 
 A refresh re-parses only the files whose hash changed, which is why
 "nothing changed" is a few hundredths of a second. It then re-resolves
@@ -172,11 +181,11 @@ edges that could see the change is the optimisation to reach for if that
 number matters.
 
 Not yet measured: diagram correlation accuracy, which needs the diagram
-fixtures from #367, and the same tables for TypeScript and JavaScript,
-which arrive with #370.
+fixtures from #367.
 
 ## Later
 
 TypeScript and JavaScript (#370) joined Rust and Python under the same
 rules: grammars compiled in, nothing run, and an edge the source does not
-settle left unresolved with its reason.
+settle left unresolved with its reason. Their fixtures and the vite and
+`web/` rows in the tables above came with it.
