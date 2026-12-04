@@ -67,6 +67,18 @@ import { ZorpModeView } from "./zorp-mode";
 import { SettingsPaneView } from "./settings-pane";
 import { AgentsPaneView } from "./agents-pane";
 import { DeveloperModeView } from "./developer-mode";
+import { CodeView, type CodeApi } from "./code-view";
+import {
+  explainSymbol,
+  getCodeFile,
+  getCodeFiles,
+  getCodeImpact,
+  getCodeIndexStatus,
+  getCodeLinks,
+  getCodeSymbols,
+  getExplainTarget,
+  startCodeIndex,
+} from "./api";
 import { sessionFromSearch, searchForSession } from "./session-url";
 import { emptySessionRow, sessionRow, UNTITLED } from "./session-row";
 import { compactionMarker } from "./compaction-marker";
@@ -258,8 +270,10 @@ interface Elements {
   settingsBtn: HTMLButtonElement;
   devToggleBtn: HTMLButtonElement;
   devToggleLabel: HTMLElement;
+  codeToggleBtn: HTMLButtonElement;
   chatShell: HTMLElement;
   devShell: HTMLElement;
+  codeShell: HTMLElement;
   status: HTMLElement;
   statusText: HTMLElement;
   contextMeter: HTMLElement;
@@ -639,6 +653,7 @@ function start(): void {
   wireWorkspace();
   wireAgents();
   wireDeveloperMode();
+  wireCodeView();
   wireOnboarding();
   wireArtifacts();
   wireApprovalMode();
@@ -876,8 +891,10 @@ function collectElements(): Elements {
     settingsBtn: byId<HTMLButtonElement>("settings-btn"),
     devToggleBtn: byId<HTMLButtonElement>("dev-toggle-btn"),
     devToggleLabel: byId("dev-toggle-label"),
+    codeToggleBtn: byId<HTMLButtonElement>("code-toggle-btn"),
     chatShell: byId("chat-shell"),
     devShell: byId("dev-shell"),
+    codeShell: byId("code-shell"),
     status: byId("status"),
     statusText: byId("status-text"),
     contextMeter: byId("context-meter"),
@@ -1467,11 +1484,60 @@ function wireWorkspace(): void {
 }
 
 let devModeView: DeveloperModeView | null = null;
-let currentMode: "agent" | "dev" = "agent";
+let currentMode: "agent" | "dev" | "code" = "agent";
+
+/**
+ * The Code view (#365). Read only: it starts nothing on open, and the only
+ * thing that indexes is its own Index button.
+ */
+let codeView: CodeView | null = null;
+const codeApi: CodeApi = {
+  startCodeIndex,
+  getCodeIndexStatus,
+  getCodeFiles,
+  getCodeFile,
+  getCodeSymbols,
+  getCodeLinks,
+  getCodeImpact,
+  getExplainTarget,
+  explainSymbol,
+};
+
+function showCodeView(): void {
+  currentMode = "code";
+  dom.chatShell.hidden = true;
+  dom.devShell.hidden = true;
+  dom.codeShell.hidden = false;
+  if (!codeView) {
+    codeView = new CodeView(document, codeApi, () => showAgentMode());
+    dom.codeShell.replaceChildren(codeView.root);
+  }
+  void codeView.refresh();
+}
+
+function wireCodeView(): void {
+  dom.codeToggleBtn.addEventListener("click", () => {
+    if (currentMode === "code") {
+      showAgentMode();
+    } else {
+      showCodeView();
+    }
+  });
+}
+
+/** Whether this build has Code Intelligence, said on the button. */
+function applyCodeCapability(code: { available: boolean; reason: string | null } | undefined): void {
+  const available = code?.available === true;
+  dom.codeToggleBtn.disabled = !available;
+  dom.codeToggleBtn.title = available
+    ? "Browse the indexed code in this workspace"
+    : (code?.reason ?? "This server does not report Code Intelligence");
+}
 
 function showDeveloperMode(): void {
   currentMode = "dev";
   dom.chatShell.hidden = true;
+  dom.codeShell.hidden = true;
   dom.devShell.hidden = false;
   dom.devToggleBtn.classList.add("active");
   dom.devToggleLabel.textContent = "Agent Mode";
@@ -1493,6 +1559,7 @@ function showDeveloperMode(): void {
 function showAgentMode(): void {
   currentMode = "agent";
   dom.devShell.hidden = true;
+  dom.codeShell.hidden = true;
   dom.chatShell.hidden = false;
   dom.devToggleBtn.classList.remove("active");
   dom.devToggleLabel.textContent = "RL Studio";
@@ -3705,6 +3772,7 @@ async function refreshCapabilities(): Promise<void> {
   try {
     const capabilities = await getCapabilities();
     currentCapabilities = capabilities;
+    applyCodeCapability(capabilities.code);
     renderSearchIndicator(searchIndicator, capabilities.web_search);
     renderSandboxIndicator(sandboxIndicator, capabilities.sandbox ?? null);
     // Absent from a server built before skills were reported, and `null`

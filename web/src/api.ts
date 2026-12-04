@@ -326,6 +326,8 @@ export interface Capabilities {
   speech?: SpeechStatus;
   /** Absent from a server built before the sandbox was reported. */
   sandbox?: SandboxCapability;
+  /** Code Intelligence (the `code` feature), with the server's reason when off. */
+  code?: { available: boolean; reason: string | null };
 }
 
 /**
@@ -1410,7 +1412,15 @@ export async function getCapabilities(): Promise<Capabilities> {
     voice: voiceStatus(body?.["voice"]),
     speech: speechStatus(body?.["speech"]),
     rl_studio: { available: rl["available"] === true },
+    code: codeAvailability(body?.["code"]),
   };
+}
+
+function codeAvailability(value: unknown): { available: boolean; reason: string | null } {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  const reason = typeof raw["reason"] === "string" ? raw["reason"] : null;
+  // Claiming the view on a malformed answer is the one outcome to avoid.
+  return { available: raw["available"] === true, reason };
 }
 
 /** One tool call a recorded answer made, with code-derived status. */
@@ -2656,3 +2666,146 @@ export async function dismissDream(id: string): Promise<void> {
   await request<void>("POST", `/api/dreams/${segment(id)}/dismiss`, {});
 }
 
+
+// ---------------------------------------------------------------- code intelligence (#358)
+//
+// Every string these return is repository text or model text, and the view
+// puts each one on the page through `textContent`. The shapes mirror
+// `zorp-web/src/code.rs` field for field.
+
+/** One symbol from the code index. */
+export interface CodeSymbol {
+  id: string;
+  path: string;
+  language: string;
+  kind: string;
+  name: string;
+  qualified_name: string;
+  container: string | null;
+  signature: string;
+  start_line: number;
+  end_line: number;
+}
+
+/** The evidence for one link: where it is written and whether code settled it. */
+export interface CodeEdge {
+  kind: string;
+  resolution: "resolved" | "unresolved";
+  /** Null exactly when resolved; the server's schema refuses anything else. */
+  reason: string | null;
+  written: string;
+  path: string;
+  line: number;
+  column: number;
+}
+
+export interface CodeLink {
+  /** Null when the far end is not a symbol in this index. */
+  symbol: CodeSymbol | null;
+  edge: CodeEdge;
+}
+
+export interface CodeLinks {
+  rows: CodeLink[];
+  truncated: boolean;
+}
+
+export interface CodeImpact {
+  depth: number;
+  truncated: boolean;
+  paths: { certainty: "certain" | "possible"; hops: { symbol: CodeSymbol; edge: CodeEdge }[] }[];
+}
+
+export interface CodeFile {
+  path: string;
+  language: string;
+  size: number;
+  has_parse_errors: boolean;
+}
+
+export interface CodeFiles {
+  files: CodeFile[];
+  truncated: boolean;
+}
+
+export interface CodeSource {
+  path: string;
+  language: string;
+  text: string;
+  /** The file changed since it was indexed, so line numbers may not match. */
+  stale: boolean;
+}
+
+export interface CodeIndexStatus {
+  workspace: string | null;
+  running: boolean;
+  progress: { seen: number; indexed: number };
+  last: { finished_at: number; error: string | null } | null;
+  index: { files: number; symbols: number; edges: number; problems: number } | null;
+  error: string | null;
+}
+
+/** Where pressing Explain would send the code. */
+export interface ExplainTarget {
+  id: string;
+  host: string;
+  on_this_machine: boolean;
+}
+
+export interface Explanation {
+  facts: {
+    authored_by: "code";
+    symbol: CodeSymbol;
+    callers: CodeLinks;
+    callees: CodeLinks;
+    importers: CodeLinks;
+    impact: CodeImpact;
+  };
+  reading: {
+    authored_by: "model";
+    fields: Record<string, string>;
+    created_at: number;
+  };
+  model: ExplainTarget;
+  cached: boolean;
+}
+
+export async function startCodeIndex(): Promise<void> {
+  await request<unknown>("POST", "/api/code/index");
+}
+
+export async function getCodeIndexStatus(): Promise<CodeIndexStatus> {
+  return request<CodeIndexStatus>("GET", "/api/code/index/status");
+}
+
+export async function getCodeFiles(): Promise<CodeFiles> {
+  return request<CodeFiles>("GET", "/api/code/files");
+}
+
+export async function getCodeFile(path: string): Promise<CodeSource> {
+  return request<CodeSource>("GET", `/api/code/file?path=${segment(path)}`);
+}
+
+export async function getCodeSymbols(path: string): Promise<{ rows: CodeSymbol[]; truncated: boolean }> {
+  return request("GET", `/api/code/symbols?path=${segment(path)}`);
+}
+
+export async function getCodeLinks(
+  id: string,
+  which: "callers" | "callees" | "importers",
+): Promise<CodeLinks> {
+  return request<CodeLinks>("GET", `/api/code/symbols/${segment(id)}/${which}`);
+}
+
+export async function getCodeImpact(id: string): Promise<CodeImpact> {
+  return request<CodeImpact>("GET", `/api/code/symbols/${segment(id)}/impact`);
+}
+
+export async function getExplainTarget(): Promise<ExplainTarget> {
+  const body = await request<{ model: ExplainTarget }>("GET", "/api/code/explain/target");
+  return body.model;
+}
+
+export async function explainSymbol(symbol: string): Promise<Explanation> {
+  return request<Explanation>("POST", "/api/code/explain", { symbol });
+}

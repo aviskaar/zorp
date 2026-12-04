@@ -272,7 +272,13 @@ resulting artifact, deliver it in the right form.
   sent. Readings are cached in `explanations` in `code.db`, keyed on the
   symbol's hash, the facts hash and the model, and nothing that decides
   reads that table; `zorp-web/tests/code_explain.rs` pins it on the source
-  of recall, memory, titling, dreams and the detectors. Run `cargo test -p zorp-code-intel`
+  of recall, memory, titling, dreams and the detectors. The browser's Code
+  view (`web/src/code-view.ts`, #365) is read only and starts nothing when
+  opened: a file tree through `artifact-tree.ts`, a viewer with one text node
+  per line, the open file's symbols, and a side panel whose unresolved rows
+  say so in words. Every string lands through `textContent`, the Explain
+  button names the model and host before it is pressed, and the reading is
+  labelled as model text. The Mac app's mirror of these routes is #366. Run `cargo test -p zorp-code-intel`
   and `cargo test -p zorp-web --features code` whenever it changes, and read
   `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
 - `zorp-search/` is zorp's own web search capability: a

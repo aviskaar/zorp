@@ -304,6 +304,22 @@
             <span id="dev-toggle-label">RL Studio</span>
           </button>
           <!--
+            Code Intelligence (#365): a read-only view of the indexed
+            workspace. Disabled until the server says the build has it.
+          -->
+          <button
+            class="model-btn code-toggle-btn"
+            id="code-toggle-btn"
+            type="button"
+            title="Code Intelligence"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h16M4 12h10M4 18h13" />
+            </svg>
+            <span>Code</span>
+          </button>
+          <!--
             The file listing used to sit at the top of the artifact pane and
             eat a third of it, which is the half of that pane a document
             wanted. It is a picker, and a picker belongs on the control that
@@ -793,6 +809,7 @@
         </section>
       </main>
       <div class="dev-shell" id="dev-shell" hidden></div>
+      <div class="code-shell" id="code-shell" hidden></div>
 
       <!--
         The artifact pane. A run ends in a file, and until this existed the
