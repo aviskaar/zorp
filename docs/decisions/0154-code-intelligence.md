@@ -227,3 +227,10 @@ Diagrams (#367) joined in the same refresh, under the same rules: parsed
 in code with nothing run, links between boxes and code stored as inferred
 with their evidence, and what the call graph says about each arrow kept
 apart from the links and counted from resolved and unresolved edges.
+
+Semantic search (#369) is a crate of its own beside the index rather than
+inside it, so the index still talks to no model. It embeds the units the
+index already found through the same local, loopback-only embedder recall
+uses, re-embeds only what changed, and answers with places and a
+similarity, never with a link. Its accuracy on real trees has not been
+measured: it needs a local embedding model this work was not run with.

@@ -304,6 +304,24 @@ resulting artifact, deliver it in the right form.
   `GET /api/code/symbols/:id/diagrams` serve it, `GET /api/code/file` also
   serves a diagram file the index read, and the symbol panel's "In
   diagrams" section draws every row as the weaker claim.
+  Semantic search (#369) is its own crate, `zorp-code-search`, so
+  `zorp-code-intel` still depends on no workspace member and talks to no
+  model. It embeds units the code index already found, a symbol's lines
+  (capped at 60 lines and 3,000 characters) and each Markdown section, read
+  back through the index's own checked paths, into `code-search.db` beside
+  `code.db` (`ZORP_CODE_SEARCH_DB`), listed in `state.rs` and cleared with
+  it. The embedder is `zorp-recall`'s `OllamaEmbedder` (`ZORP_EMBED_URL`,
+  `ZORP_EMBED_MODEL`): loopback only, redirects and proxy off, no cloud
+  fallback, and a connection-counting canary in
+  `zorp-code-search/tests/search.rs`. A refresh embeds only units whose
+  hash changed, moves line numbers without embedding, keeps the units of a
+  file that changed since the code index read it, and starts over when the
+  embedder changes. A person builds it with its own button in the Code
+  view (`POST /api/code/search/index`), and `GET /api/code/search` and the
+  model's `code_search` tool answer with places, each row a path, lines and
+  a similarity, under a note saying they are places to look and not facts
+  about what calls what. `code_search` opens the file and never creates it,
+  and no tool builds it.
   The model can read the index too, through four tools behind
   `zorp-agent`'s `code` feature (`zorp-agent/src/code_tools.rs`, #363):
   `code_symbols`, `code_callers`, `code_callees` and `code_impact`. They

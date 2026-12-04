@@ -33,6 +33,7 @@ zorp-track = { path = "../zorp-track", optional = true }
 zorp-recall = { path = "../zorp-recall", optional = true }
 zorp-search = { path = "../zorp-search", optional = true }
 zorp-code-intel = { path = "../zorp-code-intel", optional = true }
+zorp-code-search = { path = "../zorp-code-search", optional = true }
 zorp-skill = { path = "../zorp-skill" }
 arboard    = { version = "3", optional = true }
 
@@ -63,8 +64,9 @@ mcp      = ["dep:zorp-mcp"]
 search   = ["dep:zorp-search"]
 research = ["dep:zorp-track", "mcp"]
 # Search your own conversations, by meaning. Non-default and matching the
-# feature of the same name on `zorp-web`: without it there is no
-# `zorp-recall` anywhere in this crate's dependency tree.
+# feature of the same name on `zorp-web`: without it, and without `code`,
+# whose semantic code search embeds through the same loopback-only client,
+# there is no `zorp-recall` anywhere in this crate's dependency tree.
 recall   = ["dep:zorp-recall"]
 # Reading that index into a live turn, which is a different risk from
 # reading it into a sidebar: one puts old text in front of a person, this
@@ -82,9 +84,10 @@ ensemble = []
 # compiled and tested; this gates whether the agent is offered the tool.
 systemone = []
 # Read-only tools over the code index (#363): code_symbols, code_callers,
-# code_callees and code_impact. Local reads of `code.db`; none of them can
-# start, refresh or delete an index.
-code = ["dep:zorp-code-intel"]
+# code_callees and code_impact, local reads of `code.db`, and code_search
+# (#369), which reads `code-search.db` and embeds its query on this machine
+# only. None of them can start, refresh or delete an index.
+code = ["dep:zorp-code-intel", "dep:zorp-code-search"]
 
 [[bin]]
 name = "stub_search_mcp_server"

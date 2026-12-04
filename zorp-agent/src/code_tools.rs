@@ -372,3 +372,123 @@ impl Tool for CodeImpact {
         ))
     }
 }
+
+// ------------------------------------------------------------ code_search (#369)
+
+/// Makes the embedder a search uses: the local Ollama from the environment
+/// in a real run, a stand-in in a test.
+pub type MakeEmbedder = Box<
+    dyn Fn() -> Result<Box<dyn zorp_code_search::Embedder>, zorp_code_search::EmbedError>
+        + Send
+        + Sync,
+>;
+
+const NOT_BUILT: &str = "this workspace has no semantic code index yet. Building one is something \
+     a person starts from the Code view; no tool can start it. Use code_symbols to find code by \
+     name instead.";
+
+/// Search the semantic index (#369). It reads `code-search.db` and sends the
+/// query to the local embedder, which `zorp_recall` holds to a loopback
+/// address, and never creates, builds or refreshes anything.
+pub struct CodeSearch {
+    db: PathBuf,
+    make: MakeEmbedder,
+}
+
+/// The tool, embedding queries through the local Ollama the environment
+/// names (`ZORP_EMBED_URL`, `ZORP_EMBED_MODEL`), refused if it is not on this
+/// machine.
+pub fn search_tool(db: PathBuf) -> Box<dyn Tool> {
+    search_tool_with(
+        db,
+        Box::new(|| {
+            zorp_code_search::OllamaEmbedder::from_env()
+                .map(|e| Box::new(e) as Box<dyn zorp_code_search::Embedder>)
+        }),
+    )
+}
+
+pub fn search_tool_with(db: PathBuf, make: MakeEmbedder) -> Box<dyn Tool> {
+    Box::new(CodeSearch { db, make })
+}
+
+impl Tool for CodeSearch {
+    fn name(&self) -> &str {
+        "code_search"
+    }
+
+    fn description(&self) -> &str {
+        "Find code and docs in this workspace by meaning, such as \"where do we handle \
+         retries?\", from a semantic index embedded on this machine. Read only. Returns places \
+         to look, ranked by similarity: for who calls what, use code_callers, code_callees or \
+         code_impact, never this."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "what you are looking for, in words"},
+                "limit": {"type": "integer", "description": "at most 50, default 20"}
+            },
+            "required": ["query"]
+        })
+    }
+
+    fn run(&self, args: &Value, cx: &mut Context) -> ToolResult {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .ok_or_else(|| ToolError::new("'query' is required"))?;
+        if query.chars().count() > 500 {
+            return Err(ToolError::new("'query' is over 500 characters"));
+        }
+        // A read never creates the file.
+        if !self.db.exists() {
+            return Err(ToolError::new(NOT_BUILT));
+        }
+        let index = zorp_code_search::SemanticIndex::open(&self.db)
+            .map_err(|e| ToolError::new(format!("code search index: {e}")))?;
+        let built = index
+            .status(&cx.repo_root)
+            .map_err(|e| ToolError::new(format!("code search index: {e}")))?;
+        if built.is_none() {
+            return Err(ToolError::new(NOT_BUILT));
+        }
+        let embedder = (self.make)().map_err(|e| ToolError::new(e.to_string()))?;
+        let hits = index
+            .search(&cx.repo_root, query, embedder.as_ref(), limit(args))
+            .map_err(|e| ToolError::new(e.to_string()))?;
+        let mut out = format!(
+            "{} places by meaning (embedding similarity, computed on this machine). These are \
+             places to look, not facts about structure: a high score says the text is similar, \
+             not that the code is called or connected.\n",
+            hits.len()
+        );
+        for h in &hits {
+            out.push_str(&format!(
+                "{}:{}-{} {} {} similarity {:.2}",
+                h.path,
+                h.start_line,
+                h.end_line,
+                h.kind.as_str(),
+                if h.title.is_empty() {
+                    "(untitled)"
+                } else {
+                    &h.title
+                },
+                h.score
+            ));
+            if let Some(id) = &h.symbol_id {
+                out.push_str(&format!(" id {id}"));
+            }
+            out.push('\n');
+        }
+        Ok(ToolOutput::new(
+            out,
+            format!("{} places by meaning", hits.len()),
+        ))
+    }
+}

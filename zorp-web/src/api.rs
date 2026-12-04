@@ -229,6 +229,12 @@ fn api_router(state: AppState) -> Router {
             "/api/code/symbols/:id/diagrams",
             get(crate::code::symbol_diagrams),
         )
+        .route("/api/code/search", get(crate::code::search))
+        .route(
+            "/api/code/search/index",
+            post(crate::code::start_search_index),
+        )
+        .route("/api/code/search/status", get(crate::code::search_status))
         .route("/api/code/diagrams", get(crate::code::diagrams))
         .route("/api/code/diagrams/:id", get(crate::code::diagram))
         .route("/api/code/explain", post(crate::code::explain))

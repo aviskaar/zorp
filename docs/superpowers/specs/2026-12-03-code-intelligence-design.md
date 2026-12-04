@@ -335,6 +335,36 @@ Routes: `GET /api/code/diagrams`, `GET /api/code/diagrams/:id` and
 feature and 409 with no workspace. `GET /api/code/file` serves a diagram
 file the index read, so a mention can be opened where its box is written.
 
+## Semantic search (#369)
+
+A crate of its own, `zorp-code-search`, so the code index keeps depending
+on no workspace member and talking to no model, and `zorp-recall` keeps
+depending on `zorp-loopback` alone. Units come from the code index:
+`Index::units` turns each symbol other than an import, module or impl into
+its lines, capped at 60 lines and 3,000 characters, and each Markdown file
+the index read into one unit per ATX heading outside a fence. Files are
+read through the same canonicalized, root-checked path the file route
+uses, and a file whose hash no longer matches the index is listed as stale
+rather than read.
+
+The index is `code-search.db` (`ZORP_CODE_SEARCH_DB`), with a `roots` table
+naming the embedder each root was built with and a `units` table holding
+each unit's hash and vector. A refresh refuses a database inside the
+workspace, embeds only units whose hash changed in batches of 100, updates
+moved line numbers without embedding, keeps a stale file's units, removes
+units that are gone, and deletes a root's rows when the embedder changed.
+Search is brute-force cosine over the root's rows, at most 50 hits, and a
+query against a root built with another embedder is refused.
+
+The embedder is `zorp_recall::OllamaEmbedder`, so the loopback rule is the
+one recall already enforces, and `tests/search.rs` counts connections to a
+canary behind a redirect to prove nothing left. Routes:
+`POST /api/code/search/index` (a person's button; 409 when the embedder is
+off this machine, before anything is created), `GET /api/code/search/status`
+and `GET /api/code/search?q=`. The `code_search` tool is a local read,
+allowed like the other code tools. Every answer says it is places to look,
+ranked by similarity, and not facts about structure.
+
 ## Reproducing the spike
 
 Each server was installed in its own virtual environment from PyPI
