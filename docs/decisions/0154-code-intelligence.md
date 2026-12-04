@@ -123,7 +123,54 @@ checked again before it is read.
 
 ## Not decided here
 
-The accuracy and speed numbers are #371's to measure and record in this
-file. Diagrams (#367, #368), semantic search (#369), TypeScript (#370), the
+The accuracy and speed numbers were #371's to measure; they are under
+Measured, below. Diagrams (#367, #368), semantic search (#369), TypeScript (#370), the
 Mac app (#366) and the agent tools (#363) come after milestone 1 and keep
 every rule above.
+
+## Measured (#371)
+
+`evals/code_intel/run.sh` prints these tables. It gates nothing, like
+`bench`; rerun it and update this section when the resolver changes. Every
+run below had the network unshared (`unshare -rn`), so a fetch would have
+failed rather than passed unnoticed, and every tree was hashed before and
+after and came back byte identical.
+
+Accuracy is resolved callers against hand-labelled fixtures in
+`evals/code_intel/fixtures`. An unresolved edge is never scored as found;
+it is counted on its own, with how many of those candidates were the right
+call.
+
+| language | resolved right | resolved wrong | missed | precision | recall | unresolved candidates | of which right |
+|---|---|---|---|---|---|---|---|
+| Python | 10 | 0 | 2 | 1.00 | 0.83 | 2 | 2 |
+| Rust | 7 | 0 | 2 | 1.00 | 0.78 | 2 | 2 |
+
+All four misses are one pattern: a method called on a local variable
+(`let c = Cart::new(); c.add(..)`, `q = Queue(); q.push(..)`). The resolver
+reads a parameter's written type but not a local's inferred one, so it
+reports the call as unresolved with the right method among the
+candidates. That is the honest answer for what it reads, and the place to
+improve recall next. The fixtures are small, so the precision says there
+was no wrong resolved edge in 17, not that there never is one.
+
+Speed and memory, release build, one 4-core Linux container, indexing a
+copy of each tree:
+
+| tree | files | symbols | edges | full index | nothing changed | one file edited | peak RSS |
+|---|---|---|---|---|---|---|---|
+| zorp at e89a322 | 338 | 9,803 | 77,997 | 2.5 s | 0.02 s | 0.8 s | 60 MB |
+| tokio at d64421a | 816 | 16,998 | 72,718 | 2.7 s | 0.03 s | 0.8 s | 46 MB |
+| django at 5b0c26e | 2,941 | 59,224 | 284,686 | 10.0 s | 0.09 s | 4.0 s | 171 MB |
+
+A refresh re-parses only the files whose hash changed, which is why
+"nothing changed" is a few hundredths of a second. It then re-resolves
+every edge in the root, because one changed file can change what a name
+anywhere else resolves to. That full pass is most of the one-file time,
+and on a tree the size of django it is four seconds. Resolving only the
+edges that could see the change is the optimisation to reach for if that
+number matters.
+
+Not yet measured: diagram correlation accuracy, which needs the diagram
+fixtures from #367, and the same tables for TypeScript and JavaScript,
+which arrive with #370.

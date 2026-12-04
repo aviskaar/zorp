@@ -291,7 +291,9 @@ resulting artifact, deliver it in the right form.
   ensemble reviewers get them. Run `cargo test -p zorp-code-intel`,
   `cargo test -p zorp-agent --features code`
   and `cargo test -p zorp-web --features code` whenever it changes, and read
-  `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
+  `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first. Its
+  accuracy and speed are measured by `evals/code_intel/run.sh` (#371) and
+  recorded in ADR 0154; it gates nothing, like `bench`.
 - `zorp-search/` is zorp's own web search capability: a
   `SearchProvider` trait with two providers, Tavily and a self-hosted
   SearXNG. It depends on no other workspace member and knows nothing
