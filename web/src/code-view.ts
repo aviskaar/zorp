@@ -268,13 +268,13 @@ export class CodeView {
     this.root = el(doc, "div", "code-shell-inner");
     const header = el(doc, "header", "code-header");
     if (onBack) {
-      const back = el(doc, "button", "btn code-back", "Back to chat");
+      const back = el(doc, "button", "model-btn code-back", "Back to chat");
       back.type = "button";
       back.addEventListener("click", onBack);
       header.append(back);
     }
     header.append(el(doc, "h2", "code-title", "Code"));
-    this.indexButton = el(doc, "button", "btn code-index-btn", "Index");
+    this.indexButton = el(doc, "button", "model-btn code-index-btn", "Index");
     this.indexButton.type = "button";
     this.indexButton.addEventListener("click", () => void this.index());
     this.status = el(doc, "p", "code-status");
@@ -437,7 +437,7 @@ export class CodeView {
       if (target instanceof Error || !target) {
         explain.append(el(this.doc, "p", "code-error", `Explain is unavailable: ${message(target)}`));
       } else {
-        const button = el(this.doc, "button", "btn code-explain-btn", explainLabel(target as ExplainTarget));
+        const button = el(this.doc, "button", "model-btn code-explain-btn", explainLabel(target as ExplainTarget));
         button.type = "button";
         button.addEventListener("click", () => void this.explain(symbol, explain, button));
         explain.append(button);
