@@ -782,6 +782,12 @@ impl Agent {
         #[cfg(feature = "code")]
         {
             self = self.register_code_tools_filtered(crate::state::code_index_path(), enabled);
+            // Search by meaning (#369): reads the semantic index and embeds
+            // the query on this machine. No tool builds that index.
+            let search = crate::code_tools::search_tool(crate::state::code_search_index_path());
+            if enabled.is_none_or(|list| list.iter().any(|n| n == search.name())) {
+                self.registry.register(search);
+            }
         }
         self
     }
@@ -4662,6 +4668,12 @@ mod tests {
             "reindex_code",
             "delete_code_index",
             "clear_code_index",
+            // The semantic index (#369) is built by a person too.
+            "build_code_search",
+            "code_search_index",
+            "index_code_search",
+            "refresh_code_search",
+            "embed_code",
         ] {
             assert!(
                 !names.iter().any(|n| n == forbidden),
@@ -4737,6 +4749,95 @@ mod tests {
             .expect("the tool was not called")
             .text()
             .into_owned()
+    }
+
+    /// Embeds by hashing words into buckets: deterministic, in process, and
+    /// similar for text that shares words. Stands in for the local Ollama.
+    #[cfg(feature = "code")]
+    struct WordsEmbedder;
+
+    #[cfg(feature = "code")]
+    impl zorp_code_search::Embedder for WordsEmbedder {
+        fn identity(&self) -> String {
+            "test/words".into()
+        }
+        fn embed(&self, text: &str) -> Result<Vec<f32>, zorp_code_search::EmbedError> {
+            let mut v = vec![0.0f32; 32];
+            for w in text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.len() > 2)
+            {
+                let h = w
+                    .to_lowercase()
+                    .bytes()
+                    .fold(7u32, |a, b| a.wrapping_mul(31) ^ b as u32);
+                v[h as usize % 32] += 1.0;
+            }
+            Ok(v)
+        }
+    }
+
+    #[cfg(feature = "code")]
+    fn code_search_turn(root: &std::path::Path, db: &std::path::Path, args: Value) -> String {
+        let model = Scripted::new(vec![wants_tool_with("code_search", args), text("done")]);
+        let mut a = Agent::new(
+            Box::new(model),
+            "sys",
+            5,
+            root.to_path_buf(),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        );
+        a.registry.register(crate::code_tools::search_tool_with(
+            db.to_path_buf(),
+            Box::new(|| Ok(Box::new(WordsEmbedder) as Box<dyn zorp_code_search::Embedder>)),
+        ));
+        assert!(matches!(a.run("look"), Outcome::Complete(_)));
+        a.messages
+            .iter()
+            .find(|m| m.role == "tool")
+            .expect("the tool was not called")
+            .text()
+            .into_owned()
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_search_without_a_semantic_index_says_a_person_builds_it() {
+        let (tree, state, _db) = code_fixture("");
+        let search = state.path().join("code-search.db");
+        let out = code_search_turn(tree.path(), &search, json!({"query": "helper"}));
+        assert!(out.contains("no semantic code index"), "{out}");
+        assert!(out.contains("no tool can start it"), "{out}");
+        assert!(!search.exists(), "a search created the index file");
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn code_search_returns_places_and_says_they_are_not_structure() {
+        let (tree, state, db) = code_fixture("");
+        let code = zorp_code_intel::Index::open(&db).unwrap();
+        let search = state.path().join("code-search.db");
+        let mut semantic = zorp_code_search::SemanticIndex::open(&search).unwrap();
+        semantic
+            .refresh(&code, tree.path(), &WordsEmbedder, |_| {})
+            .unwrap();
+        let out = code_search_turn(tree.path(), &search, json!({"query": "helper", "limit": 2}));
+        let id = code_id(&db, tree.path(), "helper");
+        assert!(
+            out.contains("places to look, not facts about structure"),
+            "{out}"
+        );
+        assert!(
+            out.contains("src/lib.rs:5-7 symbol helper similarity"),
+            "{out}"
+        );
+        assert!(out.contains(&format!("id {id}")), "{out}");
+        assert_eq!(out.lines().count(), 3, "{out}");
+        assert!(
+            !out.contains("called from") && !out.contains("calls "),
+            "{out}"
+        );
     }
 
     #[cfg(feature = "code")]

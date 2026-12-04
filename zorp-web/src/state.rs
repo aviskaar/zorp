@@ -173,6 +173,8 @@ pub struct AppState {
     /// The one code index run this server may have going (#362). In every
     /// build, because deleting the index is too.
     pub code_index: Arc<crate::code::IndexJob>,
+    /// The one semantic index build this server may have going (#369).
+    pub code_search: Arc<crate::code::IndexJob>,
     /// Developer mode pretraining state (env, supervisor, model registry).
     #[cfg(feature = "train")]
     pub dev_state: Option<Arc<crate::train::DevState>>,

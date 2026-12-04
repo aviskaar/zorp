@@ -2850,3 +2850,43 @@ export async function getExplainTarget(): Promise<ExplainTarget> {
 export async function explainSymbol(symbol: string): Promise<Explanation> {
   return request<Explanation>("POST", "/api/code/explain", { symbol });
 }
+
+/**
+ * One place semantic search found (#369). A similarity between embeddings,
+ * computed on this machine: somewhere to look, never a fact about structure.
+ */
+export interface CodeSearchHit {
+  kind: "symbol" | "doc";
+  path: string;
+  start_line: number;
+  end_line: number;
+  title: string;
+  symbol_id: string | null;
+  score: number;
+}
+
+export interface CodeSearchResult {
+  note: string;
+  rows: CodeSearchHit[];
+}
+
+export interface CodeSearchStatus {
+  workspace: string;
+  running: boolean;
+  progress: { done: number; total: number };
+  last: { finished_at: number; report: Record<string, number> | null; error: string | null } | null;
+  index: { units: number; embedder: string; refreshed_at: number } | null;
+  error: string | null;
+}
+
+export async function startCodeSearchIndex(): Promise<void> {
+  await request<unknown>("POST", "/api/code/search/index");
+}
+
+export async function getCodeSearchStatus(): Promise<CodeSearchStatus> {
+  return request<CodeSearchStatus>("GET", "/api/code/search/status");
+}
+
+export async function searchCode(query: string): Promise<CodeSearchResult> {
+  return request<CodeSearchResult>("GET", `/api/code/search?q=${encodeURIComponent(query)}`);
+}

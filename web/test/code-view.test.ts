@@ -20,6 +20,7 @@ import {
   linkSection,
   readingView,
   resolutionText,
+  searchResults,
   sourceView,
   type CodeApi,
 } from "../src/code-view.ts";
@@ -316,6 +317,29 @@ function fakeApi(calls: string[]): CodeApi {
       calls.push("explain");
       return explanation(true);
     },
+    async startCodeSearchIndex() {
+      calls.push("search-index");
+    },
+    async getCodeSearchStatus() {
+      calls.push("search-status");
+      return {
+        workspace: "/w",
+        running: false,
+        progress: { done: 2, total: 2 },
+        last: { finished_at: 1, report: { units: 2 }, error: null },
+        index: { units: 2, embedder: "ollama nomic", refreshed_at: 1 },
+        error: null,
+      };
+    },
+    async searchCode(query) {
+      calls.push(`search ${query}`);
+      return {
+        note: "ranked by embedding similarity computed on this machine; places to look, not facts about what calls what",
+        rows: [
+          { kind: "symbol", path: "src/lib.rs", start_line: 1, end_line: 1, title: EVIL, symbol_id: "s1", score: 0.81 },
+        ],
+      };
+    },
   };
 }
 
@@ -354,7 +378,64 @@ test("the view reads only, and Explain is sent only when pressed", async () => {
   assert.ok(!calls.includes("index"), "something other than the Index button started an index");
 });
 
-test("the view has no control that edits", () => {
+test("the view has no control that edits; its one input is a search query", () => {
   const view = new CodeView(doc, fakeApi([]));
-  assert.equal(view.root.querySelector("textarea, input, [contenteditable]"), null);
+  assert.equal(view.root.querySelector("textarea, [contenteditable]"), null);
+  const inputs = [...view.root.querySelectorAll("input")];
+  assert.deepEqual(
+    inputs.map((i) => (i as HTMLInputElement).type),
+    ["search"],
+    "an input other than the search query",
+  );
+});
+
+test("search results are places, say so, and land as text", () => {
+  const seen: [string, number][] = [];
+  const box = searchResults(
+    doc,
+    {
+      note: "places to look, not facts about what calls what",
+      rows: [{ kind: "doc", path: "README.md", start_line: 3, end_line: 9, title: EVIL, symbol_id: null, score: 0.5 }],
+    },
+    (p, l) => seen.push([p, l]),
+  );
+  noMarkup(box);
+  assert.match(box.querySelector(".code-note")?.textContent ?? "", /not facts about what calls what/);
+  assert.match(box.textContent ?? "", /README\.md:3-9/);
+  assert.match(box.textContent ?? "", /similarity 0\.50/);
+  assert.equal(box.querySelector(".code-link-resolved"), null, "a similarity drawn as a resolved link");
+  (box.querySelector(".code-link-go") as HTMLElement).click();
+  assert.deepEqual(seen, [["README.md", 3]]);
+});
+
+test("an empty search says nothing is close", () => {
+  const box = searchResults(doc, { note: "n", rows: [] }, () => {});
+  assert.match(box.textContent ?? "", /Nothing in the index is close/);
+});
+
+test("search builds and asks only when a person presses", async () => {
+  const calls: string[] = [];
+  const view = new CodeView(doc, fakeApi(calls));
+  doc.body.replaceChildren(view.root);
+  await view.refresh();
+  assert.ok(!calls.some((c) => c.startsWith("search")), "opening the view touched search");
+
+  (view.root.querySelector(".code-search-build") as HTMLButtonElement).click();
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((c) => c === "search-index").length, 1);
+  assert.match(view.root.querySelector(".code-search-status")?.textContent ?? "", /2 pieces embedded/);
+
+  const input = view.root.querySelector(".code-search-input") as HTMLInputElement;
+  input.value = "  ";
+  view.root.querySelector("form")!.dispatchEvent(new doc.defaultView!.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(!calls.some((c) => c.startsWith("search ")), "a blank query was sent");
+
+  input.value = "charge a card";
+  view.root.querySelector("form")!.dispatchEvent(new doc.defaultView!.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.includes("search charge a card"));
+  noMarkup(view.root.querySelector(".code-search-out") as HTMLElement);
+  assert.ok(!calls.includes("index"), "search started a code index");
 });
