@@ -341,7 +341,7 @@ mod tests {
         guard.write("sessions.db", "not really a database");
 
         let files = files();
-        assert_eq!(files.len(), 6, "{files:?}");
+        assert_eq!(files.len(), 7, "{files:?}");
         for file in &files {
             assert!(!file.what.is_empty(), "{} has no explanation", file.label);
             assert!(file.path.is_absolute(), "{} is not absolute", file.label);
