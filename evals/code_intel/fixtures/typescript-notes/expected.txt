@@ -1,0 +1,15 @@
+# Every call from one function in this repository to another, read off the
+# source by hand. `new C()` is labelled as a call to the class C. Calls
+# into the standard library (split, map, set, get on a Map) are not
+# symbols in the index and are not labelled. `store.get(id)` in titles
+# goes through the Store interface, so which method answers is not in the
+# source and it is not labelled either; `table[name]()` in dispatch calls
+# whatever the table holds.
+src/model.ts Note.title -> src/model.ts firstLine
+src/memory.ts MemoryStore.add -> src/memory.ts MemoryStore.touch
+src/app.ts titles -> src/model.ts Note.title
+src/app.ts seed -> src/memory.ts MemoryStore
+src/app.ts seed -> src/model.ts Note
+src/app.ts seed -> src/memory.ts MemoryStore.add
+src/app.ts preview -> src/model.ts firstLine
+src/app.ts first -> src/model.ts firstLine

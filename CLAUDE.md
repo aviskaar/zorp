@@ -235,7 +235,7 @@ resulting artifact, deliver it in the right form.
   inherited harness code as they're added. Use new crates or clearly
   named modules, not the inherited ones.
 - `zorp-code-intel/` is Code Intelligence (#358, ADR 0154): tree-sitter
-  parses Rust and Python into files, symbols and raw call and import edges
+  parses Rust, Python, TypeScript and JavaScript into files, symbols and raw call and import edges
   in one SQLite file, `code.db` beside the session store (`ZORP_CODE_DB`,
   listed in `state.rs`). Like `zorp-search` it depends on no workspace
   member. Four things are not negotiable. It reads and nothing else: no
@@ -250,7 +250,13 @@ resulting artifact, deliver it in the right form.
   (`name_only`, `trait_object`, `dynamic`, `external`, `macro`) and a CHECK
   constraint on `edges` refuses a row that claims both, so nothing can read
   one back as resolved. An impact path through an unresolved hop is
-  `possible`, never `certain`. And no
+  `possible`, never `certain`. TypeScript and JavaScript (#370) are one family to
+  the resolver: ESM and CommonJS imports, default and namespace imports,
+  and `export * from` barrels are followed to the definition. A package
+  import is `external`, a relative import of a file the index did not read
+  is `name_only`, `obj[name]()` is `dynamic`, and a method called on a
+  parameter typed as an interface is `trait_object`. `tsconfig` path
+  aliases are not read, so an import through one reads as `external`. And no
   model tool starts, refreshes or deletes an index;
   `no_tool_starts_a_code_index` in `agent.rs` says so. `zorp-web` exposes
   it behind a non-default `code` feature at `/api/code/*`, registered in
