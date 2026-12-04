@@ -694,7 +694,10 @@ mod tests {
         .unwrap()
     }
 
-    fn summary(p: &Parsed) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    /// Component keys and labels, and arrow ends, as plain pairs.
+    type Pairs = Vec<(String, String)>;
+
+    fn summary(p: &Parsed) -> (Pairs, Pairs) {
         (
             p.components
                 .iter()
