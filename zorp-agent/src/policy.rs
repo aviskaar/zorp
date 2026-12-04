@@ -194,7 +194,13 @@ impl Policy {
             | "search_notes"
             | "list_background_processes"
             | "monitor_subagents"
-            | "skill" => Decision::Allow,
+            | "skill"
+            // The code index tools read `code.db`, a file zorp wrote from
+            // source the agent can already read with `read_file`.
+            | "code_symbols"
+            | "code_callers"
+            | "code_callees"
+            | "code_impact" => Decision::Allow,
             "write_file" | "apply_patch" | "take_note" => self.edit.clone(),
             "run_command"
             | "start_background_process"

@@ -32,6 +32,7 @@ zorp-mcp   = { path = "../zorp-mcp", optional = true }
 zorp-track = { path = "../zorp-track", optional = true }
 zorp-recall = { path = "../zorp-recall", optional = true }
 zorp-search = { path = "../zorp-search", optional = true }
+zorp-code-intel = { path = "../zorp-code-intel", optional = true }
 zorp-skill = { path = "../zorp-skill" }
 arboard    = { version = "3", optional = true }
 
@@ -80,6 +81,10 @@ ensemble = []
 # default and registered only when this is on. The client itself is always
 # compiled and tested; this gates whether the agent is offered the tool.
 systemone = []
+# Read-only tools over the code index (#363): code_symbols, code_callers,
+# code_callees and code_impact. Local reads of `code.db`; none of them can
+# start, refresh or delete an index.
+code = ["dep:zorp-code-intel"]
 
 [[bin]]
 name = "stub_search_mcp_server"
