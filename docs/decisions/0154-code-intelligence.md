@@ -127,3 +127,9 @@ The accuracy and speed numbers are #371's to measure and record in this
 file. Diagrams (#367, #368), semantic search (#369), TypeScript (#370), the
 Mac app (#366) and the agent tools (#363) come after milestone 1 and keep
 every rule above.
+
+## Later
+
+TypeScript and JavaScript (#370) joined Rust and Python under the same
+rules: grammars compiled in, nothing run, and an edge the source does not
+settle left unresolved with its reason.

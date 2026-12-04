@@ -1,11 +1,12 @@
 //! A read-only code index: tree-sitter symbols and raw edges in SQLite.
 //!
-//! This crate walks a directory, parses Rust and Python with tree-sitter,
-//! and stores what it found: files, symbols and the raw call and import
-//! edges, as written, then resolves those edges into a call and import
-//! graph: callers, callees, importers and impact. Everything is decided in
-//! code; no model is involved. An edge the source does not settle stays
-//! `unresolved` with its reason, and is never reported as resolved.
+//! This crate walks a directory, parses Rust, Python, TypeScript and
+//! JavaScript with tree-sitter, and stores what it found: files, symbols
+//! and the raw call and import edges, as written, then resolves those
+//! edges into a call and import graph: callers, callees, importers and
+//! impact. Everything is decided in code; no model is involved. An edge
+//! the source does not settle stays `unresolved` with its reason, and is
+//! never reported as resolved.
 //!
 //! Three rules hold the whole thing up (ADR 0154):
 //!
