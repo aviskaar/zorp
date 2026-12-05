@@ -57,6 +57,11 @@ so). The files:
   conversations for recall and memory. Derived from the conversation store, so
   it is as sensitive as that store, and it exists only if the `recall` feature
   was ever built and run.
+- **Code index** (`code.db`, moved by `ZORP_CODE_DB`). Symbols, calls and
+  imports parsed from workspaces a person indexed, keyed by the workspace's
+  canonical path, and later the cached model-written explanations of them.
+  It holds names and signatures from your source, so treat it as you treat the
+  source. It is never written inside the tree it indexes. See ADR 0154.
 - **Input history** (moved by `ZORP_HISTORY_FILE`, off with `ZORP_HISTORY=0`).
   What was typed at the chat prompt. Owner-only, capped.
 - **Trusted agents** (the trust file, `ZORP_TRUST_FILE`). Content hashes of

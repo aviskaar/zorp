@@ -16,7 +16,7 @@ termimad = "0.35"
 merman = { version = "0.7", features = ["ascii"] }
 zorp = { path = ".." }
 serde_json = { workspace = true }
-ignore = "0.4"
+ignore = { workspace = true }
 regex = "1"
 ctrlc = "3"
 libc = "0.2"

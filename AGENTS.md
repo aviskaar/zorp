@@ -12,7 +12,7 @@ when either changes.
 A Rust workspace, forked from [quecto](https://github.com/adityak74/quecto)
 (MIT) and renamed. Crates and binaries are `zorp`, `zorp-agent`,
 `zorp-mcp`, `zorp-track`, and `zorp-eval`, not `quecto-*`.
-`zorp-search`, `zorp-skill`, `zorp-voice`, and `erbga` are further workspace members
+`zorp-search`, `zorp-skill`, `zorp-voice`, `zorp-code-intel`, and `erbga` are further workspace members
 and ship no binary; see the bullets below. Env vars use the `ZORP_`
 prefix. It's being extended into a harness for
 evidence-based
@@ -234,6 +234,21 @@ resulting artifact, deliver it in the right form.
 - New, zorp-specific capabilities should be clearly separated from
   inherited harness code as they're added. Use new crates or clearly
   named modules, not the inherited ones.
+- `zorp-code-intel/` is Code Intelligence (#358, ADR 0154): tree-sitter
+  parses Rust and Python into files, symbols and raw call and import edges
+  in one SQLite file, `code.db` beside the session store (`ZORP_CODE_DB`,
+  listed in `state.rs`). Like `zorp-search` it depends on no workspace
+  member. Four things are not negotiable. It reads and nothing else: no
+  process is spawned, no build tool or language server runs, nothing is
+  fetched, the grammars are compiled in, and an index file inside the root
+  it indexes is refused; a test hashes the tree before and after. Nothing is
+  dropped silently: a file too large, unreadable, not UTF-8, a symlink
+  leaving the root, or one with parse errors is a recorded problem. A symbol
+  id is a format-checked lookup key and never joined onto a path. And no
+  model tool starts, refreshes or deletes an index;
+  `no_tool_starts_a_code_index` in `agent.rs` says so. Run `cargo test -p
+  zorp-code-intel` whenever it changes, and read
+  `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
 - `zorp-search/` is zorp's own web search capability: a
   `SearchProvider` trait with two providers, Tavily and a self-hosted
   SearXNG. It depends on no other workspace member and knows nothing
