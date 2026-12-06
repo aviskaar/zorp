@@ -48,6 +48,28 @@ export function describeTrainingData(ev: {
   return "Not reported";
 }
 
+/// Whether the init event said this run carried on from a checkpoint. A
+/// resumed run's curve starts at the resumed step, and without this line it
+/// reads as a fresh run that somehow began there. Empty for a fresh run.
+export function describeResume(ev: { resumed_from_step?: number; resumed_from?: string }): string {
+  if (ev.resumed_from_step === undefined) return "";
+  const from = ev.resumed_from ? ` (${ev.resumed_from})` : "";
+  return `Resumed from step ${ev.resumed_from_step.toLocaleString()}${from}`;
+}
+
+/// The checkpoints offered as places to carry on from: the registry's own
+/// listing, newest step first within a run. The value is the
+/// `checkpoint_dir` the listing printed, which is what the server looks up;
+/// nothing here builds a path.
+export function resumeChoices(models: CheckpointMetadata[]): { value: string; label: string }[] {
+  return [...models]
+    .sort((a, b) => a.run_id.localeCompare(b.run_id) || b.step - a.step)
+    .map((m) => ({
+      value: m.checkpoint_dir,
+      label: `${m.run_id} · step ${m.step.toLocaleString()} · loss ${m.loss.toFixed(3)}`,
+    }));
+}
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -437,6 +459,7 @@ export class DeveloperModeView {
               <select id="tok-vocab-size">
                 <option value="4096">4,096 (Small / Fast testing)</option>
                 <option value="8192">8,192 (Medium)</option>
+                <option value="16384">16,384 (Small multilingual model)</option>
                 <option value="32768" selected>32,768 (Standard Qwen-size)</option>
                 <option value="50257">50,257 (GPT-2 standard)</option>
               </select>
@@ -444,6 +467,12 @@ export class DeveloperModeView {
             <div class="form-field">
               <label for="tok-special">Special Tokens (comma-separated)</label>
               <input type="text" id="tok-special" value="<|endoftext|>,<|im_start|>,<|im_end|>,<|pad|>" />
+            </div>
+            <div class="form-field">
+              <label for="tok-keep-marks">
+                <input type="checkbox" id="tok-keep-marks" />
+                Keep combining marks in words (Hindi and other Indic scripts, Thai, Arabic vowel marks)
+              </label>
             </div>
           </div>
           <div class="actions-row" style="margin-top: 12px;">
@@ -497,6 +526,7 @@ export class DeveloperModeView {
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean);
+        const keepMarks = (body.querySelector("#tok-keep-marks") as HTMLInputElement).checked;
 
         trainBtn.disabled = true;
         trainFeedback.textContent = "Training tokenizer…";
@@ -505,6 +535,7 @@ export class DeveloperModeView {
             name: "dev-tokenizer",
             vocab_size: vocabSize,
             special_tokens: specials,
+            keep_combining_marks: keepMarks,
           });
           if (res.status === "ok") {
             trainFeedback.textContent = "Tokenizer training complete! Ready for inspection.";
@@ -932,7 +963,17 @@ export class DeveloperModeView {
               <label for="pt-tokenizer">Tokenizer Directory</label>
               <input type="text" id="pt-tokenizer" value=".zorp/training/tokenizer" />
             </div>
+            <div class="form-row">
+              <label for="pt-resume-from">Continue from checkpoint</label>
+              <select id="pt-resume-from">
+                <option value="">Fresh run</option>
+              </select>
+            </div>
           </div>
+          <p class="dev-muted">Continuing picks up the optimizer state, the
+          learning rate schedule and the token count where the checkpoint left
+          them. A checkpoint saved without optimizer state, or with a different
+          architecture, is refused rather than continued.</p>
         </div>
 
         <div class="controls-row" style="margin-top: 20px;">
@@ -948,6 +989,26 @@ export class DeveloperModeView {
     this.attachPretrainEvents();
     this.wirePretrainControls(body);
     this.drawLossChart();
+    void this.fillResumeChoices(body);
+  }
+
+  /// Offer the registry's checkpoints in the resume picker. Every string goes
+  /// in through `textContent` and `value`, never markup. A listing that fails
+  /// leaves only "Fresh run", which is still a working choice.
+  private async fillResumeChoices(body: Element): Promise<void> {
+    const select = body.querySelector("#pt-resume-from") as HTMLSelectElement | null;
+    if (!select) return;
+    try {
+      const { models } = await listDevModels();
+      for (const choice of resumeChoices(models ?? [])) {
+        const opt = select.ownerDocument.createElement("option");
+        opt.value = choice.value;
+        opt.textContent = choice.label;
+        select.appendChild(opt);
+      }
+    } catch (_) {
+      // No listing, no checkpoints to offer.
+    }
   }
 
   private wirePretrainControls(body: Element): void {
@@ -1002,6 +1063,10 @@ export class DeveloperModeView {
             (body.querySelector("#pt-tokenizer") as HTMLInputElement | null)?.value.trim() || undefined,
           dataset_path:
             (body.querySelector("#pt-dataset") as HTMLInputElement | null)?.value.trim() || undefined,
+          // Empty is a fresh run. A value is a checkpoint id from the
+          // registry listing, which the server looks up again.
+          resume_from:
+            (body.querySelector("#pt-resume-from") as HTMLSelectElement | null)?.value || undefined,
         };
 
         try {
@@ -1149,6 +1214,11 @@ export class DeveloperModeView {
       if (m) m.textContent = `0.0 GB / ${ev.memory_total_gb.toFixed(1)} GB (${ev.device})`;
       const d = document.getElementById("val-data");
       if (d) d.textContent = describeTrainingData(ev);
+      const resumed = describeResume(ev);
+      if (resumed) {
+        const feedback = document.getElementById("train-feedback");
+        if (feedback) feedback.textContent = resumed;
+      }
     }
   }
 
