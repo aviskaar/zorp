@@ -35,6 +35,11 @@ fn test_all_train_events_deserialization() {
             data: None,
             corpus_tokens: 0,
             dropped_tokens: 0,
+            val_tokens: 0,
+            encode_seconds: None,
+            token_cache_hit: None,
+            resumed_from_step: None,
+            resumed_from: None,
         }
     );
 
@@ -50,6 +55,9 @@ fn test_all_train_events_deserialization() {
             tok_per_sec: 4200.5,
             memory_gb: 10.2,
             eta_seconds: 300,
+            val_loss: None,
+            peak_memory_gb: None,
+            cache_memory_gb: None,
         }
     );
 
@@ -65,6 +73,9 @@ fn test_all_train_events_deserialization() {
             tok_per_sec: 5000.0,
             memory_gb: 10.2,
             eta_seconds: 0,
+            val_loss: None,
+            peak_memory_gb: None,
+            cache_memory_gb: None,
         }
     );
 
@@ -161,6 +172,8 @@ for _ in range(50):
         sample_every_steps: 50,
         tokenizer_dir: None,
         dataset_path: None,
+        resume_from: None,
+        token_cache: None,
     };
 
     let run_dir = tmp.path().join("run");
@@ -245,6 +258,8 @@ sys.exit(1)
         sample_every_steps: 50,
         tokenizer_dir: None,
         dataset_path: None,
+        resume_from: None,
+        token_cache: None,
     };
 
     let run_dir = tmp.path().join("run");
@@ -324,6 +339,8 @@ while True:
         sample_every_steps: 50,
         tokenizer_dir: None,
         dataset_path: None,
+        resume_from: None,
+        token_cache: None,
     };
 
     let run_dir = tmp.path().join("run");
@@ -392,6 +409,8 @@ async fn start_job_forwards_the_corpus_paths_and_never_invents_them() {
             sample_every_steps: 10,
             tokenizer_dir,
             dataset_path,
+            resume_from: None,
+            token_cache: None,
         };
 
         let run_dir = tmp.path().join("run");
@@ -425,5 +444,78 @@ async fn start_job_forwards_the_corpus_paths_and_never_invents_them() {
     assert!(
         absent.get("dataset_path").is_none(),
         "a dataset path was invented: {absent}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn start_job_forwards_resume_and_token_cache_only_when_given() {
+    use std::os::unix::fs::PermissionsExt;
+
+    async fn config_written_for(
+        resume_from: Option<String>,
+        token_cache: Option<String>,
+    ) -> serde_json::Value {
+        let tmp = tempdir().unwrap();
+        let env_dir = tmp.path().join("env");
+        let bin = env_dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let py_path = bin.join("python3");
+        fs::write(&py_path, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&py_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&py_path, perms).unwrap();
+
+        let config = TrainingJobConfig {
+            run_id: "r".to_string(),
+            dataset_id: "ds".to_string(),
+            tokenizer_name: "tok".to_string(),
+            recipe_name: "rec".to_string(),
+            batch_size: 4,
+            gradient_accumulation_steps: 1,
+            learning_rate: 0.001,
+            warmup_steps: 1,
+            max_tokens: 100,
+            checkpoint_every_steps: 10,
+            sample_every_steps: 10,
+            tokenizer_dir: None,
+            dataset_path: None,
+            resume_from,
+            token_cache,
+        };
+
+        let run_dir = tmp.path().join("run");
+        let sup = TrainingSupervisor::new();
+        let handle = sup
+            .start_job(
+                &TrainingEnvironment::new(env_dir),
+                &config,
+                &run_dir,
+                serde_json::json!({"vocab_size": 32}),
+            )
+            .await;
+        assert!(handle.is_ok(), "start_job failed: {:?}", handle.err());
+        let written = fs::read_to_string(run_dir.join("job_config.json")).unwrap();
+        serde_json::from_str(&written).unwrap()
+    }
+
+    let given = config_written_for(
+        Some("/models/run/step_2000".to_string()),
+        Some("/data/tokens.u32".to_string()),
+    )
+    .await;
+    assert_eq!(given["resume_from"], "/models/run/step_2000");
+    // The configured warmup reaches the trainer rather than its 1% default.
+    assert_eq!(given["warmup_steps"], 1);
+    assert_eq!(given["token_cache"], "/data/tokens.u32");
+
+    let absent = config_written_for(None, None).await;
+    assert!(
+        absent.get("resume_from").is_none(),
+        "a resume was invented: {absent}"
+    );
+    assert!(
+        absent.get("token_cache").is_none(),
+        "a token cache was invented: {absent}"
     );
 }

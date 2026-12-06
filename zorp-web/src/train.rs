@@ -295,6 +295,7 @@ async fn train_tokenizer(
                 "<|im_end|>".to_string(),
                 "<|pad|>".to_string(),
             ],
+            keep_combining_marks: false,
         },
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -317,7 +318,7 @@ async fn start_train(
             .and_then(|v| v.as_str())
             .unwrap_or(".zorp/training/run"),
     );
-    let config: TrainingJobConfig = match body.get("config") {
+    let mut config: TrainingJobConfig = match body.get("config") {
         Some(c) => match serde_json::from_value(c.clone()) {
             Ok(cfg) => cfg,
             Err(e) => {
@@ -328,6 +329,15 @@ async fn start_train(
         },
         None => return Json(serde_json::json!({ "status": "error", "error": "missing config" })),
     };
+    // A resume names a checkpoint the registry listed, the same rule serving
+    // one follows: the request's string is looked up, never used as a path,
+    // so it cannot point the run at weights outside the models directory.
+    if let Some(id) = config.resume_from.take() {
+        let Some(dir) = state.registry.resolve_checkpoint(&id) else {
+            return Json(serde_json::json!({ "status": "error", "error": NO_SUCH_CHECKPOINT }));
+        };
+        config.resume_from = Some(dir.to_string_lossy().into_owned());
+    }
     let recipe = body
         .get("recipe")
         .cloned()

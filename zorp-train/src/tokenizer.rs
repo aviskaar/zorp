@@ -44,8 +44,11 @@ pub fn train_tokenizer(
         .arg("--output")
         .arg(output_dir)
         .arg("--vocab-size")
-        .arg(config.vocab_size.to_string())
-        .arg("--special-tokens");
+        .arg(config.vocab_size.to_string());
+    if config.keep_combining_marks {
+        cmd.arg("--keep-combining-marks");
+    }
+    cmd.arg("--special-tokens");
 
     for token in &config.special_tokens {
         cmd.arg(token);
