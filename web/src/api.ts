@@ -2455,6 +2455,7 @@ export interface TokenizerConfig {
   name: string;
   vocab_size: number;
   special_tokens?: string[];
+  keep_combining_marks?: boolean;
 }
 
 export interface TokenInspection {
@@ -2486,6 +2487,14 @@ export interface TrainingJobConfig {
   tokenizer_dir?: string;
   /** The corpus to train on. Absent means synthetic tokens. */
   dataset_path?: string;
+  /**
+   * A checkpoint to carry on from, as the registry listing named it. The
+   * server looks it up in the registry and refuses anything it did not list.
+   * Absent means a fresh run.
+   */
+  resume_from?: string;
+  /** Where to keep the encoded corpus so a resumed run skips encoding it. */
+  token_cache?: string;
 }
 
 export interface CheckpointMetadata {
@@ -2518,6 +2527,12 @@ export type TrainEvent =
       data?: string;
       corpus_tokens?: number;
       dropped_tokens?: number;
+      val_tokens?: number;
+      encode_seconds?: number;
+      // Absent is not a miss, and absent resumed_from_step is a fresh run.
+      token_cache_hit?: boolean;
+      resumed_from_step?: number;
+      resumed_from?: string;
     }
   | {
       type: "step";
