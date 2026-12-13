@@ -16,6 +16,13 @@ pub struct TokenizerConfig {
     pub vocab_size: usize,
     #[serde(default = "default_special_tokens")]
     pub special_tokens: Vec<String>,
+    /// Keep combining marks inside words when pre-tokenizing. The stock
+    /// byte-level split groups letters only, so in Devanagari and every
+    /// other script that writes vowels as combining marks it cuts each word
+    /// at every vowel sign before BPE sees it. Off by default so configs
+    /// saved before this field existed train exactly as they did.
+    #[serde(default)]
+    pub keep_combining_marks: bool,
 }
 
 fn default_special_tokens() -> Vec<String> {
@@ -67,6 +74,19 @@ pub struct TrainingJobConfig {
     /// on where the server was started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataset_path: Option<String>,
+    /// A checkpoint directory to carry on from, as a registry listing named
+    /// it. The caller resolves it through `ModelRegistry::resolve_checkpoint`
+    /// and never joins a request's string onto a path. The Python side
+    /// refuses a checkpoint that saved no optimizer state, because carrying
+    /// on with fresh AdamW moments and a restarted schedule is a different
+    /// run that would look like the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_from: Option<String>,
+    /// Where to keep the encoded corpus so a resumed run skips encoding it
+    /// again. Reused only while the corpus file and the tokenizer's hash
+    /// match what built it; `None` encodes every time, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_cache: Option<String>,
 }
 
 /// A fine-tuning run over a dataset built from work logs. A base model
@@ -117,6 +137,25 @@ pub enum TrainEvent {
         corpus_tokens: usize,
         #[serde(default)]
         dropped_tokens: usize,
+        /// Tokens held out of training for the validation loss. Zero means
+        /// there is no validation loss for this run, not that it was perfect.
+        #[serde(default)]
+        val_tokens: usize,
+        /// Seconds spent turning the corpus into tokens, or reading them
+        /// from the token cache. Absent when the run did not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encode_seconds: Option<f64>,
+        /// Whether the tokens came from the cache. Absent is not a miss.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_cache_hit: Option<bool>,
+        /// The step this run carried on from, when it was resumed. Absent
+        /// means a fresh run, and the page must not draw a resumed curve as
+        /// if it started at step one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed_from_step: Option<usize>,
+        /// The checkpoint directory it carried on from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed_from: Option<String>,
     },
     Step {
         step: usize,
@@ -126,6 +165,19 @@ pub enum TrainEvent {
         tok_per_sec: f64,
         memory_gb: f64,
         eta_seconds: u64,
+        /// Mean loss on the held-out tail of the corpus, on the steps that
+        /// evaluated it. Absent on the others, and absent is not zero.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        val_loss: Option<f64>,
+        /// Highest Metal memory the run has used so far, in GB. `memory_gb` is
+        /// only what live arrays hold at this step; the allocator's cache and
+        /// earlier peaks are invisible in it, and on a 20M run it read 0.28 GB
+        /// against an 11 GB process footprint. Absent when MLX could not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peak_memory_gb: Option<f64>,
+        /// Freed buffers MLX keeps for reuse, in GB. Counts against unified memory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_memory_gb: Option<f64>,
     },
     Sample {
         step: usize,

@@ -133,6 +133,10 @@ impl TrainingSupervisor {
             "run_dir": run_dir.to_str().unwrap_or("."),
             "batch_size": config.batch_size,
             "learning_rate": config.learning_rate,
+            // Forwarded so the schedule is the one the job asked for. It was
+            // dropped here once, and mlx_train.py quietly used 1% of the
+            // steps instead of the configured warmup.
+            "warmup_steps": config.warmup_steps,
             "max_tokens": config.max_tokens,
             "checkpoint_every_steps": config.checkpoint_every_steps,
             "sample_every_steps": config.sample_every_steps,
@@ -146,6 +150,14 @@ impl TrainingSupervisor {
         }
         if let Some(path) = config.dataset_path.as_deref() {
             full_cfg["dataset_path"] = serde_json::json!(path);
+        }
+        // Same rule: forwarded when given and absent otherwise, so a run
+        // that asked for no resume is a fresh run and nothing else.
+        if let Some(dir) = config.resume_from.as_deref() {
+            full_cfg["resume_from"] = serde_json::json!(dir);
+        }
+        if let Some(path) = config.token_cache.as_deref() {
+            full_cfg["token_cache"] = serde_json::json!(path);
         }
         self.launch(env, run_dir, "mlx_train.py", MLX_TRAIN_PY, full_cfg)
             .await

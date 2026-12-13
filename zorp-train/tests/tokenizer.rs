@@ -10,6 +10,7 @@ fn test_default_special_tokens() {
         name: "test-bpe".to_string(),
         vocab_size: 4096,
         special_tokens: vec!["<|endoftext|>".to_string()],
+        keep_combining_marks: false,
     };
     assert_eq!(cfg.vocab_size, 4096);
     assert_eq!(cfg.name, "test-bpe");
@@ -38,6 +39,7 @@ fn test_train_tokenizer_missing_env_fails() {
         name: "test".to_string(),
         vocab_size: 1000,
         special_tokens: vec!["<|endoftext|>".to_string()],
+        keep_combining_marks: false,
     };
     let data_file = tmp.path().join("data.jsonl");
     fs::write(&data_file, "{\"text\": \"hello world\"}\n").unwrap();
@@ -104,6 +106,7 @@ fn test_train_and_inspect_tokens_e2e() {
             "<|im_end|>".to_string(),
             "<|pad|>".to_string(),
         ],
+        keep_combining_marks: false,
     };
 
     let train_res = train_tokenizer(&env, &cfg, &dataset_path, &output_dir);
@@ -188,6 +191,7 @@ fn test_train_tokenizer_empty_special_tokens() {
         name: "test-no-special".to_string(),
         vocab_size: 300,
         special_tokens: vec![],
+        keep_combining_marks: false,
     };
 
     let train_res = train_tokenizer(&env, &cfg, &dataset_path, &output_dir);
@@ -203,4 +207,17 @@ fn test_train_tokenizer_empty_special_tokens() {
         "expected empty special_tokens array, got {:?}",
         special
     );
+}
+
+#[test]
+fn test_keep_combining_marks_defaults_off_for_saved_configs() {
+    // A config saved before the field existed must still parse and train as it did.
+    let old: TokenizerConfig =
+        serde_json::from_str(r#"{"name": "old", "vocab_size": 4096}"#).expect("deserialize");
+    assert!(!old.keep_combining_marks);
+    let new: TokenizerConfig = serde_json::from_str(
+        r#"{"name": "hi", "vocab_size": 16384, "keep_combining_marks": true}"#,
+    )
+    .expect("deserialize");
+    assert!(new.keep_combining_marks);
 }
