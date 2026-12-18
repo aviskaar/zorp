@@ -6,6 +6,9 @@
 
 uniffi::setup_scaffolding!();
 
+#[doc(hidden)]
+pub mod registry;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -40,7 +43,7 @@ impl From<zorp_model_pkg::Error> for CoreError {
     }
 }
 
-fn failed(e: impl fmt::Display) -> CoreError {
+pub(crate) fn failed(e: impl fmt::Display) -> CoreError {
     CoreError::Failed(e.to_string())
 }
 
@@ -135,6 +138,25 @@ impl ZorpCore {
                 Outcome::Unaffected => format!("{id}: unaffected"),
             })
             .collect())
+    }
+
+    /// Poll `registry_base` and install anything newer than what is active. `work_dir` is scratch
+    /// space for downloads. Returns one line per thing done or refused; a refusal does not stop
+    /// the others. Call it on launch and from a background job.
+    pub fn check_for_updates(
+        &self,
+        registry_base: String,
+        work_dir: String,
+    ) -> Result<Vec<String>, CoreError> {
+        std::fs::create_dir_all(&work_dir).map_err(failed)?;
+        registry::poll(
+            &self.store,
+            &self.root,
+            &registry_base,
+            work_dir.as_ref(),
+            &registry::manifest_urls,
+            now(),
+        )
     }
 
     /// Probability per label for the active version of `id`, in the manifest's label order.

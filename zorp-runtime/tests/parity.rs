@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use zorp_model_pkg::manifest::Framing;
 use zorp_runtime::{Classifier, Encoder};
 
+/// `ZORP_FIXTURES` overrides the source-tree path, for running the test binary on a device.
 fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    std::env::var("ZORP_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"))
 }
 
 fn expected() -> Value {
@@ -41,8 +44,11 @@ fn token_ids_match_python_exactly() {
     }
 }
 
+/// Compares what a user sees (probability and verdict) with a loose logit backstop. fp16 kernels
+/// differ by CPU: the Mac host agrees with PyTorch fp32 to 0.003 logits, an Android arm64
+/// emulator to 0.05. Neither flips a verdict or moves a probability by more than 0.005.
 #[test]
-fn logits_match_onnx_runtime_in_python() {
+fn outputs_match_onnx_runtime_in_python() {
     let Ok(dir) = std::env::var("ZORP_TEST_PACKAGE") else {
         eprintln!("skipped: set ZORP_TEST_PACKAGE to a built package directory");
         return;
@@ -53,10 +59,11 @@ fn logits_match_onnx_runtime_in_python() {
         e["texts"].as_array().unwrap(),
         e["logits"].as_array().unwrap(),
     );
-    let mut worst = 0f32;
+    let p_scam = |z: &[f32]| 1.0 / (1.0 + (z[0] - z[1]).exp());
+    let (mut worst_logit, mut worst_p, mut flips) = (0f32, 0f32, 0);
+    let mut all = vec![];
     for (t, w) in texts.iter().zip(want) {
-        let text = t.as_str().unwrap();
-        let got = c.logits(text).unwrap();
+        let got = c.logits(t.as_str().unwrap()).unwrap();
         let w: Vec<f32> = w
             .as_array()
             .unwrap()
@@ -64,11 +71,22 @@ fn logits_match_onnx_runtime_in_python() {
             .map(|v| v.as_f64().unwrap() as f32)
             .collect();
         for (a, b) in got.iter().zip(&w) {
-            worst = worst.max((a - b).abs());
+            worst_logit = worst_logit.max((a - b).abs());
         }
+        worst_p = worst_p.max((p_scam(&got) - p_scam(&w)).abs());
+        flips += ((p_scam(&got) > 0.5) != (p_scam(&w) > 0.5)) as usize;
+        all.push(got);
     }
-    eprintln!("worst logit difference vs python ORT: {worst}");
-    assert!(worst < 1e-2, "logits drifted: {worst}");
+    eprintln!(
+        "vs python ORT: worst logit {worst_logit}, worst p_scam {worst_p}, verdict flips {flips}"
+    );
+    if let Ok(out) = std::env::var("ZORP_LOGITS_OUT") {
+        // Lets a device run be compared against the PyTorch reference offline.
+        std::fs::write(out, serde_json::to_string(&all).unwrap()).unwrap();
+    }
+    assert_eq!(flips, 0, "a verdict flipped");
+    assert!(worst_p < 0.01, "probability drifted: {worst_p}");
+    assert!(worst_logit < 0.1, "logits drifted: {worst_logit}");
 }
 
 #[test]
