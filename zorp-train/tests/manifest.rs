@@ -15,6 +15,9 @@ fn fine_tune_config_round_trips_and_requires_a_dataset() {
         iters: 200,
         lora_layers: 8,
         checkpoint_every_steps: 50,
+        val_dataset_path: String::new(),
+        max_seq_length: 8192,
+        grad_checkpoint: true,
     };
     let json = serde_json::to_string(&config).unwrap();
     let back: FineTuneJobConfig = serde_json::from_str(&json).unwrap();
@@ -25,6 +28,19 @@ fn fine_tune_config_round_trips_and_requires_a_dataset() {
         r#"{"run_id":"x","method":"lora","base_model":"m","learning_rate":1e-5,"batch_size":1,"iters":1,"lora_layers":1,"checkpoint_every_steps":1}"#
     )
     .is_err());
+}
+
+/// A job written before these three keys existed still loads.
+#[test]
+fn fine_tune_config_without_the_new_keys_gets_defaults() {
+    let config: FineTuneJobConfig = serde_json::from_str(
+        r#"{"run_id":"x","method":"lora","base_model":"m","dataset_path":"/d","learning_rate":1e-5,"batch_size":1,"iters":1,"lora_layers":1,"checkpoint_every_steps":1}"#,
+    )
+    .expect("deserialize");
+    assert_eq!(
+        (config.val_dataset_path.as_str(), config.max_seq_length, config.grad_checkpoint),
+        ("", 8192, true)
+    );
 }
 
 #[test]
@@ -187,4 +203,13 @@ fn an_init_event_carries_what_the_run_trained_on() {
         }
         other => panic!("expected an init event, got {other:?}"),
     }
+}
+
+/// The fine-tune script reports validation loss as its own event. An event
+/// the enum does not name is dropped by the supervisor without a word.
+#[test]
+fn a_validation_loss_event_is_kept() {
+    let event: TrainEvent =
+        serde_json::from_str(r#"{"type":"val","step":200,"loss":0.5}"#).expect("deserialize val");
+    assert_eq!(event, TrainEvent::Val { step: 200, loss: 0.5 });
 }
