@@ -753,6 +753,32 @@ resulting artifact, deliver it in the right form.
   the manifest level and the run itself is verified on Metal. Run `cargo test
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
   changes.
+- `zorp-model-pkg/`, `zorp-runtime/` and `zorp-core/` are the on-device model
+  platform (ADR 0154), consumed by the native apps in
+  [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold
+  UI and OS glue only; everything else goes through `zorp-core`, the one
+  UniFFI surface (`install`, `rollback`, `apply_revocations`, `active_version`,
+  `classify`). `zorp-model-pkg` verifies and installs signed packages: a pinned
+  root key certifies a release key, which signs manifests and revocation lists
+  over RFC 8785 canonical JSON, each with its own domain prefix so one kind of
+  document cannot be replayed as another. It checks hashes on a private copy,
+  refuses same or older versions, keeps one previous version for rollback, and
+  refuses a stale revocation list. `zorp-runtime` is the `Encoder` (the
+  manifest's token framing, then truncation) and the ONNX Runtime `Classifier`.
+  The manifest schema and fixtures live in `spec/manifest/v1/`, and
+  `zorp-model-pkg/tests/spec_fixtures.rs` makes the Rust parser and the JSON
+  Schema agree on them. Three things are not negotiable. A package is verified
+  after it is copied, never before, so changing the staged files cannot change
+  what is installed. Token ids must equal the Python tokenizer's exactly
+  (`zorp-runtime/tests/parity.rs`), and the `tokenizers` crate stays pinned to
+  the Python 0.23 line it was fixtured against. And no signing key is ever
+  generated or held by CI: `zorp-pkg` reads seed files for throwaway keys only,
+  and the production root belongs on a hardware token. The models side is
+  `pkg/zorp_arch` in `aviskaar/models`: a PyTorch reference of the decoder,
+  ONNX export, and `zorp_arch.package`, which refuses to write a manifest when
+  the export drifts from the reference. Run `cargo test -p zorp-model-pkg -p
+  zorp-runtime -p zorp-core` whenever any of it changes; set
+  `ZORP_TEST_PACKAGE` to a built package to include the model tests.
 - `erbga/` is a standalone, zero-dependency implementation of published
   prior work (Rao, Janikow, Bhatia, Climer, MWAIS 2018): a genetic
   algorithm for graph community detection, validated against that work's
