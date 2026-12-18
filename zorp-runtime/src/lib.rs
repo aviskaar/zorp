@@ -68,7 +68,15 @@ impl Classifier {
         let tok = Tokenizer::from_file(dir.join(TOKENIZER_FILE))?;
         let enc = Encoder::new(tok, &m.tokenizer.framing, m.context_length as usize)?;
         let env = ort::environment::init().with_name("zorp").build()?;
-        let session = Session::builder(&env)?.commit_from_file(dir.join(MODEL_FILE))?;
+        let mut builder = Session::builder(&env)?;
+        // Emulators on Apple silicon report SME but trap it, which kills ONNX Runtime's KleidiAI
+        // kernels with SIGILL. This switch exists for testing there; real phones keep the kernels.
+        if std::env::var_os("ZORP_ORT_DISABLE_KLEIDIAI").is_some() {
+            builder = builder
+                .with_config_entry("mlas.disable_kleidiai", "1")
+                .map_err(|e| e.to_string())?;
+        }
+        let session = builder.commit_from_file(dir.join(MODEL_FILE))?;
         Ok(Classifier {
             enc,
             session,
