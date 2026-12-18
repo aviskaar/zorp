@@ -23,6 +23,10 @@
   "tokenizer": {
     "kind": "custom-bpe",
     "vocab_size": 32000,
+    "framing": {
+      "prefix": null,
+      "suffix": null
+    },
     "artifact": {
       "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "size_bytes": 900000,
