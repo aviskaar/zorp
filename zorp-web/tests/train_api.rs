@@ -385,6 +385,122 @@ async fn a_finetune_with_no_examples_is_refused() {
     assert_eq!(value["status"], "error", "{body}");
 }
 
+/// A dev state whose "python" only exits 0, so a start gets as far as spawning.
+fn stub_state(tmp: &TempDir) -> Arc<DevState> {
+    use std::os::unix::fs::PermissionsExt;
+    let env = TrainingEnvironment::new(tmp.path().join("env"));
+    let py = env.python_path();
+    std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+    std::fs::write(&py, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Arc::new(DevState {
+        env,
+        supervisor: TrainingSupervisor::new(),
+        registry: ModelRegistry::new(tmp.path().join("models")),
+    })
+}
+
+async fn start_external(tmp: &TempDir, extra: serde_json::Value) -> serde_json::Value {
+    let addr = spawn_test_server(stub_state(tmp)).await;
+    let url = format!("http://{addr}/api/dev/finetune/start");
+    let mut body = serde_json::json!({
+        "run_dir": tmp.path().join("run"),
+        "config": {
+            "run_id": "ft", "method": "lora", "base_model": "m",
+            "dataset_path": "", "learning_rate": 1e-5, "batch_size": 1,
+            "iters": 1, "lora_layers": 1, "checkpoint_every_steps": 1,
+            // A path the caller names in the config is never used.
+            "val_dataset_path": "/etc/hosts"
+        }
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let (code, text) = tokio::task::spawn_blocking(move || post_json(&url, &body))
+        .await
+        .unwrap();
+    assert_eq!(code, 200, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn assert_refused(tmp: &TempDir, value: &serde_json::Value, why: &str) {
+    assert_eq!(value["status"], "error", "{value}");
+    assert!(value["error"].as_str().unwrap().contains(why), "{value}");
+    assert!(!tmp.path().join("run").join("dataset.jsonl").exists());
+}
+
+#[tokio::test]
+async fn external_dataset_that_is_missing_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("nope.jsonl");
+    let value = start_external(&tmp, serde_json::json!({ "external_dataset": path })).await;
+    assert_refused(&tmp, &value, "could not read");
+}
+
+#[tokio::test]
+async fn external_dataset_that_is_empty_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("empty.jsonl");
+    std::fs::write(&path, "\n\n").unwrap();
+    let value = start_external(&tmp, serde_json::json!({ "external_dataset": path })).await;
+    assert_refused(&tmp, &value, "no rows");
+}
+
+#[tokio::test]
+async fn external_dataset_has_a_row_without_messages_or_completion_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("bad.jsonl");
+    std::fs::write(
+        &path,
+        "{\"prompt\":\"p\",\"completion\":\"c\"}\n{\"prompt\":\"p\"}\n",
+    )
+    .unwrap();
+    let value = start_external(&tmp, serde_json::json!({ "external_dataset": path })).await;
+    assert_refused(&tmp, &value, "line 2");
+}
+
+#[tokio::test]
+async fn external_val_dataset_alone_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let value = start_external(&tmp, serde_json::json!({ "external_val_dataset": "v" })).await;
+    assert_refused(&tmp, &value, "external_dataset");
+}
+
+#[tokio::test]
+async fn external_dataset_is_copied_into_the_run_dir() {
+    let tmp = TempDir::new().unwrap();
+    let train = tmp.path().join("train.jsonl");
+    let val = tmp.path().join("val.jsonl");
+    let rows = "{\"messages\":[{\"role\":\"user\",\"content\":\"p\"}]}\n";
+    let val_rows = "{\"prompt\":\"p\",\"completion\":\"c\"}\n";
+    std::fs::write(&train, rows).unwrap();
+    std::fs::write(&val, val_rows).unwrap();
+
+    let value = start_external(
+        &tmp,
+        serde_json::json!({ "external_dataset": train, "external_val_dataset": val }),
+    )
+    .await;
+
+    assert_eq!(value["status"], "ok", "{value}");
+    assert_eq!(value["source"], "external");
+    assert_eq!(value["examples"], 1);
+    let run = tmp.path().join("run");
+    assert_eq!(
+        std::fs::read_to_string(run.join("dataset.jsonl")).unwrap(),
+        rows
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.join("val_dataset.jsonl")).unwrap(),
+        val_rows
+    );
+    let job = std::fs::read_to_string(run.join("job_config.json")).unwrap();
+    assert!(
+        job.contains("val_dataset.jsonl") && !job.contains("/etc/hosts"),
+        "{job}"
+    );
+}
+
 /// Percent encode every byte that is not unreserved, so a path stays one
 /// segment. `encodeURIComponent` in `web/src/api.ts` does the same job.
 fn urlencoding_all(s: &str) -> String {

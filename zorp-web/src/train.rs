@@ -5,7 +5,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
@@ -170,42 +170,41 @@ async fn start_finetune(
         },
         None => return Json(serde_json::json!({ "status": "error", "error": "missing config" })),
     };
-    // Build the dataset the config names from the current work log and write
-    // it to disk, so a run always trains on what the page showed.
-    let store = match zorp_agent::Store::open_default() {
-        Ok(s) => s,
-        Err(e) => return Json(serde_json::json!({ "status": "error", "error": e.to_string() })),
+    // The rows come from the current work log, so a run trains on what the page
+    // showed, or from files the person named (ADR 0156). Either way they are
+    // written under the run directory before anything starts.
+    let external = body.get("external_dataset").and_then(|v| v.as_str());
+    let external_val = body.get("external_val_dataset").and_then(|v| v.as_str());
+    let loaded = match (external, external_val) {
+        (None, Some(_)) => Err("external_val_dataset needs external_dataset".to_string()),
+        (Some(train), val) => load_external(Path::new(train)).and_then(|train| {
+            let val = val.map(|v| load_external(Path::new(v))).transpose()?;
+            Ok((train, val.map(|(jsonl, _)| jsonl)))
+        }),
+        (None, None) => from_work_log(&config.method).map(|train| (train, None)),
     };
-    let rows = store.list_work_log(100_000).unwrap_or_default();
-    let build = zorp_agent::rl_dataset::build(&rows);
-    let examples = if config.method == "dpo" {
-        serde_json::to_value(&build.preference).unwrap_or_default()
-    } else {
-        serde_json::to_value(&build.sft).unwrap_or_default()
+    let ((jsonl, count), val_jsonl) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => return Json(serde_json::json!({ "status": "error", "error": e })),
     };
-    let count = examples.as_array().map(|a| a.len()).unwrap_or(0);
-    if count == 0 {
-        return Json(serde_json::json!({
-            "status": "error",
-            "error": "no examples to fine-tune on: give feedback on some answers first"
-        }));
-    }
     if let Err(e) = std::fs::create_dir_all(&run_dir) {
         return Json(serde_json::json!({ "status": "error", "error": e.to_string() }));
     }
+    let mut config = config;
     let dataset_path = run_dir.join("dataset.jsonl");
-    let mut jsonl = String::new();
-    if let Some(array) = examples.as_array() {
-        for row in array {
-            jsonl.push_str(&row.to_string());
-            jsonl.push('\n');
-        }
-    }
     if let Err(e) = std::fs::write(&dataset_path, jsonl) {
         return Json(serde_json::json!({ "status": "error", "error": e.to_string() }));
     }
-    let mut config = config;
     config.dataset_path = dataset_path.to_string_lossy().into_owned();
+    // Like dataset_path, a path named inside the config is never used.
+    config.val_dataset_path = String::new();
+    if let Some(jsonl) = val_jsonl {
+        let path = run_dir.join("val_dataset.jsonl");
+        if let Err(e) = std::fs::write(&path, jsonl) {
+            return Json(serde_json::json!({ "status": "error", "error": e.to_string() }));
+        }
+        config.val_dataset_path = path.to_string_lossy().into_owned();
+    }
     match state
         .supervisor
         .start_finetune(&state.env, &config, &run_dir)
@@ -214,10 +213,60 @@ async fn start_finetune(
         Ok(_) => Json(serde_json::json!({
             "status": "ok",
             "dataset_path": config.dataset_path,
-            "examples": count
+            "examples": count,
+            "source": if external.is_some() { "external" } else { "work_log" }
         })),
         Err(e) => Json(serde_json::json!({ "status": "error", "error": e })),
     }
+}
+
+/// The work log's examples for `method`, as JSONL and a row count.
+fn from_work_log(method: &str) -> Result<(String, usize), String> {
+    let store = zorp_agent::Store::open_default().map_err(|e| e.to_string())?;
+    let rows = store.list_work_log(100_000).unwrap_or_default();
+    let build = zorp_agent::rl_dataset::build(&rows);
+    let examples = if method == "dpo" {
+        serde_json::to_value(&build.preference).unwrap_or_default()
+    } else {
+        serde_json::to_value(&build.sft).unwrap_or_default()
+    };
+    let lines: Vec<String> = examples
+        .as_array()
+        .map(|a| a.iter().map(|row| format!("{row}\n")).collect())
+        .unwrap_or_default();
+    if lines.is_empty() {
+        return Err("no examples to fine-tune on: give feedback on some answers first".into());
+    }
+    Ok((lines.concat(), lines.len()))
+}
+
+/// A person-supplied JSONL, unchanged, and its row count. Every row must be
+/// chat `messages` or a `prompt` and `completion`. Errors name the line, never
+/// its contents.
+fn load_external(path: &Path) -> Result<(String, usize), String> {
+    let name = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {name}: {e}"))?;
+    let mut count = 0;
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: serde_json::Value = serde_json::from_str(line)
+            .map_err(|_| format!("{name} line {}: not JSON", index + 1))?;
+        let chat = row["messages"].as_array().is_some_and(|m| !m.is_empty());
+        let pair = row["prompt"].is_string() && row["completion"].is_string();
+        if !chat && !pair {
+            return Err(format!(
+                "{name} line {}: needs messages, or prompt and completion",
+                index + 1
+            ));
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return Err(format!("{name} has no rows"));
+    }
+    Ok((text, count))
 }
 
 async fn get_status(State(state): State<Arc<DevState>>) -> Json<serde_json::Value> {
