@@ -35,6 +35,7 @@ fn test_all_train_events_deserialization() {
             data: None,
             corpus_tokens: 0,
             dropped_tokens: 0,
+            mlx_lm_version: None,
         }
     );
 

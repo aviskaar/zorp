@@ -241,7 +241,8 @@ fn from_work_log(method: &str) -> Result<(String, usize), String> {
 }
 
 /// A person-supplied JSONL, unchanged, and its row count. Every row must be
-/// chat `messages` or a `prompt` and `completion`. Errors name the line, never
+/// chat `messages` ending in an assistant answer, or a `prompt` and
+/// `completion`. Errors name the line, never
 /// its contents.
 fn load_external(path: &Path) -> Result<(String, usize), String> {
     let name = path.display();
@@ -253,11 +254,14 @@ fn load_external(path: &Path) -> Result<(String, usize), String> {
         }
         let row: serde_json::Value = serde_json::from_str(line)
             .map_err(|_| format!("{name} line {}: not JSON", index + 1))?;
-        let chat = row["messages"].as_array().is_some_and(|m| !m.is_empty());
+        let chat = row["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .is_some_and(|m| m["role"] == "assistant" && m["content"].is_string());
         let pair = row["prompt"].is_string() && row["completion"].is_string();
         if !chat && !pair {
             return Err(format!(
-                "{name} line {}: needs messages, or prompt and completion",
+                "{name} line {}: needs messages ending in an answer, or prompt and completion",
                 index + 1
             ));
         }

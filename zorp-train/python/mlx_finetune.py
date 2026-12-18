@@ -43,8 +43,15 @@ def load_jsonl(path):
 
 
 def to_messages(row):
-    """One dataset row as chat messages."""
+    """One dataset row as chat messages, ending in the answer to be learned."""
     if isinstance(row.get("messages"), list) and row["messages"]:
+        last = row["messages"][-1]
+        if not (
+            isinstance(last, dict)
+            and last.get("role") == "assistant"
+            and isinstance(last.get("content"), str)
+        ):
+            raise ValueError("`messages` must end with an assistant answer")
         return row["messages"]
     if "prompt" in row and "completion" in row:
         return [
@@ -71,6 +78,11 @@ def split_by_length(rows, length, limit):
         else:
             dropped += n
     return kept, dropped
+
+
+def is_prefix(prompt, full):
+    """Whether `full` starts with `prompt` and has something after it."""
+    return len(prompt) < len(full) and full[: len(prompt)] == prompt
 
 
 def device_report():
@@ -166,12 +178,23 @@ def main():
         )
     )
 
+    def render(messages, **kwargs):
+        return templater.apply_chat_template(messages, return_dict=False, **kwargs)
+
     def length(row):
-        return len(
-            templater.apply_chat_template(row["messages"], return_dict=False)
-        )
+        return len(render(row["messages"]))
 
     try:
+        # The prompt is masked by its token count. A template that renders it
+        # differently once the answer follows would train on the wrong tokens.
+        for row in rows + val_rows:
+            prompt = render(row["messages"][:-1], add_generation_prompt=True)
+            if not is_prefix(prompt, render(row["messages"])):
+                return fail(
+                    "this model's chat template does not render a row's prompt "
+                    "as the start of the full row, so the answer cannot be "
+                    "separated from it"
+                )
         rows, dropped = split_by_length(rows, length, max_seq_length)
         val_rows, _ = split_by_length(val_rows, length, max_seq_length)
         corpus_tokens = sum(length(r) for r in rows)

@@ -166,7 +166,7 @@ fn test_train_event_serde() {
 fn an_init_event_carries_what_the_run_trained_on() {
     let on_corpus: TrainEvent = serde_json::from_str(
         r#"{"type":"init","parameters":5476352,"device":"Apple Metal","memory_total_gb":0.02,
-             "data":"corpus","corpus_tokens":818184,"dropped_tokens":109804}"#,
+             "data":"corpus","corpus_tokens":818184,"dropped_tokens":109804,"mlx_lm_version":"0.32.3"}"#,
     )
     .expect("deserialize init");
     assert_eq!(
@@ -178,6 +178,7 @@ fn an_init_event_carries_what_the_run_trained_on() {
             data: Some("corpus".to_string()),
             corpus_tokens: 818_184,
             dropped_tokens: 109_804,
+            mlx_lm_version: Some("0.32.3".to_string()),
         }
     );
 

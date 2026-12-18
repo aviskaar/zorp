@@ -460,6 +460,19 @@ async fn external_dataset_has_a_row_without_messages_or_completion_is_refused() 
 }
 
 #[tokio::test]
+async fn external_dataset_row_that_does_not_end_in_an_answer_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("noanswer.jsonl");
+    std::fs::write(
+        &path,
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"p\"}]}\n",
+    )
+    .unwrap();
+    let value = start_external(&tmp, serde_json::json!({ "external_dataset": path })).await;
+    assert_refused(&tmp, &value, "line 1");
+}
+
+#[tokio::test]
 async fn external_val_dataset_alone_is_refused() {
     let tmp = TempDir::new().unwrap();
     let value = start_external(&tmp, serde_json::json!({ "external_val_dataset": "v" })).await;
@@ -471,7 +484,7 @@ async fn external_dataset_is_copied_into_the_run_dir() {
     let tmp = TempDir::new().unwrap();
     let train = tmp.path().join("train.jsonl");
     let val = tmp.path().join("val.jsonl");
-    let rows = "{\"messages\":[{\"role\":\"user\",\"content\":\"p\"}]}\n";
+    let rows = "{\"messages\":[{\"role\":\"user\",\"content\":\"p\"},{\"role\":\"assistant\",\"content\":\"c\"}]}\n";
     let val_rows = "{\"prompt\":\"p\",\"completion\":\"c\"}\n";
     std::fs::write(&train, rows).unwrap();
     std::fs::write(&val, val_rows).unwrap();

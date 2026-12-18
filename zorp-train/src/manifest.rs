@@ -134,6 +134,9 @@ pub enum TrainEvent {
         corpus_tokens: usize,
         #[serde(default)]
         dropped_tokens: usize,
+        /// The trainer build a fine-tune ran on. Pretraining does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mlx_lm_version: Option<String>,
     },
     Step {
         step: usize,

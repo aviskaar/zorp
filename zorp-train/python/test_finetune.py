@@ -11,7 +11,7 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from mlx_finetune import split_by_length, to_messages  # noqa: E402
+from mlx_finetune import is_prefix, split_by_length, to_messages  # noqa: E402
 
 BASE = "mlx-community/Qwen3-0.6B-4bit"
 needs_mlx_lm = pytest.mark.skipif(
@@ -31,6 +31,16 @@ def test_messages_pass_through():
     assert to_messages({"messages": messages}) == messages
 
 
+@pytest.mark.parametrize("messages", [
+    [{"role": "user", "content": "p"}],
+    [{"role": "user", "content": "p"}, {"role": "assistant"}],
+    ["not a message"],
+])
+def test_a_row_without_a_final_answer_is_refused(messages):
+    with pytest.raises(ValueError):
+        to_messages({"messages": messages})
+
+
 def test_unknown_row_is_refused():
     with pytest.raises(ValueError):
         to_messages({"text": "x"})
@@ -41,6 +51,12 @@ def test_overlong_rows_are_dropped_and_counted():
         [{"n": 5}, {"n": 50}], length=lambda r: r["n"], limit=10
     )
     assert kept == [{"n": 5}] and dropped == 50
+
+
+def test_masked_prompt_must_be_a_prefix_of_the_full_render():
+    assert is_prefix([1, 2], [1, 2, 3])
+    assert not is_prefix([1, 9], [1, 2, 3])
+    assert not is_prefix([1, 2, 3], [1, 2, 3])  # nothing left to learn
 
 
 def run_script(tmp_path, **extra):
