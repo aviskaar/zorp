@@ -87,6 +87,23 @@ pub struct FineTuneJobConfig {
     pub iters: usize,
     pub lora_layers: usize,
     pub checkpoint_every_steps: usize,
+    /// A held-out JSONL for validation loss. Empty means no validation.
+    #[serde(default)]
+    pub val_dataset_path: String,
+    /// Rows longer than this many tokens are dropped, never truncated.
+    #[serde(default = "default_max_seq_length")]
+    pub max_seq_length: usize,
+    /// Trade compute for memory during the backward pass.
+    #[serde(default = "default_true")]
+    pub grad_checkpoint: bool,
+}
+
+fn default_max_seq_length() -> usize {
+    8192
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -117,6 +134,9 @@ pub enum TrainEvent {
         corpus_tokens: usize,
         #[serde(default)]
         dropped_tokens: usize,
+        /// The trainer build a fine-tune ran on. Pretraining does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mlx_lm_version: Option<String>,
     },
     Step {
         step: usize,
@@ -136,6 +156,11 @@ pub enum TrainEvent {
         step: usize,
         loss: f64,
         path: String,
+    },
+    /// Loss on the held-out set, when a fine-tune was given one.
+    Val {
+        step: usize,
+        loss: f64,
     },
     Error {
         message: String,
