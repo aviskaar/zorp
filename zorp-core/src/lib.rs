@@ -1,0 +1,169 @@
+//! What the apps call. Everything crosses the boundary as strings and plain records, so the
+//! generated Kotlin and Swift stay thin and neither app re-implements verification or tokenizing.
+//!
+//! The root public key is pinned by the app and passed in once. The release certificate arrives
+//! with each package or revocation list from the registry and is checked against that root.
+
+uniffi::setup_scaffolding!();
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use zorp_model_pkg::store::{Outcome, Store, Trust};
+use zorp_model_pkg::trust::{self, KeyCert};
+use zorp_runtime::Classifier;
+
+#[derive(Debug, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum CoreError {
+    /// Verification, compatibility, rollback or revocation refused something.
+    Refused(String),
+    /// Anything else: bad input, missing files, inference failure.
+    Failed(String),
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CoreError::Refused(m) | CoreError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<zorp_model_pkg::Error> for CoreError {
+    fn from(e: zorp_model_pkg::Error) -> Self {
+        use zorp_model_pkg::Kind::*;
+        match e.kind {
+            Malformed | Io => CoreError::Failed(e.to_string()),
+            _ => CoreError::Refused(e.to_string()),
+        }
+    }
+}
+
+fn failed(e: impl fmt::Display) -> CoreError {
+    CoreError::Failed(e.to_string())
+}
+
+#[derive(uniffi::Record)]
+pub struct LabelScore {
+    pub label: String,
+    pub probability: f32,
+}
+
+#[derive(uniffi::Object)]
+pub struct ZorpCore {
+    store: Store,
+    root: ed25519_key::Key,
+    /// One loaded model per (id, version). Loading maps an 85 MB file, so it is done once.
+    loaded: Mutex<HashMap<(String, String), Classifier>>,
+}
+
+/// Re-export so the facade need not name the dalek type in its public surface.
+mod ed25519_key {
+    pub type Key = zorp_model_pkg::VerifyingKey;
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn cert(json: &str) -> Result<KeyCert, CoreError> {
+    serde_json::from_str(json).map_err(failed)
+}
+
+#[uniffi::export]
+impl ZorpCore {
+    #[uniffi::constructor]
+    pub fn new(store_dir: String, root_public_key: String) -> Result<Arc<ZorpCore>, CoreError> {
+        Ok(Arc::new(ZorpCore {
+            store: Store::new(store_dir),
+            root: trust::parse_public(&root_public_key)?,
+            loaded: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// Verify and install a downloaded package directory. Returns the installed version.
+    pub fn install(
+        &self,
+        package_dir: String,
+        release_cert_json: String,
+    ) -> Result<String, CoreError> {
+        let c = cert(&release_cert_json)?;
+        Ok(self.store.install(
+            package_dir.as_ref(),
+            &Trust {
+                root: &self.root,
+                cert: &c,
+            },
+            now(),
+        )?)
+    }
+
+    pub fn active_version(&self, id: String) -> Option<String> {
+        self.store.active(&id)
+    }
+
+    pub fn rollback(&self, id: String) -> Result<String, CoreError> {
+        Ok(self.store.rollback(&id)?)
+    }
+
+    /// Apply a signed revocation list. One line per installed model: `id: rolled back to X`,
+    /// `id: disabled` or `id: unaffected`.
+    pub fn apply_revocations(
+        &self,
+        list_json: String,
+        release_cert_json: String,
+    ) -> Result<Vec<String>, CoreError> {
+        let c = cert(&release_cert_json)?;
+        let list = serde_json::from_str(&list_json).map_err(failed)?;
+        let out = self.store.apply_revocations(
+            &list,
+            &Trust {
+                root: &self.root,
+                cert: &c,
+            },
+            now(),
+        )?;
+        Ok(out
+            .into_iter()
+            .map(|(id, o)| match o {
+                Outcome::RolledBack { to } => format!("{id}: rolled back to {to}"),
+                Outcome::Disabled => format!("{id}: disabled"),
+                Outcome::Unaffected => format!("{id}: unaffected"),
+            })
+            .collect())
+    }
+
+    /// Probability per label for the active version of `id`, in the manifest's label order.
+    pub fn classify(&self, id: String, text: String) -> Result<Vec<LabelScore>, CoreError> {
+        let (Some(version), Some(dir)) = (self.store.active(&id), self.store.active_dir(&id))
+        else {
+            return Err(CoreError::Refused(format!(
+                "{id} is not installed or has been disabled"
+            )));
+        };
+        let mut loaded = self
+            .loaded
+            .lock()
+            .map_err(|_| failed("model lock poisoned"))?;
+        loaded.retain(|(i, v), _| i != &id || v == &version); // drop stale versions of this model
+        if !loaded.contains_key(&(id.clone(), version.clone())) {
+            loaded.insert(
+                (id.clone(), version.clone()),
+                Classifier::load(&dir).map_err(failed)?,
+            );
+        }
+        let scores = loaded
+            .get_mut(&(id, version))
+            .expect("just inserted")
+            .classify(&text)
+            .map_err(failed)?;
+        Ok(scores
+            .into_iter()
+            .map(|(label, probability)| LabelScore { label, probability })
+            .collect())
+    }
+}

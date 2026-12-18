@@ -8,6 +8,7 @@
 //! lists. Every signature is domain separated so one kind of document can never
 //! be replayed as another.
 
+pub use ed25519_dalek::VerifyingKey;
 pub mod manifest;
 pub mod store;
 pub mod trust;
