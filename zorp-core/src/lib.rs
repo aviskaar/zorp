@@ -150,17 +150,14 @@ impl ZorpCore {
             .lock()
             .map_err(|_| failed("model lock poisoned"))?;
         loaded.retain(|(i, v), _| i != &id || v == &version); // drop stale versions of this model
-        if !loaded.contains_key(&(id.clone(), version.clone())) {
-            loaded.insert(
-                (id.clone(), version.clone()),
-                Classifier::load(&dir).map_err(failed)?,
-            );
-        }
-        let scores = loaded
-            .get_mut(&(id, version))
-            .expect("just inserted")
-            .classify(&text)
-            .map_err(failed)?;
+        let key = (id, version);
+        let model = match loaded.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(Classifier::load(&dir).map_err(failed)?)
+            }
+        };
+        let scores = model.classify(&text).map_err(failed)?;
         Ok(scores
             .into_iter()
             .map(|(label, probability)| LabelScore { label, probability })
