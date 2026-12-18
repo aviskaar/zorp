@@ -1,0 +1,30 @@
+{
+ "version": 1,
+ "note": "Parity golden set. Hand written, unlabelled on purpose: parity is label independent.",
+ "messages": [
+  "Your KYC is pending, click http://bit.ly/x to avoid account block",
+  "Dear customer, your SBI account will be suspended today. Update PAN now: http://sbi-kyc.example.invalid",
+  "Congratulations! You won Rs 25,00,000 in KBC lottery. Send Rs 5000 processing fee to claim.",
+  "URGENT: your electricity will be disconnected tonight 9:30pm. Call 98XXXXXX01 immediately.",
+  "Earn Rs 5000 daily from home, just like YouTube videos. WhatsApp us to join.",
+  "Your OTP is 482913. Do not share it with anyone. Valid for 10 minutes.",
+  "aapka bank account block ho jayega, abhi OTP bhejein",
+  "Aapke Paytm KYC expire ho gaye hain. Link par click karke update karein warna wallet band ho jayega.",
+  "Aapko 50000 ka loan pre-approved hai, bas Aadhar aur PAN bhejiye aur 2000 processing fee dijiye.",
+  "आपका खाता बंद हो जाएगा, तुरंत लिंक पर क्लिक करें",
+  "बधाई हो! आपने 10 लाख रुपये की लॉटरी जीती है। इनाम पाने के लिए अभी संपर्क करें।",
+  "आपका बिजली कनेक्शन आज रात कट जाएगा, अभी इस नंबर पर कॉल करें",
+  "Hi, dinner at 8 tonight?",
+  "Your order #4821 has been shipped and will arrive on Friday.",
+  "Meeting moved to 3pm, conference room B.",
+  "Thanks for your payment of Rs 1,200 to Reliance Fresh. Ref 99281.",
+  "Mom, I reached home. Will call you after dinner.",
+  "Your bill of Rs 849 is due on 12 Jan. Pay via the official app to avoid late fee.",
+  "kal ki class cancel ho gayi hai, notes group me daal diye",
+  "Bhai, aaj shaam ko cricket khelne chalega?",
+  "आपकी ट्रेन का PNR 4521896723 कन्फर्म हो गया है। शुभ यात्रा।",
+  "Your appointment with Dr. Rao is confirmed for Monday 10:30am.",
+  "Hello, this is a reminder that your library book is due tomorrow.",
+  "Your Amazon package was delivered to the front door."
+ ]
+}

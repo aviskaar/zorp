@@ -1,0 +1,18 @@
+[package]
+name = "zorp-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Run an installed Zorp classifier package on-device: tokenize, infer, softmax."
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Pinned to the 0.23 line on purpose: the Python tokenizers used to make the parity fixtures
+# is 0.23.3, and both are the same Rust core. Bump them together.
+[dependencies]
+zorp-model-pkg = { path = "../zorp-model-pkg" }
+serde_json = { workspace = true }
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+ort = "=2.0.0-rc.15"
