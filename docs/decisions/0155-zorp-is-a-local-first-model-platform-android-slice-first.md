@@ -16,12 +16,15 @@ runtime core, the manifest spec and desktop. `aviskaar/models` holds training,
 experiments, benchmarks and a shared PyTorch architecture library (MLX stays
 as the training mirror). `aviskaar/zorp-apps` holds the native Android
 (Kotlin) and iOS (Swift/SwiftUI) apps, and only UI and OS glue. It consumes
-the core as an AAR and an XCFramework, never as source.
+the core as an AAR and an XCFramework, never as source. The core is three
+crates in `aviskaar/zorp`: `zorp-model-pkg` (trust, verify, store),
+`zorp-runtime` (tokenizer and ONNX Runtime) and `zorp-core` (the UniFFI surface).
 
 **Artifact and runtime.**
 - The manifest is one versioned JSON Schema in `aviskaar/zorp`, with fixtures.
   It carries generative-ready fields (tokenizer, I/O schema, streaming, context
-  length), a minimum runtime API version, a required ONNX opset, the artifact
+  length), the tokenizer's special-token framing (so every runtime frames input
+  the same way), a minimum runtime API version, a required ONNX opset, the artifact
   SHA-256 and the precision with its parity tolerance. Compatibility is checked
   at install time, never at inference time.
 - Export is the PyTorch reference to ONNX. The same reference is the parity

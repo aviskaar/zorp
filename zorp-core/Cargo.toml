@@ -1,0 +1,31 @@
+[package]
+name = "zorp-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The one surface the Android and iOS apps call: install, roll back, revoke, classify (UniFFI)."
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+zorp-model-pkg = { path = "../zorp-model-pkg" }
+zorp-runtime = { path = "../zorp-runtime" }
+serde_json = { workspace = true }
+uniffi = "0.29"
+
+[features]
+# `cargo run --features bindgen --bin uniffi-bindgen -- generate ...` emits the Kotlin and Swift.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[dev-dependencies]
+zorp-model-pkg = { path = "../zorp-model-pkg" }
+tempfile = { workspace = true }
