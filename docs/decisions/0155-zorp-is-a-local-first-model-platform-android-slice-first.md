@@ -54,8 +54,10 @@ crates in `aviskaar/zorp`: `zorp-model-pkg` (trust, verify, store),
   opt-in and content-free.
 
 **Gates and proof.**
-- Tier 1 (label independent, enforced now): numeric parity with the reference
-  on a golden set, latency and memory budgets on one reference Android device
+- Tier 1 (label independent, enforced now): parity with the reference on a
+  golden set, defined on class probabilities and verdicts (max probability
+  difference within the manifest's tolerance, zero verdict flips) and not on raw
+  logits, because fp16 logits legitimately drift by a few hundredths on ARM, latency and memory budgets on one reference Android device
   and one iPhone, and a valid signature. The north-star is hours from first
   training run to a package that passes Tier 1.
 - Tier 2 (F1 and false-alarm thresholds) stays advisory until the holdout is
