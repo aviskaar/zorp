@@ -754,7 +754,7 @@ resulting artifact, deliver it in the right form.
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
   changes.
 - `zorp-model-pkg/`, `zorp-runtime/` and `zorp-core/` are the on-device model
-  platform (ADR 0154), consumed by the native apps in
+  platform (ADR 0155), consumed by the native apps in
   [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold
   UI and OS glue only; everything else goes through `zorp-core`, the one
   UniFFI surface (`install`, `rollback`, `apply_revocations`, `active_version`,
