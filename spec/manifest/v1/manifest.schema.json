@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aviskaar.dev/zorp/manifest/v1.schema.json",
+  "title": "Zorp model manifest v1",
+  "description": "Describes one signed, on-device model package. See docs/decisions/0155. The signature covers the manifest with the `signature` member removed, in RFC 8785 canonical JSON.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_version", "id", "version", "capability", "model", "tokenizer", "io", "context_length", "runtime", "parity", "budgets", "signature"],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "https_url": { "type": "string", "pattern": "^https://" },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "size_bytes", "urls"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "urls": {
+          "description": "Download order. R2 mirror first, Hugging Face second. The hash makes any mirror safe.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/https_url" }
+        }
+      }
+    }
+  },
+  "properties": {
+    "manifest_version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "input_type", "output_renderer"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "input_type": { "enum": ["text", "file"] },
+        "output_renderer": {
+          "description": "Closed set. A new renderer needs an app update.",
+          "enum": ["label_score", "text_stream"]
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "precision", "onnx_opset", "artifact"],
+      "properties": {
+        "format": { "const": "onnx" },
+        "precision": { "enum": ["fp16", "int8", "fp32"] },
+        "onnx_opset": { "type": "integer", "minimum": 1 },
+        "artifact": { "$ref": "#/$defs/artifact" }
+      }
+    },
+    "tokenizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "vocab_size", "artifact"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "vocab_size": { "type": "integer", "minimum": 1 },
+        "artifact": { "$ref": "#/$defs/artifact" }
+      }
+    },
+    "io": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "streaming"],
+      "properties": {
+        "kind": { "enum": ["classification", "generation"] },
+        "streaming": { "type": "boolean" },
+        "labels": { "type": "array", "minItems": 2, "items": { "type": "string" }, "uniqueItems": true },
+        "max_new_tokens": { "type": "integer", "minimum": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "classification" } } },
+          "then": { "required": ["labels"], "properties": { "streaming": { "const": false } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "generation" } } },
+          "then": { "required": ["max_new_tokens"] }
+        }
+      ]
+    },
+    "context_length": { "type": "integer", "minimum": 1 },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min_api_version"],
+      "properties": { "min_api_version": { "type": "integer", "minimum": 1 } }
+    },
+    "parity": {
+      "description": "Tier 1 gate: numeric parity with the PyTorch reference on a golden set.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tolerance", "golden_set_sha256"],
+      "properties": {
+        "tolerance": { "type": "number", "exclusiveMinimum": 0 },
+        "golden_set_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "budgets": {
+      "description": "Tier 1 gate: measured on one reference Android device and one iPhone.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["latency_ms_p95", "memory_mb"],
+      "properties": {
+        "latency_ms_p95": { "type": "number", "exclusiveMinimum": 0 },
+        "memory_mb": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key_id", "alg", "sig"],
+      "properties": {
+        "key_id": { "type": "string", "minLength": 1 },
+        "alg": { "const": "ed25519" },
+        "sig": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    }
+  }
+}
