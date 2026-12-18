@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aviskaar.dev/zorp/manifest/v1.schema.json",
   "title": "Zorp model manifest v1",
-  "description": "Describes one signed, on-device model package. See docs/decisions/0154. The signature covers the manifest with the `signature` member removed, in RFC 8785 canonical JSON.",
+  "description": "Describes one signed, on-device model package. See docs/decisions/0155. The signature covers the manifest with the `signature` member removed, in RFC 8785 canonical JSON.",
   "type": "object",
   "additionalProperties": false,
   "required": ["manifest_version", "id", "version", "capability", "model", "tokenizer", "io", "context_length", "runtime", "parity", "budgets", "signature"],
