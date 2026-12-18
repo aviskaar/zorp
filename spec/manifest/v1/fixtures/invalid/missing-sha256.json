@@ -22,6 +22,10 @@
   "tokenizer": {
     "kind": "custom-bpe",
     "vocab_size": 32000,
+    "framing": {
+      "prefix": "<|endoftext|>",
+      "suffix": "<|endoftext|>"
+    },
     "artifact": {
       "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "size_bytes": 900000,
