@@ -38,7 +38,11 @@ fn fine_tune_config_without_the_new_keys_gets_defaults() {
     )
     .expect("deserialize");
     assert_eq!(
-        (config.val_dataset_path.as_str(), config.max_seq_length, config.grad_checkpoint),
+        (
+            config.val_dataset_path.as_str(),
+            config.max_seq_length,
+            config.grad_checkpoint
+        ),
         ("", 8192, true)
     );
 }
@@ -211,5 +215,11 @@ fn an_init_event_carries_what_the_run_trained_on() {
 fn a_validation_loss_event_is_kept() {
     let event: TrainEvent =
         serde_json::from_str(r#"{"type":"val","step":200,"loss":0.5}"#).expect("deserialize val");
-    assert_eq!(event, TrainEvent::Val { step: 200, loss: 0.5 });
+    assert_eq!(
+        event,
+        TrainEvent::Val {
+            step: 200,
+            loss: 0.5
+        }
+    );
 }
