@@ -1,4 +1,4 @@
-//! Every guarantee in ADR 0154's trust and install rules, each with a case that tries to break it.
+//! Every guarantee in ADR 0155's trust and install rules, each with a case that tries to break it.
 
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};

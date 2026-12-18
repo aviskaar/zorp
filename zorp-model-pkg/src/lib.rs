@@ -1,4 +1,4 @@
-//! Verify, install and roll back signed model packages (ADR 0154).
+//! Verify, install and roll back signed model packages (ADR 0155).
 //!
 //! A package is a directory holding `manifest.json`, `model.onnx` and
 //! `tokenizer.json`. The manifest names each artifact's SHA-256 and size and
