@@ -3,7 +3,7 @@ name = "zorp-model-pkg"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Verify, install and roll back signed on-device model packages (ADR 0154)."
+description = "Verify, install and roll back signed on-device model packages (ADR 0155)."
 license.workspace = true
 
 [lints]

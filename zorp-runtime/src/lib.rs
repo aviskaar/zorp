@@ -1,4 +1,4 @@
-//! Run an installed classifier package (ADR 0154). The caller has already installed it through
+//! Run an installed classifier package (ADR 0155). The caller has already installed it through
 //! `zorp_model_pkg::store::Store`, which is where the signature and hashes are checked; this
 //! crate reads the manifest again only to learn the input rule and the labels.
 
