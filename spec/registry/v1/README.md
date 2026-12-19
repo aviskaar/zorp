@@ -26,3 +26,6 @@ manifest's `size_bytes` for artifacts. It tries a manifest's urls in order, so l
 Publishing is offline and local: build with `zorp_arch.package`, sign with `zorp-pkg sign` using
 the release key, upload, then replace `index.json` last so a client never sees an index that points
 at files that are not there yet.
+
+The root key, and optionally the release key, sign on a YubiKey: see
+`docs/hardware-token-signing.md`.

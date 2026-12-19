@@ -290,3 +290,65 @@ fn an_unsafe_id_never_reaches_the_filesystem() {
     assert_eq!(kind(s.rollback("../../etc")), Kind::Malformed);
     assert_eq!(s.active("../x"), None);
 }
+
+#[test]
+fn an_external_signature_is_attached_only_if_it_verifies() {
+    // Stands in for a hardware token: the private key signs the to-be-signed bytes elsewhere.
+    use ed25519_dalek::Signer;
+    let (t, k, store) = setup();
+    let rel = k.release.verifying_key();
+
+    let tbs = trust::cert_tbs("rel-1", &rel, 5_000).unwrap();
+    let sig = k.root.sign(&tbs).to_bytes();
+    let root_vk = k.root.verifying_key();
+    let cert = trust::attach_cert_sig(&root_vk, "rel-1", &rel, 5_000, &sig).unwrap();
+    assert_eq!(
+        cert.sig, k.cert.sig,
+        "same bytes as an in-process signature"
+    );
+    let wrong = k.release.sign(&tbs).to_bytes();
+    assert_eq!(
+        kind(trust::attach_cert_sig(
+            &root_vk, "rel-1", &rel, 5_000, &wrong
+        )),
+        Kind::Signature
+    );
+    assert_eq!(
+        kind(trust::attach_cert_sig(&root_vk, "rel-1", &rel, 5_001, &sig)),
+        Kind::Signature
+    );
+    assert_eq!(
+        kind(trust::attach_cert_sig(
+            &root_vk,
+            "rel-1",
+            &rel,
+            5_000,
+            &sig[..63]
+        )),
+        Kind::Malformed
+    );
+
+    let mut doc = json!({"issued_at": 1, "revoked": []});
+    let tbs = trust::doc_tbs(trust::REVOCATIONS_DOMAIN, &doc).unwrap();
+    let before = doc.clone();
+    let bad = k.root.sign(&tbs).to_bytes();
+    assert_eq!(
+        kind(trust::attach_doc_sig(
+            trust::REVOCATIONS_DOMAIN,
+            &rel,
+            "rel-1",
+            &mut doc,
+            &bad
+        )),
+        Kind::Signature
+    );
+    assert_eq!(doc, before, "a refused signature leaves the document alone");
+    let good = k.release.sign(&tbs).to_bytes();
+    trust::attach_doc_sig(trust::REVOCATIONS_DOMAIN, &rel, "rel-1", &mut doc, &good).unwrap();
+    trust::verify_doc(trust::REVOCATIONS_DOMAIN, &rel, "rel-1", &doc).unwrap();
+
+    // A token-signed cert is accepted by install like any other.
+    let k2 = Keys { cert, ..k };
+    let dir = package(t.path(), &k2, "1.0.0", 1);
+    store.install(&dir, &trust_of(&k2), NOW).unwrap();
+}
