@@ -7,7 +7,7 @@
 # first url under $REGISTRY_BASE, and skipped if that path is already served (same version reused).
 set -euo pipefail
 BUCKET=${REGISTRY_BUCKET:-zorp-registry-test}
-BASE=${REGISTRY_BASE:-https://zorp-registry-test.akarnam37.workers.dev}
+BASE=${REGISTRY_BASE:?set REGISTRY_BASE to the registry Worker URL}
 LONG="public, max-age=31536000, immutable"   # versioned paths never change
 SHORT="no-cache"                             # index, certificate, revocations
 export WRANGLER_HIDE_BANNER=true
