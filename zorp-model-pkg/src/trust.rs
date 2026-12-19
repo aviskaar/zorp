@@ -84,14 +84,16 @@ pub fn issue_cert(
     Ok(c)
 }
 
-/// Check the root's signature and the expiry, and return the release key.
-pub fn open_cert(root: &VerifyingKey, c: &KeyCert, now: u64) -> Result<VerifyingKey> {
+/// Check that any pinned root signed the certificate, check the expiry, and return the release key.
+pub fn open_cert(roots: &[VerifyingKey], c: &KeyCert, now: u64) -> Result<VerifyingKey> {
     let sig = decode_sig(&c.sig)?;
-    root.verify_strict(&bytes_to_sign(CERT_DOMAIN, &cert_body(c))?, &sig)
-        .map_err(|_| crate::Error {
-            kind: Kind::Signature,
-            msg: "release key not certified by the pinned root".into(),
-        })?;
+    let body = bytes_to_sign(CERT_DOMAIN, &cert_body(c))?;
+    if !roots.iter().any(|r| r.verify_strict(&body, &sig).is_ok()) {
+        return err(
+            Kind::Signature,
+            "release key not certified by any pinned root",
+        );
+    }
     if now > c.not_after {
         return err(Kind::Expired, format!("release key {} expired", c.key_id));
     }

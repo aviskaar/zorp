@@ -1,7 +1,7 @@
 //! Poll a registry and install what is newer.
 //!
 //! The registry is static files, so there is no server logic to trust:
-//!   `<base>/v1/release-cert.json`  the release key's certificate (checked against the pinned root)
+//!   `<base>/v1/release-cert.json`  the release key's certificate (checked against the pinned roots)
 //!   `<base>/v1/revocations.json`   signed revocation list (optional)
 //!   `<base>/v1/index.json`         `{"models":[{"id","version","manifest_url"}]}`
 //! The index is not signed because nothing it says is trusted: a manifest is verified by its own
@@ -82,7 +82,7 @@ fn download(urls: &[String], limit: u64, dest: &Path) -> Result<(), CoreError> {
 
 pub(crate) fn poll(
     store: &Store,
-    root: &VerifyingKey,
+    roots: &[VerifyingKey],
     base: &str,
     work: &Path,
     urls_for: UrlsFor,
@@ -91,7 +91,7 @@ pub(crate) fn poll(
     let v1 = format!("{}/v1", base.trim_end_matches('/'));
     let cert: KeyCert =
         serde_json::from_slice(&get(&format!("{v1}/release-cert.json"), SMALL)?).map_err(failed)?;
-    let t = Trust { root, cert: &cert };
+    let t = Trust { roots, cert: &cert };
     let mut notes = vec![];
 
     // Revocations first, so a revoked version is never reinstalled below.
@@ -124,6 +124,11 @@ pub(crate) fn poll(
             _ => false,
         };
         if !newer {
+            continue;
+        }
+        // The list applied above is verified, so a version it names is never worth downloading.
+        if store.is_revoked(id, ver) {
+            notes.push(format!("{id}: {ver} skipped (revoked)"));
             continue;
         }
         notes.push(
@@ -180,5 +185,5 @@ pub fn poll_with_urls(
     work: &Path,
     urls_for: &dyn Fn(&Artifact, &str) -> Vec<String>,
 ) -> Result<Vec<String>, CoreError> {
-    poll(&core.store, &core.root, base, work, urls_for, crate::now())
+    poll(&core.store, &core.roots, base, work, urls_for, crate::now())
 }

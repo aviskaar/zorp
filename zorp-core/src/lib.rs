@@ -1,8 +1,9 @@
 //! What the apps call. Everything crosses the boundary as strings and plain records, so the
 //! generated Kotlin and Swift stay thin and neither app re-implements verification or tokenizing.
 //!
-//! The root public key is pinned by the app and passed in once. The release certificate arrives
-//! with each package or revocation list from the registry and is checked against that root.
+//! The root public keys are pinned by the app and passed in once. The release certificate arrives
+//! with each package or revocation list from the registry and is accepted if any pinned root
+//! signed it.
 
 uniffi::setup_scaffolding!();
 
@@ -56,7 +57,7 @@ pub struct LabelScore {
 #[derive(uniffi::Object)]
 pub struct ZorpCore {
     store: Store,
-    root: ed25519_key::Key,
+    roots: Vec<ed25519_key::Key>,
     /// One loaded model per (id, version). Loading maps an 85 MB file, so it is done once.
     loaded: Mutex<HashMap<(String, String), Classifier>>,
 }
@@ -80,10 +81,19 @@ fn cert(json: &str) -> Result<KeyCert, CoreError> {
 #[uniffi::export]
 impl ZorpCore {
     #[uniffi::constructor]
-    pub fn new(store_dir: String, root_public_key: String) -> Result<Arc<ZorpCore>, CoreError> {
+    pub fn new(
+        store_dir: String,
+        root_public_keys: Vec<String>,
+    ) -> Result<Arc<ZorpCore>, CoreError> {
+        if root_public_keys.is_empty() {
+            return Err(CoreError::Refused("no trusted root pinned".into()));
+        }
         Ok(Arc::new(ZorpCore {
             store: Store::new(store_dir),
-            root: trust::parse_public(&root_public_key)?,
+            roots: root_public_keys
+                .iter()
+                .map(|k| trust::parse_public(k))
+                .collect::<Result<_, _>>()?,
             loaded: Mutex::new(HashMap::new()),
         }))
     }
@@ -98,7 +108,7 @@ impl ZorpCore {
         Ok(self.store.install(
             package_dir.as_ref(),
             &Trust {
-                root: &self.root,
+                roots: &self.roots,
                 cert: &c,
             },
             now(),
@@ -125,7 +135,7 @@ impl ZorpCore {
         let out = self.store.apply_revocations(
             &list,
             &Trust {
-                root: &self.root,
+                roots: &self.roots,
                 cert: &c,
             },
             now(),
@@ -151,7 +161,7 @@ impl ZorpCore {
         std::fs::create_dir_all(&work_dir).map_err(failed)?;
         registry::poll(
             &self.store,
-            &self.root,
+            &self.roots,
             &registry_base,
             work_dir.as_ref(),
             &registry::manifest_urls,

@@ -46,6 +46,9 @@ crates in `aviskaar/zorp`: `zorp-model-pkg` (trust, verify, store),
 - A Zorp root key, pinned in the app, certifies a release key that signs each
   manifest. The release is signed locally with a hardware-held root key. CI
   builds the candidate and never holds signing keys.
+- The app pins two root keys, each on its own hardware token, and accepts a
+  release certificate signed by either. Losing one token does not strand
+  installed apps.
 - Apps poll: on launch and in an OS-scheduled background check. No push.
 - The registry serves a signed revocation list. A revoked version falls back to
   the previous verified one, or the capability is disabled with a message.
