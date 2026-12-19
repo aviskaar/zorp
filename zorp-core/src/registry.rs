@@ -87,6 +87,7 @@ pub(crate) fn poll(
     work: &Path,
     urls_for: UrlsFor,
     now: u64,
+    allow_downloads: bool,
 ) -> Result<Vec<String>, CoreError> {
     let v1 = format!("{}/v1", base.trim_end_matches('/'));
     let cert: KeyCert =
@@ -129,6 +130,12 @@ pub(crate) fn poll(
         // The list applied above is verified, so a version it names is never worth downloading.
         if store.is_revoked(id, ver) {
             notes.push(format!("{id}: {ver} skipped (revoked)"));
+            continue;
+        }
+        if !allow_downloads {
+            notes.push(format!(
+                "{id}: {ver} available, waiting for an unmetered network"
+            ));
             continue;
         }
         notes.push(
@@ -184,6 +191,15 @@ pub fn poll_with_urls(
     base: &str,
     work: &Path,
     urls_for: &dyn Fn(&Artifact, &str) -> Vec<String>,
+    allow_downloads: bool,
 ) -> Result<Vec<String>, CoreError> {
-    poll(&core.store, &core.roots, base, work, urls_for, crate::now())
+    poll(
+        &core.store,
+        &core.roots,
+        base,
+        work,
+        urls_for,
+        crate::now(),
+        allow_downloads,
+    )
 }

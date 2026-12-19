@@ -152,11 +152,14 @@ impl ZorpCore {
 
     /// Poll `registry_base` and install anything newer than what is active. `work_dir` is scratch
     /// space for downloads. Returns one line per thing done or refused; a refusal does not stop
-    /// the others. Call it on launch and from a background job.
+    /// the others. Call it on launch and from a background job. With `allow_downloads` false
+    /// (a metered network) only the small files are fetched: revocations still apply, and a newer
+    /// version is reported as available but not downloaded.
     pub fn check_for_updates(
         &self,
         registry_base: String,
         work_dir: String,
+        allow_downloads: bool,
     ) -> Result<Vec<String>, CoreError> {
         std::fs::create_dir_all(&work_dir).map_err(failed)?;
         registry::poll(
@@ -166,6 +169,7 @@ impl ZorpCore {
             work_dir.as_ref(),
             &registry::manifest_urls,
             now(),
+            allow_downloads,
         )
     }
 

@@ -138,6 +138,10 @@ impl World {
     }
 
     fn poll(&self, core: &ZorpCore) -> Vec<String> {
+        self.poll_with(core, true)
+    }
+
+    fn poll_with(&self, core: &ZorpCore, allow_downloads: bool) -> Vec<String> {
         let base = self.base.clone();
         // A manifest may only name https urls, so artifacts are redirected to the loopback copy.
         let urls = move |a: &zorp_model_pkg::manifest::Artifact, file: &str| {
@@ -151,7 +155,14 @@ impl World {
             vs.sort();
             vec![format!("{base}/files/{}/{file}", vs.last().unwrap())]
         };
-        poll_with_urls(core, &self.base, Path::new(&self.work), &urls).unwrap()
+        poll_with_urls(
+            core,
+            &self.base,
+            Path::new(&self.work),
+            &urls,
+            allow_downloads,
+        )
+        .unwrap()
     }
 }
 
@@ -250,4 +261,32 @@ fn a_version_the_held_revocation_list_names_is_never_downloaded() {
         );
     }
     assert_eq!(c.active_version(ID.into()), None);
+}
+
+#[test]
+fn a_metered_poll_applies_revocations_but_downloads_nothing() {
+    let w = world();
+    let c = w.core();
+    w.publish("1.0.0");
+    w.poll(&c);
+    w.publish("1.1.0");
+    w.poll(&c);
+    w.revoke("1.1.0");
+    w.publish("1.2.0");
+    let before = w.artifact_gets.load(Ordering::SeqCst);
+    let out = w.poll_with(&c, false);
+    assert_eq!(w.artifact_gets.load(Ordering::SeqCst), before, "{out:?}");
+    assert_eq!(
+        c.active_version(ID.into()).as_deref(),
+        Some("1.0.0"),
+        "rolled back"
+    );
+    assert_eq!(
+        out.last().unwrap(),
+        &format!("{ID}: 1.2.0 available, waiting for an unmetered network")
+    );
+    assert_eq!(
+        w.poll(&c).last().unwrap(),
+        &format!("{ID}: installed 1.2.0")
+    );
 }
