@@ -6,8 +6,17 @@
 //!   zorp-pkg verify --root-pub PUB --cert <cert.json> <package-dir>
 //!   zorp-pkg install --root-pub PUB --cert <cert.json> --store <dir> <package-dir>
 //!
-//! The production root key belongs on a hardware token. This reads a seed file, so use it only
-//! with throwaway keys until a token backend exists.
+//! Hardware token (the key never leaves it): print the exact bytes to sign, sign them on the
+//! token (scripts/sign-with-token.sh), then attach the raw 64-byte signature. The attach forms
+//! verify against the given public key before writing anything.
+//!
+//!   zorp-pkg tbs cert --key-id ID --release-pub PUB --not-after UNIX > tbs.bin
+//!   zorp-pkg tbs manifest|revocations <file.json> > tbs.bin
+//!   zorp-pkg cert --root-pub PUB --sig-file SIG --key-id ID --release-pub PUB --not-after UNIX
+//!   zorp-pkg sign --pub PUB --sig-file SIG --key-id ID [--revocations] <file.json>
+//!
+//! Seed files are for throwaway keys only: the production root lives on a YubiKey
+//! (docs/hardware-token-signing.md).
 
 use std::process::exit;
 use zorp_model_pkg::manifest::{verify_files, Manifest, MANIFEST_FILE};
@@ -45,6 +54,16 @@ fn read(p: &str) -> String {
     std::fs::read_to_string(p).unwrap_or_else(|e| die(format!("{p}: {e}")))
 }
 
+fn read_bytes(p: &str) -> Vec<u8> {
+    std::fs::read(p).unwrap_or_else(|e| die(format!("{p}: {e}")))
+}
+
+fn not_after(args: &[String]) -> u64 {
+    need(args, "--not-after")
+        .parse()
+        .unwrap_or_else(|_| die("--not-after must be unix seconds"))
+}
+
 fn ok<T>(r: zorp_model_pkg::Result<T>) -> T {
     r.unwrap_or_else(|e| die(e))
 }
@@ -52,7 +71,7 @@ fn ok<T>(r: zorp_model_pkg::Result<T>) -> T {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        die("usage: zorp-pkg keygen|cert|sign|verify|install")
+        die("usage: zorp-pkg keygen|tbs|cert|sign|verify|install")
     };
     match cmd.as_str() {
         "keygen" => {
@@ -66,17 +85,56 @@ fn main() {
             }
             println!("{}", trust::public_b64(&sk.verifying_key()));
         }
+        "tbs" => {
+            let what = args.get(1).map(String::as_str);
+            let bytes = match what {
+                Some("cert") => {
+                    let rel = ok(trust::parse_public(&need(&args, "--release-pub")));
+                    ok(trust::cert_tbs(
+                        &need(&args, "--key-id"),
+                        &rel,
+                        not_after(&args),
+                    ))
+                }
+                Some("manifest") | Some("revocations") => {
+                    let domain = if what == Some("manifest") {
+                        trust::MANIFEST_DOMAIN
+                    } else {
+                        trust::REVOCATIONS_DOMAIN
+                    };
+                    let doc: serde_json::Value =
+                        ok(serde_json::from_str(&read(&last(&args))).map_err(Into::into));
+                    ok(trust::doc_tbs(domain, &doc))
+                }
+                _ => die("usage: zorp-pkg tbs cert|manifest|revocations"),
+            };
+            use std::io::Write;
+            std::io::stdout()
+                .write_all(&bytes)
+                .unwrap_or_else(|e| die(e));
+        }
         "cert" => {
-            let root = ok(trust::seed_to_key(&read(&need(&args, "--root"))));
             let rel = ok(trust::parse_public(&need(&args, "--release-pub")));
-            let na = need(&args, "--not-after")
-                .parse()
-                .unwrap_or_else(|_| die("--not-after must be unix seconds"));
-            let c = ok(trust::issue_cert(&root, &need(&args, "--key-id"), &rel, na));
+            let (id, na) = (need(&args, "--key-id"), not_after(&args));
+            let c = match flag(&args, "--sig-file") {
+                Some(sig) => {
+                    let root = ok(trust::parse_public(&need(&args, "--root-pub")));
+                    ok(trust::attach_cert_sig(
+                        &root,
+                        &id,
+                        &rel,
+                        na,
+                        &read_bytes(&sig),
+                    ))
+                }
+                None => {
+                    let root = ok(trust::seed_to_key(&read(&need(&args, "--root"))));
+                    ok(trust::issue_cert(&root, &id, &rel, na))
+                }
+            };
             println!("{}", serde_json::to_string_pretty(&c).unwrap());
         }
         "sign" => {
-            let sk = ok(trust::seed_to_key(&read(&need(&args, "--key"))));
             let domain = if args.iter().any(|a| a == "--revocations") {
                 trust::REVOCATIONS_DOMAIN
             } else {
@@ -85,12 +143,23 @@ fn main() {
             let path = last(&args);
             let mut doc: serde_json::Value =
                 ok(serde_json::from_str(&read(&path)).map_err(Into::into));
-            ok(trust::sign_doc(
-                domain,
-                &sk,
-                &need(&args, "--key-id"),
-                &mut doc,
-            ));
+            let id = need(&args, "--key-id");
+            match flag(&args, "--sig-file") {
+                Some(sig) => {
+                    let vk = ok(trust::parse_public(&need(&args, "--pub")));
+                    ok(trust::attach_doc_sig(
+                        domain,
+                        &vk,
+                        &id,
+                        &mut doc,
+                        &read_bytes(&sig),
+                    ))
+                }
+                None => {
+                    let sk = ok(trust::seed_to_key(&read(&need(&args, "--key"))));
+                    ok(trust::sign_doc(domain, &sk, &id, &mut doc))
+                }
+            }
             std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap() + "\n")
                 .unwrap_or_else(|e| die(e));
         }
