@@ -10,15 +10,23 @@ use zorp_core::{CoreError, ZorpCore};
 use zorp_model_pkg::trust;
 
 fn core(dir: &Path, root_pub: &str) -> std::sync::Arc<ZorpCore> {
-    ZorpCore::new(dir.join("store").to_string_lossy().into(), root_pub.into()).unwrap()
+    ZorpCore::new(
+        dir.join("store").to_string_lossy().into(),
+        vec![root_pub.into()],
+    )
+    .unwrap()
 }
 
 #[test]
 fn a_bad_root_key_or_certificate_is_a_clean_error() {
     let t = tempfile::tempdir().unwrap();
     assert!(matches!(
-        ZorpCore::new("x".into(), "not-a-key".into()),
+        ZorpCore::new("x".into(), vec!["not-a-key".into()]),
         Err(CoreError::Failed(_))
+    ));
+    assert!(matches!(
+        ZorpCore::new("x".into(), vec![]),
+        Err(CoreError::Refused(_))
     ));
     let (sk, _) = trust::new_key();
     let c = core(t.path(), &trust::public_b64(&sk.verifying_key()));

@@ -37,8 +37,10 @@ PKCS11_MODULE=/opt/homebrew/lib/libykcs11.dylib scripts/sign-with-token.sh pubke
 ```
 
 libykcs11 numbers PIV slots as key ids: 9a is 01, 9c is 02, 9d is 03, 9e is 04. A key generated
-on the YubiKey cannot be exported or backed up, so losing it means shipping an app update that
-pins a new root.
+on the YubiKey cannot be exported or backed up, so run this ceremony on two YubiKeys, each
+generating its own root, and pin both public keys in the app. Either root can certify a release
+key (`zorp-pkg verify` and `install` take `--root-pub` once per root). Keep the second YubiKey
+somewhere safe; losing one root then strands no installed app.
 
 ## Certifying a release key
 

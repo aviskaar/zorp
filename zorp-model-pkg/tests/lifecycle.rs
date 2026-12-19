@@ -72,7 +72,7 @@ fn setup() -> (tempfile::TempDir, Keys, Store) {
 fn trust_of(k: &Keys) -> Trust<'_> {
     // The root is pinned in the app, so the verifying key is built once from the root key.
     Trust {
-        root: Box::leak(Box::new(k.root.verifying_key())),
+        roots: Box::leak(Box::new([k.root.verifying_key()])),
         cert: &k.cert,
     }
 }
@@ -120,12 +120,29 @@ fn an_edited_manifest_breaks_the_signature() {
 fn a_release_key_the_root_never_certified_is_refused() {
     let (t, k, s) = setup();
     let p = package(t.path(), &k, "1.0.0", 1);
-    let other_root = keys();
+    let (a, b) = (keys(), keys());
     let forged = Trust {
-        root: Box::leak(Box::new(other_root.root.verifying_key())),
+        roots: &[a.root.verifying_key(), b.root.verifying_key()],
         cert: &k.cert,
     };
     assert_eq!(kind(s.install(&p, &forged, NOW)), Kind::Signature);
+    let none = Trust {
+        roots: &[],
+        cert: &k.cert,
+    };
+    assert_eq!(kind(s.install(&p, &none, NOW)), Kind::Signature);
+}
+
+#[test]
+fn a_release_key_certified_by_the_second_pinned_root_is_accepted() {
+    let (t, k, s) = setup();
+    let p = package(t.path(), &k, "1.0.0", 1);
+    let first = keys(); // the other hardware root, which did not sign this certificate
+    let both = Trust {
+        roots: &[first.root.verifying_key(), k.root.verifying_key()],
+        cert: &k.cert,
+    };
+    assert_eq!(s.install(&p, &both, NOW).unwrap(), "1.0.0");
 }
 
 #[test]

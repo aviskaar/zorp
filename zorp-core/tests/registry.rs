@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use zorp_core::registry::poll_with_urls;
 use zorp_core::ZorpCore;
@@ -14,8 +15,9 @@ const FIXTURE: &str =
     include_str!("../../spec/manifest/v1/fixtures/valid/scamlens-classifier.json");
 const ID: &str = "scamlens-system-one";
 
-/// Serves a directory over http on 127.0.0.1 until the process ends.
-fn serve(dir: PathBuf) -> String {
+/// Serves a directory over http on 127.0.0.1 until the process ends, counting requests under
+/// `files/` (the artifacts).
+fn serve(dir: PathBuf, artifact_gets: Arc<AtomicUsize>) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -30,6 +32,9 @@ fn serve(dir: PathBuf) -> String {
                 .unwrap_or("/")
                 .trim_start_matches('/')
                 .to_string();
+            if path.starts_with("files/") {
+                artifact_gets.fetch_add(1, Ordering::SeqCst);
+            }
             let body = std::fs::read(dir.join(&path))
                 .ok()
                 .filter(|_| !path.contains(".."));
@@ -57,6 +62,7 @@ struct World {
     cert_json: String,
     work: PathBuf,
     store_dir: PathBuf,
+    artifact_gets: Arc<AtomicUsize>,
 }
 
 fn world() -> World {
@@ -69,8 +75,10 @@ fn world() -> World {
         trust::issue_cert(&root, "rel-1", &release.verifying_key(), u64::MAX / 2).unwrap();
     let cert_json = serde_json::to_string(&cert).unwrap();
     std::fs::write(reg.join("v1/release-cert.json"), &cert_json).unwrap();
-    let base = serve(reg.clone());
+    let artifact_gets = Arc::new(AtomicUsize::new(0));
+    let base = serve(reg.clone(), artifact_gets.clone());
     World {
+        artifact_gets,
         work: t.path().join("work"),
         store_dir: t.path().join("store"),
         root_pub: trust::public_b64(&root.verifying_key()),
@@ -88,11 +96,17 @@ fn sha(b: &[u8]) -> String {
 
 impl World {
     fn core(&self) -> Arc<ZorpCore> {
-        ZorpCore::new(
-            self.store_dir.to_string_lossy().into(),
-            self.root_pub.clone(),
-        )
-        .unwrap()
+        self.core_pinning(vec![self.root_pub.clone()])
+    }
+
+    fn core_pinning(&self, roots: Vec<String>) -> Arc<ZorpCore> {
+        ZorpCore::new(self.store_dir.to_string_lossy().into(), roots).unwrap()
+    }
+
+    fn revoke(&self, version: &str) {
+        let mut list = json!({"issued_at": 10, "revoked": [{"id": ID, "version": version}]});
+        trust::sign_doc(trust::REVOCATIONS_DOMAIN, &self.release, "rel-1", &mut list).unwrap();
+        std::fs::write(self.reg.join("v1/revocations.json"), list.to_string()).unwrap();
     }
 
     /// Publish `version`: files, signed manifest, and an index naming only this version.
@@ -124,6 +138,10 @@ impl World {
     }
 
     fn poll(&self, core: &ZorpCore) -> Vec<String> {
+        self.poll_with(core, true)
+    }
+
+    fn poll_with(&self, core: &ZorpCore, allow_downloads: bool) -> Vec<String> {
         let base = self.base.clone();
         // A manifest may only name https urls, so artifacts are redirected to the loopback copy.
         let urls = move |a: &zorp_model_pkg::manifest::Artifact, file: &str| {
@@ -137,7 +155,14 @@ impl World {
             vs.sort();
             vec![format!("{base}/files/{}/{file}", vs.last().unwrap())]
         };
-        poll_with_urls(core, &self.base, Path::new(&self.work), &urls).unwrap()
+        poll_with_urls(
+            core,
+            &self.base,
+            Path::new(&self.work),
+            &urls,
+            allow_downloads,
+        )
+        .unwrap()
     }
 }
 
@@ -187,9 +212,7 @@ fn a_signed_revocation_rolls_back_and_the_bad_version_is_not_reinstalled() {
     w.poll(&c);
     w.publish("1.1.0");
     w.poll(&c);
-    let mut list = json!({"issued_at": 10, "revoked": [{"id": ID, "version": "1.1.0"}]});
-    trust::sign_doc(trust::REVOCATIONS_DOMAIN, &w.release, "rel-1", &mut list).unwrap();
-    std::fs::write(w.reg.join("v1/revocations.json"), list.to_string()).unwrap();
+    w.revoke("1.1.0");
     let out = w.poll(&c);
     assert!(
         out.iter().any(|l| l.contains("revocations applied")),
@@ -205,13 +228,65 @@ fn a_signed_revocation_rolls_back_and_the_bad_version_is_not_reinstalled() {
 fn a_registry_served_certificate_the_root_never_signed_installs_nothing() {
     let w = world();
     w.publish("1.0.0");
-    let other = ZorpCore::new(
-        w.store_dir.to_string_lossy().into(),
-        trust::public_b64(&trust::new_key().0.verifying_key()),
-    )
-    .unwrap();
+    let stranger = || trust::public_b64(&trust::new_key().0.verifying_key());
+    let other = w.core_pinning(vec![stranger(), stranger()]);
     let out = w.poll(&other);
     assert!(out[0].contains("not installed"), "{out:?}");
     assert_eq!(other.active_version(ID.into()), None);
     let _ = &w.cert_json;
+}
+
+#[test]
+fn a_certificate_signed_by_the_second_pinned_root_installs() {
+    let w = world();
+    w.publish("1.0.0");
+    let backup = trust::public_b64(&trust::new_key().0.verifying_key());
+    let c = w.core_pinning(vec![backup, w.root_pub.clone()]);
+    assert_eq!(w.poll(&c), vec![format!("{ID}: installed 1.0.0")]);
+}
+
+#[test]
+fn a_version_the_held_revocation_list_names_is_never_downloaded() {
+    let w = world();
+    w.publish("1.0.0");
+    w.revoke("1.0.0");
+    let c = w.core();
+    // first poll applies the list, second holds it already
+    let outs = [w.poll(&c), w.poll(&c)];
+    assert_eq!(w.artifact_gets.load(Ordering::SeqCst), 0, "{outs:?}");
+    for out in outs {
+        assert_eq!(
+            out.last().unwrap(),
+            &format!("{ID}: 1.0.0 skipped (revoked)")
+        );
+    }
+    assert_eq!(c.active_version(ID.into()), None);
+}
+
+#[test]
+fn a_metered_poll_applies_revocations_but_downloads_nothing() {
+    let w = world();
+    let c = w.core();
+    w.publish("1.0.0");
+    w.poll(&c);
+    w.publish("1.1.0");
+    w.poll(&c);
+    w.revoke("1.1.0");
+    w.publish("1.2.0");
+    let before = w.artifact_gets.load(Ordering::SeqCst);
+    let out = w.poll_with(&c, false);
+    assert_eq!(w.artifact_gets.load(Ordering::SeqCst), before, "{out:?}");
+    assert_eq!(
+        c.active_version(ID.into()).as_deref(),
+        Some("1.0.0"),
+        "rolled back"
+    );
+    assert_eq!(
+        out.last().unwrap(),
+        &format!("{ID}: 1.2.0 available, waiting for an unmetered network")
+    );
+    assert_eq!(
+        w.poll(&c).last().unwrap(),
+        &format!("{ID}: installed 1.2.0")
+    );
 }

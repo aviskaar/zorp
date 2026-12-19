@@ -14,9 +14,10 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// What the app pins and what the registry served.
+/// What the app pins and what the registry served. A certificate signed by any of the roots is
+/// accepted, so losing one root does not strand installed apps.
 pub struct Trust<'a> {
-    pub root: &'a VerifyingKey,
+    pub roots: &'a [VerifyingKey],
     pub cert: &'a KeyCert,
 }
 
@@ -69,7 +70,7 @@ impl Store {
         serde_json::from_str(&fs::read_to_string(self.root.join("revoked.json")).ok()?).ok()
     }
 
-    fn is_revoked(&self, id: &str, version: &str) -> bool {
+    pub fn is_revoked(&self, id: &str, version: &str) -> bool {
         self.revoked_doc()
             .and_then(|d| d["revoked"].as_array().cloned())
             .is_some_and(|l| l.iter().any(|r| r["id"] == id && r["version"] == version))
@@ -81,7 +82,7 @@ impl Store {
     pub fn install(&self, staged: &Path, t: &Trust, now: u64) -> Result<String> {
         let doc: Value = serde_json::from_str(&fs::read_to_string(staged.join(MANIFEST_FILE))?)?;
         let m = Manifest::from_value(&doc)?;
-        let rel = trust::open_cert(t.root, t.cert, now)?;
+        let rel = trust::open_cert(t.roots, t.cert, now)?;
         trust::verify_doc(trust::MANIFEST_DOMAIN, &rel, &t.cert.key_id, &doc)?;
         m.check_compat()?;
         if self.is_revoked(&m.id, &m.version) {
@@ -147,7 +148,7 @@ impl Store {
         t: &Trust,
         now: u64,
     ) -> Result<Vec<(String, Outcome)>> {
-        let rel = trust::open_cert(t.root, t.cert, now)?;
+        let rel = trust::open_cert(t.roots, t.cert, now)?;
         trust::verify_doc(trust::REVOCATIONS_DOMAIN, &rel, &t.cert.key_id, list)?;
         let issued = list["issued_at"]
             .as_u64()

@@ -3,8 +3,10 @@
 //!   zorp-pkg keygen <seed-file>                       new key, prints its public key
 //!   zorp-pkg cert --root <seed> --key-id ID --release-pub PUB --not-after UNIX
 //!   zorp-pkg sign --key <seed> --key-id ID [--revocations] <file.json>   signs in place
-//!   zorp-pkg verify --root-pub PUB --cert <cert.json> <package-dir>
-//!   zorp-pkg install --root-pub PUB --cert <cert.json> --store <dir> <package-dir>
+//!   zorp-pkg verify --root-pub PUB [--root-pub PUB2] --cert <cert.json> <package-dir>
+//!   zorp-pkg install --root-pub PUB [--root-pub PUB2] --cert <cert.json> --store <dir> <package-dir>
+//!
+//! `--root-pub` may be repeated: a certificate signed by any of the given roots is accepted.
 //!
 //! Hardware token (the key never leaves it): print the exact bytes to sign, sign them on the
 //! token (scripts/sign-with-token.sh), then attach the raw 64-byte signature. The attach forms
@@ -164,12 +166,19 @@ fn main() {
                 .unwrap_or_else(|e| die(e));
         }
         "verify" | "install" => {
-            let root = ok(trust::parse_public(&need(&args, "--root-pub")));
+            let roots: Vec<_> = args
+                .windows(2)
+                .filter(|w| w[0] == "--root-pub")
+                .map(|w| ok(trust::parse_public(&w[1])))
+                .collect();
+            if roots.is_empty() {
+                die("missing --root-pub");
+            }
             let cert: KeyCert =
                 ok(serde_json::from_str(&read(&need(&args, "--cert"))).map_err(Into::into));
             let dir = std::path::PathBuf::from(last(&args));
             let t = Trust {
-                root: &root,
+                roots: &roots,
                 cert: &cert,
             };
             if cmd == "install" {
@@ -181,7 +190,7 @@ fn main() {
                 ))
                 .map_err(Into::into));
                 let m = ok(Manifest::from_value(&doc));
-                let rel = ok(trust::open_cert(&root, &cert, now()));
+                let rel = ok(trust::open_cert(&roots, &cert, now()));
                 ok(trust::verify_doc(
                     trust::MANIFEST_DOMAIN,
                     &rel,
