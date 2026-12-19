@@ -32,9 +32,15 @@ pkg)
   key=v1/models/$id/$ver/manifest.json
   put "$key" "$m" application/json "$LONG"
   idx=$(mktemp)
-  { curl -sf "$BASE/v1/index.json" || echo '{"models":[]}'; } |
-    jq --arg id "$id" --arg v "$ver" --arg u "$BASE/$key" \
-      '.models = ([.models[] | select(.id != $id)] + [{id: $id, version: $v, manifest_url: $u}])' >"$idx"
+  code=$(curl -s -o "$idx" -w '%{http_code}' "$BASE/v1/index.json") || code=000
+  case $code in
+  200) ;;
+  404) echo '{"models":[]}' >"$idx" ;;   # first publish only; any other failure must not drop models
+  *) echo "cannot read index.json (HTTP $code); nothing replaced" >&2; exit 1 ;;
+  esac
+  jq --arg id "$id" --arg v "$ver" --arg u "$BASE/$key" \
+    '.models = ([.models[] | select(.id != $id)] + [{id: $id, version: $v, manifest_url: $u}])' "$idx" >"$idx.new"
+  mv "$idx.new" "$idx"
   put v1/index.json "$idx" application/json "$SHORT"
   rm -f "$idx"
   ;;
