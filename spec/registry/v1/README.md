@@ -21,7 +21,10 @@ manifest's `size_bytes` for artifacts. It tries a manifest's urls in order, so l
 
 Publishing is offline and local: build with `zorp_arch.package`, sign with `zorp-pkg sign` using
 the release key, upload, then replace `index.json` last so a client never sees an index that points
-at files that are not there yet.
+at files that are not there yet. `registry/` holds the Worker that serves the bucket (the request
+path is the object key, so a new model needs no Worker change) and `registry/publish.sh`, which
+uploads in that order and stores `Cache-Control` on each object: `no-cache` for the index,
+certificate and revocations, a year and `immutable` for versioned manifests and artifacts.
 
 The root key, and optionally the release key, sign on a YubiKey: see
 `docs/hardware-token-signing.md`.
