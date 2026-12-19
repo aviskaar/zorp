@@ -36,7 +36,11 @@ fn sha(b: &[u8]) -> String {
 
 /// A signed package directory for `version`, with `min_api` as its runtime requirement.
 fn package(parent: &Path, k: &Keys, version: &str, min_api: u32) -> PathBuf {
-    let dir = parent.join(format!("pkg-{version}-{min_api}"));
+    package_as(parent, k, ID, version, min_api)
+}
+
+fn package_as(parent: &Path, k: &Keys, id: &str, version: &str, min_api: u32) -> PathBuf {
+    let dir = parent.join(format!("pkg-{id}-{version}-{min_api}"));
     fs::create_dir_all(&dir).unwrap();
     let (model, tok) = (
         format!("model bytes {version}").into_bytes(),
@@ -45,6 +49,7 @@ fn package(parent: &Path, k: &Keys, version: &str, min_api: u32) -> PathBuf {
     fs::write(dir.join("model.onnx"), &model).unwrap();
     fs::write(dir.join("tokenizer.json"), &tok).unwrap();
     let mut m: Value = serde_json::from_str(FIXTURE).unwrap();
+    m["id"] = json!(id);
     m["version"] = json!(version);
     m["runtime"]["min_api_version"] = json!(min_api);
     m["model"]["artifact"]["sha256"] = json!(sha(&model));
@@ -243,6 +248,34 @@ fn revoking_the_only_version_disables_the_capability() {
         .unwrap();
     assert_eq!(out[0].1, Outcome::Disabled);
     assert_eq!(s.active(ID), None);
+}
+
+#[test]
+fn models_lists_every_id_and_keeps_a_disabled_one() {
+    let (t, k, s) = setup();
+    let tr = trust_of(&k);
+    assert!(s.models().is_empty());
+    s.install(&package(t.path(), &k, "1.0.0", 1), &tr, NOW)
+        .unwrap();
+    s.install(&package_as(t.path(), &k, "doclens", "2.0.0", 1), &tr, NOW)
+        .unwrap();
+    let got: Vec<_> = s
+        .models()
+        .into_iter()
+        .map(|(i, v, m)| (i, v, m.version))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("doclens".into(), Some("2.0.0".into()), "2.0.0".into()),
+            (ID.into(), Some("1.0.0".into()), "1.0.0".into()),
+        ]
+    );
+    s.apply_revocations(&revocations(&k, 10, &[(ID, "1.0.0")]), &tr, NOW)
+        .unwrap();
+    let m = s.models();
+    assert_eq!((m[1].0.as_str(), m[1].1.as_deref()), (ID, None));
+    assert_eq!(m[1].2.capability.name, "Scam detection");
 }
 
 #[test]

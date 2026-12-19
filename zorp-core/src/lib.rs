@@ -54,6 +54,21 @@ pub struct LabelScore {
     pub probability: f32,
 }
 
+/// One model on this device, as the app's home screen lists it. `input_type` and `renderer` are
+/// the manifest's own words (`text`, `file`; `label_score`, `text_stream`), passed as strings so
+/// an app can say "needs an app update" for one it does not draw rather than failing to decode.
+#[derive(uniffi::Record)]
+pub struct InstalledModel {
+    pub id: String,
+    /// `None` when a revocation disabled the model and nothing was left to roll back to.
+    pub version: Option<String>,
+    pub name: String,
+    pub input_type: String,
+    pub renderer: String,
+    /// The classifier's labels in output order; empty for a generator.
+    pub labels: Vec<String>,
+}
+
 #[derive(uniffi::Object)]
 pub struct ZorpCore {
     store: Store,
@@ -72,6 +87,18 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// A manifest enum as the manifest spells it (`LabelScore` -> `label_score`).
+fn word(v: &impl fmt::Debug) -> String {
+    let mut out = String::new();
+    for (i, c) in format!("{v:?}").chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
 }
 
 fn cert(json: &str) -> Result<KeyCert, CoreError> {
@@ -113,6 +140,22 @@ impl ZorpCore {
             },
             now(),
         )?)
+    }
+
+    /// Every model on this device, sorted by id, including disabled ones.
+    pub fn installed(&self) -> Vec<InstalledModel> {
+        self.store
+            .models()
+            .into_iter()
+            .map(|(id, version, m)| InstalledModel {
+                id,
+                version,
+                name: m.capability.name,
+                input_type: word(&m.capability.input_type),
+                renderer: word(&m.capability.output_renderer),
+                labels: m.io.labels.unwrap_or_default(),
+            })
+            .collect()
     }
 
     pub fn active_version(&self, id: String) -> Option<String> {
