@@ -194,6 +194,39 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Every model held on this device, sorted by id: its active version, or `None` when a
+    /// revocation disabled it, and the manifest of that version (the newest one held when
+    /// disabled, so the app can still name what it lost). Read from the installed copies, which
+    /// were verified at install, and never from the unsigned registry index.
+    pub fn models(&self) -> Vec<(String, Option<String>, Manifest)> {
+        let Ok(rd) = fs::read_dir(self.root.join("models")) else {
+            return vec![];
+        };
+        let mut out: Vec<_> = rd
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_string_lossy().to_string();
+                let dir = self.model_dir(&id).ok()?;
+                let active = self.active(&id);
+                let shown = active.clone().or_else(|| {
+                    fs::read_dir(&dir)
+                        .ok()?
+                        .flatten()
+                        .filter_map(|v| v.file_name().into_string().ok())
+                        .filter(|v| parse_version(v).is_some())
+                        .max_by_key(|v| parse_version(v))
+                })?;
+                let text = fs::read_to_string(dir.join(&shown).join(MANIFEST_FILE)).ok()?;
+                let m = Manifest::from_value(&serde_json::from_str(&text).ok()?).ok()?;
+                Some((id, active, m))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+}
+
 /// Used by the CLI to report what is on disk without trusting it.
 pub fn describe(dir: &Path) -> Result<String> {
     let (sha, size) = file_sha256(&dir.join(MODEL_FILE))?;

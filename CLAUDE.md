@@ -757,7 +757,7 @@ resulting artifact, deliver it in the right form.
   platform (ADR 0155), consumed by the native apps in
   [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold
   UI and OS glue only; everything else goes through `zorp-core`, the one
-  UniFFI surface (`install`, `rollback`, `apply_revocations`, `active_version`,
+  UniFFI surface (`install`, `rollback`, `apply_revocations`, `active_version`, `installed`,
   `classify`). `zorp-model-pkg` verifies and installs signed packages: a pinned
   root key certifies a release key, which signs manifests and revocation lists
   over RFC 8785 canonical JSON, each with its own domain prefix so one kind of
