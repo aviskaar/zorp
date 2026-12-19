@@ -255,6 +255,11 @@ fn models_lists_every_id_and_keeps_a_disabled_one() {
     let (t, k, s) = setup();
     let tr = trust_of(&k);
     assert!(s.models().is_empty());
+    // A refused install leaves nothing that could be listed under a name nobody signed.
+    let bad = package(t.path(), &k, "0.9.0", 1);
+    fs::write(bad.join("model.onnx"), b"tampered").unwrap();
+    assert!(s.install(&bad, &tr, NOW).is_err());
+    assert!(s.models().is_empty());
     s.install(&package(t.path(), &k, "1.0.0", 1), &tr, NOW)
         .unwrap();
     s.install(&package_as(t.path(), &k, "doclens", "2.0.0", 1), &tr, NOW)

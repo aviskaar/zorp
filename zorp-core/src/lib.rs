@@ -101,6 +101,16 @@ fn word(v: &impl fmt::Debug) -> String {
     out
 }
 
+#[cfg(test)]
+#[test]
+fn manifest_words_are_spelled_as_the_schema_spells_them() {
+    use zorp_model_pkg::manifest::{InputType, Renderer};
+    assert_eq!(word(&Renderer::LabelScore), "label_score");
+    assert_eq!(word(&Renderer::TextStream), "text_stream");
+    assert_eq!(word(&InputType::Text), "text");
+    assert_eq!(word(&InputType::File), "file");
+}
+
 fn cert(json: &str) -> Result<KeyCert, CoreError> {
     serde_json::from_str(json).map_err(failed)
 }
