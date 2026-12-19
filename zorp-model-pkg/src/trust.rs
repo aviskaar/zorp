@@ -112,7 +112,7 @@ pub fn attach_cert_sig(
 ) -> Result<KeyCert> {
     let mut c = unsigned_cert(key_id, release, not_after);
     c.sig = B64.encode(sig);
-    open_cert(root, &c, 0)?;
+    open_cert(std::slice::from_ref(root), &c, 0)?;
     Ok(c)
 }
 
