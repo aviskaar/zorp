@@ -67,20 +67,52 @@ pub fn new_key() -> (SigningKey, String) {
     (sk, seed)
 }
 
+fn unsigned_cert(key_id: &str, release: &VerifyingKey, not_after: u64) -> KeyCert {
+    KeyCert {
+        key_id: key_id.into(),
+        public_key: public_b64(release),
+        not_after,
+        sig: String::new(),
+    }
+}
+
 pub fn issue_cert(
     root: &SigningKey,
     key_id: &str,
     release: &VerifyingKey,
     not_after: u64,
 ) -> Result<KeyCert> {
-    let mut c = KeyCert {
-        key_id: key_id.into(),
-        public_key: public_b64(release),
+    let tbs = cert_tbs(key_id, release, not_after)?;
+    attach_cert_sig(
+        &root.verifying_key(),
+        key_id,
+        release,
         not_after,
-        sig: String::new(),
-    };
-    let sig = root.sign(&bytes_to_sign(CERT_DOMAIN, &cert_body(&c))?);
-    c.sig = B64.encode(sig.to_bytes());
+        &root.sign(&tbs).to_bytes(),
+    )
+}
+
+/// The exact bytes the root signs to certify `release`, for a signer outside this process
+/// (a hardware token). Pure Ed25519 over the whole message, no prehash.
+pub fn cert_tbs(key_id: &str, release: &VerifyingKey, not_after: u64) -> Result<Vec<u8>> {
+    bytes_to_sign(
+        CERT_DOMAIN,
+        &cert_body(&unsigned_cert(key_id, release, not_after)),
+    )
+}
+
+/// Build a cert from an externally made raw 64-byte signature over [`cert_tbs`], refusing it
+/// unless it verifies under `root`.
+pub fn attach_cert_sig(
+    root: &VerifyingKey,
+    key_id: &str,
+    release: &VerifyingKey,
+    not_after: u64,
+    sig: &[u8],
+) -> Result<KeyCert> {
+    let mut c = unsigned_cert(key_id, release, not_after);
+    c.sig = B64.encode(sig);
+    open_cert(root, &c, 0)?;
     Ok(c)
 }
 
@@ -120,9 +152,28 @@ fn without_signature(doc: &Value) -> Value {
 
 /// Sign `doc` in place: sets `signature` over the canonical form of everything else.
 pub fn sign_doc(domain: &[u8], sk: &SigningKey, key_id: &str, doc: &mut Value) -> Result<()> {
-    let sig = sk.sign(&bytes_to_sign(domain, &without_signature(doc))?);
-    doc["signature"] =
-        json!({"key_id": key_id, "alg": "ed25519", "sig": B64.encode(sig.to_bytes())});
+    let sig = sk.sign(&doc_tbs(domain, doc)?);
+    attach_doc_sig(domain, &sk.verifying_key(), key_id, doc, &sig.to_bytes())
+}
+
+/// The exact bytes a key signs for `doc` (any existing `signature` member is ignored).
+pub fn doc_tbs(domain: &[u8], doc: &Value) -> Result<Vec<u8>> {
+    bytes_to_sign(domain, &without_signature(doc))
+}
+
+/// Set `doc`'s signature from an externally made raw 64-byte signature over [`doc_tbs`],
+/// leaving `doc` untouched unless it verifies under `vk`.
+pub fn attach_doc_sig(
+    domain: &[u8],
+    vk: &VerifyingKey,
+    key_id: &str,
+    doc: &mut Value,
+    sig: &[u8],
+) -> Result<()> {
+    let mut signed = without_signature(doc);
+    signed["signature"] = json!({"key_id": key_id, "alg": "ed25519", "sig": B64.encode(sig)});
+    verify_doc(domain, vk, key_id, &signed)?;
+    *doc = signed;
     Ok(())
 }
 
