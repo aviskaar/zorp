@@ -69,6 +69,19 @@ pub struct InstalledModel {
     pub labels: Vec<String>,
 }
 
+/// A model the registry offers that is not on this device, for the app's Get button. Named by
+/// its signed manifest. `download_bytes` is the model plus tokenizer.
+#[derive(uniffi::Record)]
+pub struct AvailableModel {
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    pub input_type: String,
+    pub renderer: String,
+    pub labels: Vec<String>,
+    pub download_bytes: u64,
+}
+
 #[derive(uniffi::Object)]
 pub struct ZorpCore {
     store: Store,
@@ -203,8 +216,9 @@ impl ZorpCore {
             .collect())
     }
 
-    /// Poll `registry_base` and install anything newer than what is active. `work_dir` is scratch
-    /// space for downloads. Returns one line per thing done or refused; a refusal does not stop
+    /// Poll `registry_base` and update the models already on this device to anything newer.
+    /// A model that is not on the device is never installed here: `available` lists it and
+    /// `get_model` installs it when the person asks. `work_dir` is scratch space for downloads. Returns one line per thing done or refused; a refusal does not stop
     /// the others. Call it on launch and from a background job. With `allow_downloads` false
     /// (a metered network) only the small files are fetched: revocations still apply, and a newer
     /// version is reported as available but not downloaded.
@@ -223,6 +237,45 @@ impl ZorpCore {
             &registry::manifest_urls,
             now(),
             allow_downloads,
+        )
+    }
+
+    /// The registry's models that are not on this device, sorted by id. Fetches the index and
+    /// each offered manifest (small files), never an artifact.
+    pub fn available(&self, registry_base: String) -> Result<Vec<AvailableModel>, CoreError> {
+        Ok(
+            registry::available(&self.store, &self.roots, &registry_base, now())?
+                .into_iter()
+                .map(|o| AvailableModel {
+                    id: o.manifest.id,
+                    version: o.manifest.version,
+                    name: o.manifest.capability.name,
+                    input_type: word(&o.manifest.capability.input_type),
+                    renderer: word(&o.manifest.capability.output_renderer),
+                    labels: o.manifest.io.labels.unwrap_or_default(),
+                    download_bytes: o.download_bytes,
+                })
+                .collect(),
+        )
+    }
+
+    /// Download and install model `id` from the registry, because the person asked for it.
+    /// Returns the installed version.
+    pub fn get_model(
+        &self,
+        registry_base: String,
+        work_dir: String,
+        id: String,
+    ) -> Result<String, CoreError> {
+        std::fs::create_dir_all(&work_dir).map_err(failed)?;
+        registry::get_model(
+            &self.store,
+            &self.roots,
+            &registry_base,
+            work_dir.as_ref(),
+            &id,
+            &registry::manifest_urls,
+            now(),
         )
     }
 

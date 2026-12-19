@@ -7,8 +7,8 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use zorp_core::registry::poll_with_urls;
-use zorp_core::ZorpCore;
+use zorp_core::registry::{get_with_urls, poll_with_urls};
+use zorp_core::{CoreError, ZorpCore};
 use zorp_model_pkg::trust::{self, KeyCert};
 
 const FIXTURE: &str =
@@ -141,10 +141,10 @@ impl World {
         self.poll_with(core, true)
     }
 
-    fn poll_with(&self, core: &ZorpCore, allow_downloads: bool) -> Vec<String> {
+    /// A manifest may only name https urls, so artifacts are redirected to the loopback copy.
+    fn urls(&self) -> impl Fn(&zorp_model_pkg::manifest::Artifact, &str) -> Vec<String> + '_ {
         let base = self.base.clone();
-        // A manifest may only name https urls, so artifacts are redirected to the loopback copy.
-        let urls = move |a: &zorp_model_pkg::manifest::Artifact, file: &str| {
+        move |a: &zorp_model_pkg::manifest::Artifact, file: &str| {
             let _ = a;
             let v = std::fs::read_dir(self.reg.join("files"))
                 .unwrap()
@@ -154,26 +154,79 @@ impl World {
             let mut vs: Vec<String> = v.collect();
             vs.sort();
             vec![format!("{base}/files/{}/{file}", vs.last().unwrap())]
-        };
+        }
+    }
+
+    fn poll_with(&self, core: &ZorpCore, allow_downloads: bool) -> Vec<String> {
         poll_with_urls(
             core,
             &self.base,
             Path::new(&self.work),
-            &urls,
+            &self.urls(),
             allow_downloads,
         )
         .unwrap()
     }
+
+    /// The person pressed Get.
+    fn get(&self, core: &ZorpCore) -> Result<String, CoreError> {
+        get_with_urls(core, &self.base, Path::new(&self.work), ID, &self.urls())
+    }
 }
 
 #[test]
-fn first_poll_installs_and_second_is_quiet() {
+fn a_poll_never_installs_a_new_model_and_get_does() {
     let w = world();
     w.publish("1.0.0");
     let c = w.core();
-    assert_eq!(w.poll(&c), vec![format!("{ID}: installed 1.0.0")]);
-    assert_eq!(c.active_version(ID.into()).as_deref(), Some("1.0.0"));
+    assert!(w.poll(&c).is_empty());
+    assert_eq!(c.active_version(ID.into()), None);
+    assert_eq!(w.artifact_gets.load(Ordering::SeqCst), 0);
+
+    let offered = c.available(w.base.clone()).unwrap();
+    assert_eq!(offered.len(), 1);
+    let o = &offered[0];
+    assert_eq!(
+        (o.id.as_str(), o.version.as_str(), o.name.as_str()),
+        (ID, "1.0.0", "Scam detection")
+    );
+    assert_eq!(
+        (o.input_type.as_str(), o.renderer.as_str()),
+        ("text", "label_score")
+    );
+    assert_eq!(
+        o.download_bytes,
+        ("model 1.0.0".len() + "{\"t\":1}".len()) as u64
+    );
+    assert_eq!(
+        w.artifact_gets.load(Ordering::SeqCst),
+        0,
+        "listing downloads nothing"
+    );
+
+    assert_eq!(w.get(&c).unwrap(), "1.0.0");
+    assert!(c.available(w.base.clone()).unwrap().is_empty(), "held now");
     assert!(w.poll(&c).is_empty(), "nothing newer, nothing to do");
+}
+
+#[test]
+fn a_manifest_whose_signature_fails_is_not_offered() {
+    let w = world();
+    w.publish("1.0.0");
+    let path = w.reg.join("manifests/1.0.0.json");
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    m["capability"]["name"] = json!("Free money");
+    std::fs::write(&path, m.to_string()).unwrap();
+    assert!(w.core().available(w.base.clone()).unwrap().is_empty());
+}
+
+#[test]
+fn get_names_an_id_the_registry_does_not_have() {
+    let w = world();
+    w.publish("1.0.0");
+    let c = w.core();
+    let r = get_with_urls(&c, &w.base, Path::new(&w.work), "nope", &w.urls());
+    assert!(matches!(r, Err(CoreError::Refused(_))));
 }
 
 #[test]
@@ -181,7 +234,7 @@ fn a_newer_release_upgrades_and_keeps_the_old_one_for_rollback() {
     let w = world();
     let c = w.core();
     w.publish("1.0.0");
-    w.poll(&c);
+    w.get(&c).unwrap();
     w.publish("1.1.0");
     assert_eq!(w.poll(&c), vec![format!("{ID}: installed 1.1.0")]);
     assert_eq!(c.rollback(ID.into()).unwrap(), "1.0.0");
@@ -192,7 +245,7 @@ fn bytes_that_do_not_match_the_manifest_are_refused_and_nothing_changes() {
     let w = world();
     let c = w.core();
     w.publish("1.0.0");
-    w.poll(&c);
+    w.get(&c).unwrap();
     w.publish("1.1.0");
     std::fs::write(
         w.reg.join("files/1.1.0/model.onnx"),
@@ -209,7 +262,7 @@ fn a_signed_revocation_rolls_back_and_the_bad_version_is_not_reinstalled() {
     let w = world();
     let c = w.core();
     w.publish("1.0.0");
-    w.poll(&c);
+    w.get(&c).unwrap();
     w.publish("1.1.0");
     w.poll(&c);
     w.revoke("1.1.0");
@@ -230,8 +283,8 @@ fn a_registry_served_certificate_the_root_never_signed_installs_nothing() {
     w.publish("1.0.0");
     let stranger = || trust::public_b64(&trust::new_key().0.verifying_key());
     let other = w.core_pinning(vec![stranger(), stranger()]);
-    let out = w.poll(&other);
-    assert!(out[0].contains("not installed"), "{out:?}");
+    assert!(w.get(&other).is_err());
+    assert!(other.available(w.base.clone()).is_err());
     assert_eq!(other.active_version(ID.into()), None);
     let _ = &w.cert_json;
 }
@@ -242,7 +295,7 @@ fn a_certificate_signed_by_the_second_pinned_root_installs() {
     w.publish("1.0.0");
     let backup = trust::public_b64(&trust::new_key().0.verifying_key());
     let c = w.core_pinning(vec![backup, w.root_pub.clone()]);
-    assert_eq!(w.poll(&c), vec![format!("{ID}: installed 1.0.0")]);
+    assert_eq!(w.get(&c).unwrap(), "1.0.0");
 }
 
 #[test]
@@ -251,15 +304,12 @@ fn a_version_the_held_revocation_list_names_is_never_downloaded() {
     w.publish("1.0.0");
     w.revoke("1.0.0");
     let c = w.core();
-    // first poll applies the list, second holds it already
-    let outs = [w.poll(&c), w.poll(&c)];
-    assert_eq!(w.artifact_gets.load(Ordering::SeqCst), 0, "{outs:?}");
-    for out in outs {
-        assert_eq!(
-            out.last().unwrap(),
-            &format!("{ID}: 1.0.0 skipped (revoked)")
-        );
+    // the first get applies the list, so the second already holds it
+    for _ in 0..2 {
+        assert!(matches!(w.get(&c), Err(CoreError::Refused(_))));
     }
+    assert_eq!(w.artifact_gets.load(Ordering::SeqCst), 0);
+    assert!(c.available(w.base.clone()).unwrap().is_empty());
     assert_eq!(c.active_version(ID.into()), None);
 }
 
@@ -268,7 +318,7 @@ fn a_metered_poll_applies_revocations_but_downloads_nothing() {
     let w = world();
     let c = w.core();
     w.publish("1.0.0");
-    w.poll(&c);
+    w.get(&c).unwrap();
     w.publish("1.1.0");
     w.poll(&c);
     w.revoke("1.1.0");
