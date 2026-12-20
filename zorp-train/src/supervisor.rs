@@ -156,6 +156,21 @@ impl TrainingSupervisor {
         if let Some(dir) = config.resume_from.as_deref() {
             full_cfg["resume_from"] = serde_json::json!(dir);
         }
+        if let Some(dir) = config.init_from.as_deref() {
+            full_cfg["init_from"] = serde_json::json!(dir);
+        }
+        if let Some(v) = config.seq_len {
+            full_cfg["seq_len"] = serde_json::json!(v);
+        }
+        if let Some(v) = config.grad_clip {
+            full_cfg["grad_clip"] = serde_json::json!(v);
+        }
+        if let Some(v) = config.seed {
+            full_cfg["seed"] = serde_json::json!(v);
+        }
+        if let Some(v) = config.cache_limit_gb {
+            full_cfg["cache_limit_gb"] = serde_json::json!(v);
+        }
         if let Some(path) = config.token_cache.as_deref() {
             full_cfg["token_cache"] = serde_json::json!(path);
         }

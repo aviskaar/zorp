@@ -86,7 +86,8 @@ export class DeveloperModeView {
   private onBackToAgent?: () => void;
 
   private sse: EventSource | null = null;
-  private lossHistory: Array<{ step: number; loss: number }> = [];
+  // `val` is the held-out loss, on the steps the run evaluated.
+  private lossHistory: Array<{ step: number; loss: number; val?: number }> = [];
   private isTraining = false;
   private isPaused = false;
 
@@ -775,16 +776,42 @@ export class DeveloperModeView {
     try {
       const { recipes, default_breakdown } = await getDevRecipes();
       if (recipes && recipes.length > 0) {
-        this.currentRecipe = recipes[0];
+        this.currentRecipe = this.currentRecipe ?? recipes[0];
         const recipeSelect = body.querySelector("#arch-recipe-select") as HTMLSelectElement;
-        if (recipeSelect && this.currentRecipe) {
-          const opt = recipeSelect.querySelector(`option[value="${this.currentRecipe.name}"]`);
-          if (!opt) {
+        if (recipeSelect) {
+          // Every built-in recipe, System One included; picking one fills the
+          // fields, and Pretrain trains the recipe picked here.
+          for (const r of [...recipes].reverse()) {
+            if (recipeSelect.querySelector(`option[value="${r.name}"]`)) continue;
             const newOpt = document.createElement("option");
-            newOpt.value = this.currentRecipe.name;
-            newOpt.textContent = `${this.currentRecipe.name} (${this.currentRecipe.family})`;
+            newOpt.value = r.name;
+            newOpt.textContent = `${r.name} (${r.family})`;
             recipeSelect.prepend(newOpt);
           }
+          recipeSelect.value = this.currentRecipe.name;
+          const fill = (r: ArchitectureRecipe) => {
+            const set = (id: string, v: number) => {
+              const el = body.querySelector(`#${id}`) as HTMLInputElement | null;
+              if (el) el.value = String(v);
+            };
+            set("arch-hidden", r.hidden_size);
+            set("arch-intermediate", r.intermediate_size);
+            set("arch-layers", r.num_hidden_layers);
+            set("arch-heads", r.num_attention_heads);
+            set("arch-kv-heads", r.num_key_value_heads);
+            set("arch-vocab", r.vocab_size);
+            set("arch-max-pos", r.max_position_embeddings);
+            (body.querySelector("#arch-qk-norm") as HTMLInputElement).checked = r.qk_norm;
+            (body.querySelector("#arch-tie-embed") as HTMLInputElement).checked = r.tie_word_embeddings;
+          };
+          fill(this.currentRecipe);
+          recipeSelect.addEventListener("change", () => {
+            const picked = recipes.find((r) => r.name === recipeSelect.value);
+            if (!picked) return;
+            this.currentRecipe = picked;
+            fill(picked);
+            body.querySelector("#arch-hidden")?.dispatchEvent(new Event("input"));
+          });
         }
         if (default_breakdown) {
           this.updateBreakdownDisplay(default_breakdown, body);
@@ -1049,7 +1076,7 @@ export class DeveloperModeView {
           run_id: `run-${Date.now().toString(36)}`,
           dataset_id: "default",
           tokenizer_name: "default",
-          recipe_name: "zorp-dense-250m",
+          recipe_name: this.currentRecipe?.name ?? "zorp-dense-250m",
           batch_size: 4,
           gradient_accumulation_steps: 4,
           learning_rate: 3e-4,
@@ -1195,7 +1222,7 @@ export class DeveloperModeView {
       if (s) s.textContent = `${Math.round(ev.tok_per_sec).toLocaleString()} tok/s`;
       if (m) m.textContent = `${ev.memory_gb.toFixed(1)} GB (Metal)`;
 
-      this.lossHistory.push({ step: ev.step, loss: ev.loss });
+      this.lossHistory.push({ step: ev.step, loss: ev.loss, val: ev.val_loss });
       // Keep recent 100 points for chart smoothness
       if (this.lossHistory.length > 150) {
         this.lossHistory.shift();
@@ -1209,6 +1236,10 @@ export class DeveloperModeView {
     } else if (ev.type === "checkpoint") {
       const feedback = document.getElementById("train-feedback");
       if (feedback) feedback.textContent = `Checkpoint saved at step ${ev.step} (loss ${ev.loss.toFixed(3)})`;
+    } else if (ev.type === "done" || ev.type === "error") {
+      this.isTraining = false;
+      const feedback = document.getElementById("train-feedback");
+      if (feedback) feedback.textContent = ev.type === "done" ? "Run finished. Its checkpoints are in Models." : ev.message;
     } else if (ev.type === "init") {
       const m = document.getElementById("val-mem");
       if (m) m.textContent = `0.0 GB / ${ev.memory_total_gb.toFixed(1)} GB (${ev.device})`;
@@ -1242,7 +1273,8 @@ export class DeveloperModeView {
     const innerW = Math.max(10, width - padding.left - padding.right);
     const innerH = Math.max(10, height - padding.top - padding.bottom);
 
-    const losses = this.lossHistory.map((d) => d.loss);
+    const held = this.lossHistory.filter((d) => d.val !== undefined) as Array<{ step: number; val: number }>;
+    const losses = [...this.lossHistory.map((d) => d.loss), ...held.map((d) => d.val)];
     let minLoss = Math.min(...losses);
     let maxLoss = Math.max(...losses);
     if (minLoss === maxLoss) {
@@ -1292,6 +1324,14 @@ export class DeveloperModeView {
       <path d="${areaPath}" fill="url(#loss-gradient)"/>
       <!-- Polyline -->
       <polyline fill="none" stroke="#5eead4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${points}"/>
+      <!-- Held-out loss -->
+      ${held
+        .map((d) => {
+          const x = padding.left + ((d.step - minStep) / stepSpan) * innerW;
+          const y = padding.top + (1 - (d.val - minLoss) / lossSpan) * innerH;
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#f0abfc"><title>Held-out loss ${d.val.toFixed(3)} at step ${d.step}</title></circle>`;
+        })
+        .join("")}
     `;
   }
 

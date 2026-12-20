@@ -11,7 +11,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use zorp_train::environment::TrainingEnvironment;
 use zorp_train::manifest::{TokenizerConfig, TrainingJobConfig};
-use zorp_train::recipe::{calculate_parameters, default_qwen_recipe};
+use zorp_train::recipe::{builtin_recipes, calculate_parameters};
 use zorp_train::registry::ModelRegistry;
 use zorp_train::supervisor::TrainingSupervisor;
 
@@ -310,10 +310,10 @@ async fn setup_environment(State(state): State<Arc<DevState>>) -> Json<serde_jso
 }
 
 async fn get_recipes() -> Json<serde_json::Value> {
-    let qwen = default_qwen_recipe();
-    let breakdown = calculate_parameters(&qwen);
+    let recipes = builtin_recipes();
+    let breakdown = calculate_parameters(&recipes[0]);
     Json(serde_json::json!({
-        "recipes": [qwen],
+        "recipes": recipes,
         "default_breakdown": breakdown,
     }))
 }
@@ -405,20 +405,29 @@ async fn start_train(
         };
         config.resume_from = Some(dir.to_string_lossy().into_owned());
     }
+    if let Some(id) = config.init_from.take() {
+        let Some(dir) = state.registry.resolve_checkpoint(&id) else {
+            return Json(serde_json::json!({ "status": "error", "error": NO_SUCH_CHECKPOINT }));
+        };
+        config.init_from = Some(dir.to_string_lossy().into_owned());
+    }
     // A client that sends only the recipe's name (the Mac app) gets the
     // recipe of that name; an unknown name is refused rather than starting a
     // run that dies on a missing field.
     let recipe = match body.get("recipe").cloned() {
         Some(recipe) => recipe,
-        None if config.recipe_name == default_qwen_recipe().name => {
-            serde_json::to_value(default_qwen_recipe()).unwrap_or_default()
-        }
-        None => {
-            return Json(serde_json::json!({
+        None => match builtin_recipes()
+            .into_iter()
+            .find(|r| r.name == config.recipe_name)
+        {
+            Some(recipe) => serde_json::to_value(recipe).unwrap_or_default(),
+            None => {
+                return Json(serde_json::json!({
                 "status": "error",
-                "error": format!("no recipe named {:?}", config.recipe_name)
-            }))
-        }
+                    "error": format!("no recipe named {:?}", config.recipe_name)
+                }))
+            }
+        },
     };
     match state
         .supervisor

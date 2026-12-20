@@ -150,7 +150,7 @@ struct StartPane: View {
                 }
             }
             Section("4. Chat with it") {
-                LabeledContent("Models", value: "\(model.checkpoints.count)")
+                LabeledContent("Models", value: model.modelsLoaded ? "\(model.checkpoints.count)" : "…")
                 HStack {
                     Spacer()
                     Button("Models…") { app.studioSection = .models }
@@ -343,7 +343,7 @@ struct RunView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 18) {
                 Metric(label: "Run", value: model.runId ?? "—")
-                if case .step(let step, let loss, _, _, let tps, let mem, _)? = model.lastStep {
+                if case .step(let step, let loss, _, _, let tps, let mem, _, _, _)? = model.lastStep {
                     Metric(label: "Step", value: "\(step)")
                     Metric(label: "Loss", value: String(format: "%.3f", loss))
                     Metric(label: "Tokens/s", value: String(format: "%.0f", tps))
@@ -421,15 +421,13 @@ struct ModelsPane: View {
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: checkpoint.checkpointDir)])
                     }
-                    if checkpoint.isFineTune {
+                    if checkpoint.chats {
                         Button("Use in Chat") {
                             Task { if await model.useInChat(checkpoint, in: app) { app.mode = .chat } }
                         }
                         .buttonStyle(.borderedProminent)
                     } else {
-                        // ponytail: mlx_serve.py answers with fixed text, not the model;
-                        // offer chat here once it generates from the checkpoint.
-                        Text("Chat not built yet for pretrained checkpoints")
+                        Text("Trained on synthetic tokens: no tokenizer to chat with")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

@@ -2543,9 +2543,14 @@ export type TrainEvent =
       tok_per_sec: number;
       memory_gb: number;
       eta_seconds: number;
+      // Only on the steps the run evaluated its held-out tokens.
+      val_loss?: number;
+      peak_memory_gb?: number;
     }
   | { type: "sample"; step: number; prompt: string; output: string }
   | { type: "checkpoint"; step: number; loss: number; path: string }
+  | { type: "val"; step: number; loss: number }
+  | { type: "done" }
   | { type: "error"; message: string };
 
 export async function getDevStatus(): Promise<DevStatusResponse> {

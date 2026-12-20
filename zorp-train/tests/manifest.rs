@@ -120,6 +120,11 @@ fn test_training_job_config_serde() {
         dataset_path: None,
         resume_from: None,
         token_cache: None,
+        init_from: None,
+        seq_len: None,
+        grad_clip: None,
+        seed: None,
+        cache_limit_gb: None,
     };
     let serialized = serde_json::to_string(&config).expect("serialize config");
     let deserialized: TrainingJobConfig =
@@ -137,6 +142,7 @@ fn test_checkpoint_metadata_serde() {
         created_at_iso: "2026-09-14T20:00:00Z".to_string(),
         kind: "pretrain".to_string(),
         base_model: None,
+        can_chat: false,
     };
     let serialized = serde_json::to_string(&meta).expect("serialize metadata");
     let deserialized: CheckpointMetadata =

@@ -1,8 +1,6 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
@@ -11,6 +9,17 @@ use crate::manifest::CheckpointMetadata;
 
 const MLX_SERVE_PY: &str = include_str!("../python/mlx_serve.py");
 const MLX_SERVE_LORA_PY: &str = include_str!("../python/mlx_serve_lora.py");
+/// The model class a pretraining checkpoint was trained with, written beside
+/// mlx_serve.py so the server builds the same model.
+const MLX_TRAIN_PY: &str = include_str!("../python/mlx_train.py");
+
+/// Whether a pretraining checkpoint can write text: it needs the tokenizer
+/// its run saved beside the weights. A synthetic-token run has none.
+pub fn pretrain_can_chat(dir: &Path) -> bool {
+    dir.join("tokenizer.json").exists()
+}
+
+const NO_TOKENIZER: &str = "this checkpoint has no tokenizer saved with it (it was trained on synthetic tokens, or before checkpoints kept their tokenizer), so it cannot write text";
 
 #[derive(serde::Deserialize)]
 struct CheckpointJson {
@@ -33,7 +42,7 @@ pub struct ModelRegistry {
     models_dir: PathBuf,
     active_server: Mutex<Option<Child>>,
     active_port: Mutex<Option<u16>>,
-    active_script: Mutex<Option<NamedTempFile>>,
+    active_script: Mutex<Option<tempfile::TempDir>>,
 }
 
 impl Drop for ModelRegistry {
@@ -138,32 +147,36 @@ impl ModelRegistry {
                     60,
                 )
             }
-            None => (
-                MLX_SERVE_PY,
-                vec![
-                    "--checkpoint".into(),
-                    checkpoint_dir.into(),
-                    "--port".into(),
-                    "0".into(),
-                ],
-                10,
-            ),
+            None => {
+                if !pretrain_can_chat(checkpoint_dir) {
+                    return Err(NO_TOKENIZER.to_string());
+                }
+                let meta = extract_checkpoint_metadata(checkpoint_dir, &self.models_dir);
+                (
+                    MLX_SERVE_PY,
+                    vec![
+                        "--checkpoint".into(),
+                        checkpoint_dir.into(),
+                        "--port".into(),
+                        "0".into(),
+                        "--name".into(),
+                        format!("{}-step{}", meta.run_id, meta.step).into(),
+                    ],
+                    10,
+                )
+            }
         };
 
-        let mut temp_script = tempfile::Builder::new()
+        // A folder of its own, so the script's imports find mlx_train.py and
+        // nothing is written into the checkpoint.
+        let temp_script = tempfile::Builder::new()
             .prefix("zorp_mlx_serve_")
-            .suffix(".py")
-            .tempfile()
-            .map_err(|e| format!("failed to create tempfile for mlx_serve: {e}"))?;
-
-        temp_script
-            .write_all(script.as_bytes())
+            .tempdir()
+            .map_err(|e| format!("failed to create a folder for mlx_serve: {e}"))?;
+        let script_path = temp_script.path().join("serve.py");
+        std::fs::write(&script_path, script.as_bytes())
+            .and_then(|_| std::fs::write(temp_script.path().join("mlx_train.py"), MLX_TRAIN_PY))
             .map_err(|e| format!("failed to write mlx_serve: {e}"))?;
-        temp_script
-            .flush()
-            .map_err(|e| format!("failed to flush mlx_serve tempfile: {e}"))?;
-
-        let script_path = temp_script.path().to_path_buf();
         let py = env.python_path();
 
         let mut child = Command::new(py)
@@ -377,6 +390,7 @@ fn extract_checkpoint_metadata(path: &Path, root_models_dir: &Path) -> Checkpoin
         loss: loss.unwrap_or(0.0),
         checkpoint_dir: path.to_string_lossy().to_string(),
         created_at_iso: created_at_iso.unwrap_or_else(|| "2026-09-14T00:00:00Z".to_string()),
+        can_chat: kind.as_deref() == Some("finetune") || pretrain_can_chat(path),
         kind: kind.unwrap_or_else(|| "pretrain".to_string()),
         base_model,
     }

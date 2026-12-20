@@ -24,19 +24,19 @@ public struct DevResult: Codable, Sendable {
 }
 
 public struct ArchitectureRecipe: Codable, Hashable, Identifiable, Sendable {
-    public let name: String
-    public let family: String
-    public let vocabSize: Int
-    public let maxPositionEmbeddings: Int
-    public let hiddenSize: Int
-    public let intermediateSize: Int
-    public let numHiddenLayers: Int
-    public let numAttentionHeads: Int
-    public let numKeyValueHeads: Int
-    public let rmsNormEps: Double
-    public let ropeTheta: Double
-    public let qkNorm: Bool
-    public let tieWordEmbeddings: Bool
+    public var name: String
+    public var family: String
+    public var vocabSize: Int
+    public var maxPositionEmbeddings: Int
+    public var hiddenSize: Int
+    public var intermediateSize: Int
+    public var numHiddenLayers: Int
+    public var numAttentionHeads: Int
+    public var numKeyValueHeads: Int
+    public var rmsNormEps: Double
+    public var ropeTheta: Double
+    public var qkNorm: Bool
+    public var tieWordEmbeddings: Bool
 
     public var id: String { name }
 
@@ -135,6 +135,17 @@ public struct TrainingJobConfig: Codable, Sendable {
     public var sampleEverySteps: Int = 50
     public var tokenizerDir: String?
     public var datasetPath: String?
+    /// A registry checkpoint to carry on from (same run, its optimizer and schedule).
+    public var resumeFrom: String?
+    /// A registry checkpoint whose weights start a new run with a fresh schedule.
+    public var initFrom: String?
+    public var seqLen: Int?
+    public var gradClip: Double?
+    public var seed: Int?
+    public var cacheLimitGB: Double?
+    /// Where the encoded corpus is kept, so the next run over the same corpus
+    /// and tokenizer skips encoding; the trainer checks both before using it.
+    public var tokenCache: String?
 
     public init(runId: String, recipeName: String) {
         self.runId = runId
@@ -155,6 +166,13 @@ public struct TrainingJobConfig: Codable, Sendable {
         case sampleEverySteps = "sample_every_steps"
         case tokenizerDir = "tokenizer_dir"
         case datasetPath = "dataset_path"
+        case resumeFrom = "resume_from"
+        case initFrom = "init_from"
+        case seqLen = "seq_len"
+        case gradClip = "grad_clip"
+        case seed
+        case cacheLimitGB = "cache_limit_gb"
+        case tokenCache = "token_cache"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -172,6 +190,13 @@ public struct TrainingJobConfig: Codable, Sendable {
         try c.encode(sampleEverySteps, forKey: .sampleEverySteps)
         try c.encodeIfPresent(tokenizerDir, forKey: .tokenizerDir)
         try c.encodeIfPresent(datasetPath, forKey: .datasetPath)
+        try c.encodeIfPresent(resumeFrom, forKey: .resumeFrom)
+        try c.encodeIfPresent(initFrom, forKey: .initFrom)
+        try c.encodeIfPresent(seqLen, forKey: .seqLen)
+        try c.encodeIfPresent(gradClip, forKey: .gradClip)
+        try c.encodeIfPresent(seed, forKey: .seed)
+        try c.encodeIfPresent(cacheLimitGB, forKey: .cacheLimitGB)
+        try c.encodeIfPresent(tokenCache, forKey: .tokenCache)
     }
 }
 
@@ -185,13 +210,18 @@ public struct CheckpointMetadata: Codable, Hashable, Identifiable, Sendable {
     public let kind: String?
     /// The model a fine-tune's adapter sits on.
     public let baseModel: String?
+    /// Whether chat can go to it: every fine-tune, and a pretraining
+    /// checkpoint saved with its tokenizer. Absent from older servers.
+    public let canChat: Bool?
 
     public var id: String { checkpointDir }
     public var isFineTune: Bool { kind == "finetune" }
+    public var chats: Bool { canChat ?? isFineTune }
 
     enum CodingKeys: String, CodingKey {
         case step, loss, kind
         case baseModel = "base_model"
+        case canChat = "can_chat"
         case runId = "run_id"
         case checkpointDir = "checkpoint_dir"
         case createdAtIso = "created_at_iso"
@@ -217,11 +247,43 @@ public struct DevServe: Codable, Sendable {
 }
 
 /// One line of `GET /api/dev/train/stream`.
+/// What a pretraining run said about itself as it started.
+public struct RunInfo: Equatable, Sendable {
+    public var parameters = 0
+    public var device = ""
+    public var memoryTotalGB = 0.0
+    /// `corpus` or `synthetic` as the run said, or nil when it said
+    /// nothing. Nil reads "Not reported", never synthetic.
+    public var data: String?
+    public var corpusTokens = 0
+    public var droppedTokens = 0
+    /// Tokens held out for validation; nil or 0 means no held-out loss.
+    public var valTokens: Int?
+    public var encodeSeconds: Double?
+    /// Absent is not a miss.
+    public var tokenCacheHit: Bool?
+    /// Set when the run carried on from a checkpoint.
+    public var resumedFromStep: Int?
+    public var resumedFrom: String?
+    /// Set when the run started from a checkpoint's weights, fresh schedule.
+    public var initializedFrom: String?
+
+    public init(parameters: Int = 0, device: String = "", memoryTotalGB: Double = 0, data: String? = nil,
+                corpusTokens: Int = 0, droppedTokens: Int = 0) {
+        self.parameters = parameters
+        self.device = device
+        self.memoryTotalGB = memoryTotalGB
+        self.data = data
+        self.corpusTokens = corpusTokens
+        self.droppedTokens = droppedTokens
+    }
+}
+
 public enum TrainEvent: Equatable, Sendable {
-    /// `data` is `corpus` or `synthetic` as the run reported it, and nil
-    /// when it said nothing, which is "not reported" and never synthetic.
-    case initial(parameters: Int, device: String, memoryTotalGB: Double, data: String?, corpusTokens: Int, droppedTokens: Int)
-    case step(step: Int, loss: Double, lr: Double, tokens: Int, tokPerSec: Double, memoryGB: Double, etaSeconds: Int)
+    case initial(RunInfo)
+    /// `valLoss` only on the steps the run evaluated; absent is not zero.
+    case step(step: Int, loss: Double, lr: Double, tokens: Int, tokPerSec: Double, memoryGB: Double, etaSeconds: Int,
+              valLoss: Double? = nil, peakMemoryGB: Double? = nil)
     case sample(step: Int, prompt: String, output: String)
     case checkpoint(step: Int, loss: Double, path: String)
     /// Loss on the held-out rows, which a fine-tune reports beside its steps.
@@ -238,11 +300,20 @@ public enum TrainEvent: Equatable, Sendable {
         func str(_ k: String) -> String { o[k] as? String ?? "" }
         switch type {
         case "init":
-            return .initial(parameters: int("parameters"), device: str("device"), memoryTotalGB: dbl("memory_total_gb"),
-                            data: o["data"] as? String, corpusTokens: int("corpus_tokens"), droppedTokens: int("dropped_tokens"))
+            var info = RunInfo(parameters: int("parameters"), device: str("device"), memoryTotalGB: dbl("memory_total_gb"),
+                               data: o["data"] as? String, corpusTokens: int("corpus_tokens"), droppedTokens: int("dropped_tokens"))
+            info.valTokens = (o["val_tokens"] as? NSNumber)?.intValue
+            info.encodeSeconds = (o["encode_seconds"] as? NSNumber)?.doubleValue
+            info.tokenCacheHit = o["token_cache_hit"] as? Bool
+            info.resumedFromStep = (o["resumed_from_step"] as? NSNumber)?.intValue
+            info.resumedFrom = o["resumed_from"] as? String
+            info.initializedFrom = o["initialized_from"] as? String
+            return .initial(info)
         case "step":
             return .step(step: int("step"), loss: dbl("loss"), lr: dbl("lr"), tokens: int("tokens"),
-                         tokPerSec: dbl("tok_per_sec"), memoryGB: dbl("memory_gb"), etaSeconds: int("eta_seconds"))
+                         tokPerSec: dbl("tok_per_sec"), memoryGB: dbl("memory_gb"), etaSeconds: int("eta_seconds"),
+                         valLoss: (o["val_loss"] as? NSNumber)?.doubleValue,
+                         peakMemoryGB: (o["peak_memory_gb"] as? NSNumber)?.doubleValue)
         case "sample":
             return .sample(step: int("step"), prompt: str("prompt"), output: str("output"))
         case "checkpoint":
@@ -272,11 +343,11 @@ extension ZorpClient {
         try await json(DevRecipes.self, "GET", "api/dev/recipes")
     }
 
-    public func devTrainTokenizer(datasetPath: String, outputDir: String, vocabSize: Int?) async throws -> DevResult {
-        var body: [String: Any] = ["dataset_path": datasetPath, "output_dir": outputDir]
-        if let vocabSize {
-            body["config"] = ["name": "default", "vocab_size": vocabSize]
-        }
+    public func devTrainTokenizer(datasetPath: String, outputDir: String, vocabSize: Int,
+                                  specialTokens: [String]? = nil, keepCombiningMarks: Bool = false) async throws -> DevResult {
+        var config: [String: Any] = ["name": "default", "vocab_size": vocabSize, "keep_combining_marks": keepCombiningMarks]
+        if let specialTokens { config["special_tokens"] = specialTokens }
+        let body: [String: Any] = ["dataset_path": datasetPath, "output_dir": outputDir, "config": config]
         return try await json(DevResult.self, "POST", "api/dev/tokenizer/train", body: encode(body))
     }
 
@@ -287,10 +358,13 @@ extension ZorpClient {
         throw APIError.http(status: 400, body: response.error ?? "the tokenizer could not be read")
     }
 
-    public func devStartTraining(runDir: String, config: TrainingJobConfig) async throws -> DevResult {
-        let configObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(config))
-        return try await json(DevResult.self, "POST", "api/dev/train/start",
-                              body: encode(["run_dir": runDir, "config": configObject]))
+    /// The run lands under the model registry, by its run id. `recipe` is
+    /// the architecture itself, which may be one edited here; nil lets the
+    /// server use the built-in recipe of the config's name.
+    public func devStartTraining(config: TrainingJobConfig, recipe: ArchitectureRecipe?) async throws -> DevResult {
+        var body: [String: Any] = ["config": try JSONSerialization.jsonObject(with: JSONEncoder().encode(config))]
+        if let recipe { body["recipe"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(recipe)) }
+        return try await json(DevResult.self, "POST", "api/dev/train/start", body: encode(body))
     }
 
     public func devPause() async throws -> DevResult {

@@ -11,7 +11,18 @@ struct AnswerFeedback: View {
     @State private var better = ""
 
     private var app: AppState? { session.host as? AppState }
-    private var choice: String? { session.ratings[itemId]?.choice }
+    /// The row this answer was rated into, from an earlier launch too: ratings
+    /// live in memory, the work log on disk, so a relaunch must not rate twice.
+    private var saved: WorkLogRow? {
+        guard let app else { return nil }
+        let prompt = session.prompt(before: itemId) ?? ""
+        return app.studio.workLog.first { $0.prompt == prompt && $0.answer == answer }
+    }
+    private var choice: String? {
+        if let choice = session.ratings[itemId]?.choice { return choice }
+        guard let saved else { return nil }
+        return saved.editedAnswer != nil ? "edited" : saved.feedback
+    }
 
     var body: some View {
         if let app, app.studio.status != nil {
@@ -53,7 +64,7 @@ struct AnswerFeedback: View {
         session.ratings[itemId] = rating
         do {
             let id: String
-            if let recorded = rating.workLogId {
+            if let recorded = rating.workLogId ?? saved?.id {
                 id = recorded
             } else {
                 id = try await app.client.devRecordWorkLog(
