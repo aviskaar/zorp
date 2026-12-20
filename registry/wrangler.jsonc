@@ -1,10 +1,21 @@
 {
-  // Test model registry: a generic Worker in front of one R2 bucket. Deploy from this directory:
-  //   npx wrangler r2 bucket create zorp-registry-test   (once)
-  //   npx wrangler deploy
+  // Model registry: a generic Worker in front of one R2 bucket. Deploy from this directory.
+  //   Test:        npx wrangler r2 bucket create zorp-registry-test   (once)
+  //                npx wrangler deploy
+  //   Production:  npx wrangler r2 bucket create zorp-registry        (once)
+  //                npx wrangler deploy --env production               (serves https://registry.zorp.dev)
+  // Production holds only packages signed by the production roots; never upload test packages to it.
   "name": "zorp-registry-test",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "zorp-registry-test" }]
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "zorp-registry-test" }],
+  "env": {
+    "production": {
+      "name": "zorp-registry",
+      "workers_dev": false,
+      "routes": [{ "pattern": "registry.zorp.dev", "custom_domain": true }],
+      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "zorp-registry" }]
+    }
+  }
 }
