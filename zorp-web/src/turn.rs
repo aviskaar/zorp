@@ -905,6 +905,19 @@ fn run_agent(
     // and names the skill; it carries nothing from the file. The model then
     // calls the `skill` tool, gated as every tool call is, and the body
     // travels the one way it already travels. See issue #252.
+    // Where the Assistant thread is and what time it is. Reaches the model,
+    // never the store, the way the skill sentence below does.
+    if let Some(plan) = seed.as_mut() {
+        if session_id == zorp_agent::assistant::SESSION_ID {
+            plan.records.push(
+                zorp_agent::Message::user(zorp_agent::assistant::turn_preamble(
+                    zorp_agent::assistant::now(),
+                ))
+                .into(),
+            );
+        }
+    }
+
     if let (Some(plan), Some(name)) = (seed.as_mut(), chosen_skill.as_deref()) {
         plan.records.push(
             zorp_agent::Message::user(format!(
@@ -975,6 +988,13 @@ fn run_agent(
     // a build without web search rather than an error.
     .register_builtins_filtered(flavor.as_ref().and_then(|f| f.tools.enabled.as_deref()))
     .with_renderer(renderer);
+    // The Assistant thread, and only it, keeps a task list and schedules
+    // jobs (ADR 0158).
+    if session_id == zorp_agent::assistant::SESSION_ID {
+        for tool in zorp_agent::assistant::tools() {
+            agent = agent.register(tool);
+        }
+    }
 
     // Where the agent's approval section and this surface's own floor
     // disagree, the stricter wins, and `min` over `Preset` is what makes

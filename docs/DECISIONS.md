@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-20 | [0158](decisions/0158-the-assistant-is-one-long-thread-with-tasks-and-a-scheduler.md) The Assistant is one long thread with a task list and a scheduler |
 | 2026-12-19 | [0157](decisions/0157-rl-studio-is-a-mode-of-the-mac-app-and-chats-with-what-it-trains.md) RL Studio is a mode of the Mac app, and chats with what it trains |
 | 2026-12-18 | [0156](decisions/0156-rl-studio-may-train-on-a-person-supplied-dataset.md) RL Studio may train on a dataset a person supplies |
 | 2026-12-17 | [0155](decisions/0155-zorp-is-a-local-first-model-platform-android-slice-first.md) Zorp is a local-first model platform, and v1 is the Android slice |

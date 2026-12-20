@@ -753,6 +753,22 @@ resulting artifact, deliver it in the right form.
   the manifest level and the run itself is verified on Metal. Run `cargo test
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
   changes.
+- The Assistant (`zorp-agent/src/assistant.rs`, `zorp-web/src/assistant.rs`,
+  the Mac app's Assistant mode, ADR 0158) is one long conversation on the
+  fixed session id `assistant`, left out of the sidebar, with a task list,
+  scheduled jobs and pings kept in `assistant.json` beside the session store.
+  Only that thread gets the `tasks` tool (allowed) and the `schedule` tool
+  (Ask under every preset, except `list`), so a person approves every job. A
+  30 second loop in `zorp-web` starts a due job as an ordinary turn through
+  `spawn_turn`, under the same policy and approver as a typed message: it
+  never interleaves with a running turn, collapses missed slots into one run,
+  skips with a ping when no workspace is chosen, and labels its message as a
+  scheduled job because the prompt may be model-written. Reminders ping and
+  run no model. `GET /api/assistant`, `DELETE /api/assistant/jobs/:id` and
+  `PUT`/`DELETE /api/assistant/tasks/:id` serve the tab, which polls and turns
+  new pings into notifications. Jobs run only while the app is open. Run
+  `cargo test -p zorp-agent` and `cargo test -p zorp-web --test assistant`
+  whenever it changes.
 - `zorp-model-pkg/`, `zorp-runtime/` and `zorp-core/` are the on-device model
   platform (ADR 0155), consumed by the native apps in
   [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold

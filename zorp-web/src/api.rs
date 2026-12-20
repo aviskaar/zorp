@@ -235,6 +235,15 @@ fn api_router(state: AppState) -> Router {
         // session store the way a project is, and detection is local code. No
         // route reaches a model, and the automatic pass is off until a person
         // sets `ZORP_DREAM`. See the `dream` bullet in `CLAUDE.md`.
+        .route("/api/assistant", get(crate::assistant::get))
+        .route(
+            "/api/assistant/jobs/:id",
+            axum::routing::delete(crate::assistant::cancel_job),
+        )
+        .route(
+            "/api/assistant/tasks/:id",
+            axum::routing::put(crate::assistant::set_task).delete(crate::assistant::delete_task),
+        )
         .route("/api/dreams", get(crate::dream::list))
         .route("/api/dreams/run", post(crate::dream::run))
         .route("/api/dreams/:id/accept", post(crate::dream::accept))
@@ -1236,6 +1245,10 @@ async fn list_sessions(State(state): State<AppState>) -> Json<serde_json::Value>
         if let Ok(sessions) = store.sessions() {
             for s in sessions {
                 seen.insert(s.id.clone());
+                // The Assistant thread has its own tab, not a sidebar row.
+                if s.id == zorp_agent::assistant::SESSION_ID {
+                    continue;
+                }
                 let title = s.display_title.unwrap_or(s.task);
                 rows.push(json!({
                     "id": s.id,
@@ -1252,7 +1265,7 @@ async fn list_sessions(State(state): State<AppState>) -> Json<serde_json::Value>
         }
     }
     for id in state.ids() {
-        if seen.insert(id.clone()) {
+        if id != zorp_agent::assistant::SESSION_ID && seen.insert(id.clone()) {
             rows.push(json!({
                 "id": id,
                 "title": "New chat",
