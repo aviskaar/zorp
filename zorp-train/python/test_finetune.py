@@ -125,3 +125,19 @@ def test_all_rows_overlong_is_an_error_not_a_run(tmp_path):
     assert proc.returncode == 1
     assert events[-1]["type"] == "error" and "max_seq_length" in events[-1]["message"]
     assert not (tmp_path / "adapters" / "adapters.safetensors").exists()
+
+
+@needs_mlx_lm
+def test_the_adapter_kept_is_the_one_with_the_lowest_held_out_loss(tmp_path):
+    proc, events = run_script(tmp_path, iters=4, checkpoint_every_steps=1)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # mlx-lm reports a loss measured before step k+1 as step k; it is filed
+    # under checkpoint k+1, the one saved next to where it was measured.
+    vals = {e["step"] + 1: e["loss"] for e in events if e["type"] == "val"}
+    adapters = tmp_path / "adapters"
+    candidates = {s: l for s, l in vals.items() if s == 4 or (adapters / ("%07d_adapters.safetensors" % s)).exists()}
+    best = min(candidates, key=lambda s: (candidates[s], -s))
+    record = json.loads((adapters / "checkpoint.json").read_text())
+    assert record["step"] == best and record["val_loss"] == candidates[best]
+    kept = (adapters / "adapters.safetensors").read_bytes()
+    assert kept == (adapters / ("%07d_adapters.safetensors" % best)).read_bytes()

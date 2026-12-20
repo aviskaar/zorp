@@ -2676,3 +2676,13 @@ export async function dismissDream(id: string): Promise<void> {
   await request<void>("POST", `/api/dreams/${segment(id)}/dismiss`, {});
 }
 
+
+/** Specialize (ADR 0158): one call per step. The server answers every one
+ * with the session's whole state, or `blocked` with what is missing. */
+export async function specialize(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<Record<string, unknown>> {
+  return (await request<Record<string, unknown>>(method, `/api/dev/specialize${path}`, body)) ?? {};
+}

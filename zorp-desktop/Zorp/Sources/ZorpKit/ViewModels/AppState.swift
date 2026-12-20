@@ -427,13 +427,14 @@ public final class AppState: SessionHost {
 
 /// The panes of RL Studio's sidebar, in the order a person works through them.
 public enum StudioSection: String, CaseIterable, Identifiable, Sendable {
-    case start, feedback, finetune, models, pretrain, tokenizer, architecture
+    case start, specialize, feedback, finetune, models, pretrain, tokenizer, architecture
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .start: return "Start Here"
+        case .specialize: return "Specialize"
         case .feedback: return "Feedback"
         case .finetune: return "Fine-tune"
         case .models: return "Models"
@@ -446,6 +447,7 @@ public enum StudioSection: String, CaseIterable, Identifiable, Sendable {
     public var systemImage: String {
         switch self {
         case .start: return "flag.checkered"
+        case .specialize: return "wand.and.stars"
         case .feedback: return "hand.thumbsup"
         case .finetune: return "slider.horizontal.3"
         case .models: return "shippingbox"

@@ -107,12 +107,14 @@ fn api_router(state: AppState) -> Router {
     // browser that gets a 404 cannot tell "this server does not do that" from
     // "you typed the URL wrong", and the tab has to be able to say which.
     #[cfg(feature = "train")]
-    let dev_routes = crate::train::router(
-        state
+    let dev_routes = {
+        let dev = state
             .dev_state
             .clone()
-            .unwrap_or_else(|| std::sync::Arc::new(crate::train::DevState::default())),
-    );
+            .unwrap_or_else(|| std::sync::Arc::new(crate::train::DevState::default()));
+        crate::train::router(dev.clone())
+            .merge(crate::specialize::router(dev, state.settings.clone()))
+    };
     #[cfg(not(feature = "train"))]
     let dev_routes: Router<AppState> = Router::new().fallback(dev_absent);
 

@@ -100,4 +100,19 @@ private func settings(baseURL: String, model: String, defaultConnection: String?
     #expect(model.newExamples == 7 && !model.suggestsRound)
 }
 
+
+/// A Specialize session as the server returned it after a real run: every
+/// part the pane draws decodes, and the gates are read by stage.
+@Test func specializeViewDecodes() throws {
+    let json = #"{"status":"ok","session":{"id":"spec-1797794792468","goal":"[Specialize QA] Tell me whether a text message is a scam","data_path":"/private/tmp/claude-501/s/616464629627/scratchpad/spec-smoke/messages-qa.csv","created_at_unix":1797794792,"approvals":["data","plan","train"],"running":null,"error":null,"run_id":"spec-1797794792468","agent_note":null},"stage":"evaluated","training_running":false,"eda":{"rows":300,"columns":{"sender":{"missing":0,"distinct":150,"length_p50":9,"length_p95":9,"repeated_values":150},"message":{"missing":0,"distinct":134,"length_p50":42,"length_p95":93,"repeated_values":52},"label":{"missing":0,"distinct":2,"length_p50":2,"length_p95":4,"repeated_values":2,"label_counts":{"ok":202,"scam":98}}},"duplicate_rows":7,"candidate_group_keys":["sender","message"],"candidate_labels":["label"]},"plan":{"task":"classify","text_column":"message","target_column":"label","group_column":"sender","labels":["ok","scam"],"metric":"macro_f1","base_model":"mlx-community/Qwen3-0.6B-4bit","instruction":"Classify this text message as either \"ok\" or \"scam\". Reply with exactly one of these two labels and nothing else: ok, scam."},"split":{"warnings":[],"dropped_duplicates_or_empty":7,"dropped_conflicting_texts":0,"overlap":{"train_test":0,"train_val":0,"val_test":0},"rows":{"train":234,"val":29,"test":30},"groups":{"train":120,"val":15,"test":15},"label_counts":{"train":{"ok":156,"scam":78},"val":{"ok":20,"scam":9},"test":{"ok":20,"scam":10}},"test_sha256":"358481c3a3fadd866bcb97dbe86f148482a56375bc0f582a7edd3060cfcff532"},"baseline":{"metric":"macro_f1","value":0.304029304029304,"accuracy":0.36666666666666664,"unparseable":0,"majority_class_macro_f1":0.4,"rows":30,"model":"mlx-community/Qwen3-0.6B-4bit","adapter_path":null,"test_sha256":"358481c3a3fadd866bcb97dbe86f148482a56375bc0f582a7edd3060cfcff532","seconds":0.6},"final":{"metric":"macro_f1","base":0.304029304029304,"tuned":1.0,"gain":0.6959706959706959,"kept":"tuned","run_id":"spec-1797794792468","test_sha256":"358481c3a3fadd866bcb97dbe86f148482a56375bc0f582a7edd3060cfcff532"},"gates":[{"stage":"planned","missing":[]},{"stage":"split","missing":[]},{"stage":"baselined","missing":[]},{"stage":"trained","missing":[]},{"stage":"evaluated","missing":[]}],"training":{"batch_size":4,"iters":177,"learning_rate":0.0001,"checkpoint_every_steps":29}}"#
+    let view = try JSONDecoder().decode(SpecView.self, from: Data(json.utf8))
+    #expect(view.session?.approvals == ["data", "plan", "train"])
+    #expect(view.plan?.groupColumn == "sender")
+    #expect(view.split?.overlap.values.reduce(0, +) == 0)
+    #expect(view.eda?.columns["label"]?.labelCounts?["scam"] == 98)
+    #expect(view.final?.kept == "tuned")
+    #expect(view.gatesMissing("evaluated") == [])
+    #expect(view.gatesMissing("nonsense") == nil)
+}
+
 #endif
