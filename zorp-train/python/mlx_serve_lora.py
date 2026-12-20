@@ -14,12 +14,30 @@ import sys
 from mlx_lm import server
 
 
+def exit_with_parent():
+    """Exit when Zorp does. Zorp quitting never runs its kill-on-drop, so a
+    server left behind would hold the model in memory until reboot."""
+    import os
+    import threading
+    import time
+
+    parent = os.getppid()
+
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True, help="base model the adapter was trained on")
     parser.add_argument("--adapter-path", required=True)
     parser.add_argument("--name", required=True, help="model name chat requests use")
     args = parser.parse_args()
+    exit_with_parent()
 
     original_run = server.run
 

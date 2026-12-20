@@ -118,11 +118,29 @@ class LoopbackHTTPServer(HTTPServer):
         self.server_port = self.server_address[1]
 
 
+def exit_with_parent():
+    """Exit when Zorp does. Zorp quitting never runs its kill-on-drop, so a
+    server left behind would hold the model in memory until reboot."""
+    import os
+    import threading
+    import time
+
+    parent = os.getppid()
+
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def run_server(port: int, checkpoint_dir: str):
     if not os.path.exists(checkpoint_dir):
         sys.stderr.write(f"Checkpoint directory does not exist: {checkpoint_dir}\n")
         sys.exit(1)
 
+    exit_with_parent()
     server = LoopbackHTTPServer(("127.0.0.1", port), SimpleCompletionHandler)
     bound_port = server.server_address[1]
     sys.stdout.write(f"SERVER_BOUND:{bound_port}\n")

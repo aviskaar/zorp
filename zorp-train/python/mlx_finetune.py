@@ -284,7 +284,9 @@ def main():
             train_dataset=dataset_for(rows),
             val_dataset=dataset_for(val_rows) if val_rows else None,
             args=TrainingArgs(
-                batch_size=int(config.get("batch_size", 1)),
+                # mlx-lm refuses a dataset smaller than one batch, and a first
+                # round can be a single rated answer.
+                batch_size=max(1, min(int(config.get("batch_size", 1)), len(rows))),
                 iters=iters,
                 steps_per_report=1,
                 steps_per_save=int(config.get("checkpoint_every_steps", 50)),
