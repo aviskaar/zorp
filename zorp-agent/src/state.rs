@@ -1,6 +1,6 @@
 //! What zorp keeps on this machine, and how to get rid of it.
 //!
-//! Five files, written by four different parts of the program, and until
+//! Six files, written by five different parts of the program, and until
 //! now the only way to find out what was in them was to know where to look.
 //! This is the one list, so a person can see what is held and clear it, and
 //! so the browser and the terminal agree about what "reset" means.
@@ -114,6 +114,12 @@ pub fn files() -> Vec<StateFile> {
             "content hashes of project flavors a person approved. Clearing it makes them untrusted again, not broken",
             crate::trust::TrustStore::default_path(),
             Some("ZORP_TRUST_FILE"),
+        ),
+        StateFile::new(
+            "assistant",
+            "the Assistant tab's task list, scheduled jobs and recent pings",
+            crate::assistant::default_path(),
+            Some("ZORP_ASSISTANT_FILE"),
         ),
         StateFile::new(
             "settings",
@@ -266,7 +272,7 @@ mod tests {
         guard.write("sessions.db", "not really a database");
 
         let files = files();
-        assert_eq!(files.len(), 5, "{files:?}");
+        assert_eq!(files.len(), 6, "{files:?}");
         for file in &files {
             assert!(!file.what.is_empty(), "{} has no explanation", file.label);
             assert!(file.path.is_absolute(), "{} is not absolute", file.label);

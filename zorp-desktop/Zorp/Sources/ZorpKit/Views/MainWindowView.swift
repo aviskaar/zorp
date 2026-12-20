@@ -13,6 +13,7 @@ public struct MainWindowView: View {
         Group {
             switch app.mode {
             case .chat: chat
+            case .assistant: AssistantView(app: app)
             case .studio: RLStudioView(app: app)
             }
         }

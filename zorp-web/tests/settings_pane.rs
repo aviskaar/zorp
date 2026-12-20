@@ -153,7 +153,7 @@ async fn the_data_listing_names_every_file_and_the_variable_that_moves_it() {
 
     let body = get(fx.url("/api/data")).await;
     let files = body["files"].as_array().unwrap();
-    assert_eq!(files.len(), 5, "{body}");
+    assert_eq!(files.len(), 6, "{body}");
 
     let index = files.iter().find(|f| f["label"] == "search index").unwrap();
     assert_eq!(index["exists"], true);

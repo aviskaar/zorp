@@ -194,7 +194,16 @@ impl Policy {
             | "search_notes"
             | "list_background_processes"
             | "monitor_subagents"
-            | "skill" => Decision::Allow,
+            | "skill"
+            // The Assistant's task list: a small file of the person's own
+            // to-dos, nothing a run can do with it beyond that list.
+            | "tasks" => Decision::Allow,
+            // A job is a model run later with nobody watching, so a person
+            // approves each one. Listing what is scheduled changes nothing.
+            "schedule" => match call.arguments.get("action").and_then(Value::as_str) {
+                Some("list") => Decision::Allow,
+                _ => Decision::Ask,
+            },
             "write_file" | "apply_patch" | "take_note" => self.edit.clone(),
             "run_command"
             | "start_background_process"
@@ -903,6 +912,34 @@ mod tests {
             id: "1".into(),
             name: name.into(),
             arguments,
+        }
+    }
+
+    /// A scheduled job is a model run with nobody watching, so a person
+    /// approves each one, under every preset. The task list is not.
+    #[test]
+    fn scheduling_a_job_asks_and_the_task_list_does_not() {
+        for p in [
+            Policy::default(),
+            Policy::from_preset(Preset::Full),
+            Policy::from_preset(Preset::ReadOnly),
+        ] {
+            assert_eq!(
+                p.decide(&call("schedule", json!({"action": "add"}))),
+                Decision::Ask
+            );
+            assert_eq!(
+                p.decide(&call("schedule", json!({"action": "cancel", "id": 1}))),
+                Decision::Ask
+            );
+            assert_eq!(
+                p.decide(&call("schedule", json!({"action": "list"}))),
+                Decision::Allow
+            );
+            assert_eq!(
+                p.decide(&call("tasks", json!({"action": "add"}))),
+                Decision::Allow
+            );
         }
     }
 

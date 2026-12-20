@@ -28,11 +28,12 @@ public struct AppCommands: Commands {
             Button("Welcome Guide") { app.showOnboarding = true }
         }
         CommandGroup(after: .windowArrangement) {
-            // A fixed title: menu commands do not redraw when the mode changes.
-            Button("Switch Chat / RL Studio") {
-                app.mode = app.mode == .studio ? .chat : .studio
-            }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
+            Button("Chat") { app.mode = .chat }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Assistant") { app.mode = .assistant }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("RL Studio") { app.mode = .studio }
+                .keyboardShortcut("3", modifiers: .command)
         }
     }
 }

@@ -9,12 +9,18 @@ struct ModeSwitcher: View {
     var body: some View {
         Picker("Mode", selection: $app.mode) {
             Label("Chat", systemImage: "bubble.left.and.bubble.right").tag(AppState.Mode.chat)
+            Label(assistantTitle, systemImage: "person.crop.circle.badge.clock").tag(AppState.Mode.assistant)
             Label("RL Studio", systemImage: "brain").tag(AppState.Mode.studio)
         }
         .pickerStyle(.segmented)
         .labelStyle(.titleAndIcon)
         .fixedSize()
-        .help("Chat with a model, or train your own in RL Studio (⇧⌘D)")
+        .help("Chat (⌘1), the Assistant (⌘2), or train your own model in RL Studio (⌘3)")
+    }
+
+    /// The segment carries the count of pings not yet seen.
+    private var assistantTitle: String {
+        app.assistant.unseen > 0 ? "Assistant (\(app.assistant.unseen))" : "Assistant"
     }
 }
 

@@ -111,6 +111,11 @@ impl Gate {
 
     /// Whether the last release was a person's answer. False after a
     /// timeout and after `abandon`.
+    /// Whether a thread is parked here waiting for an answer.
+    pub fn is_waiting(&self) -> bool {
+        self.pending.lock().unwrap().is_some()
+    }
+
     pub fn answered(&self) -> bool {
         self.answered.load(Ordering::SeqCst)
     }
@@ -208,6 +213,12 @@ impl WebApprover {
     /// like.
     pub fn resolve(&self, allow: bool) -> bool {
         self.gate.resolve(allow)
+    }
+
+    /// Whether a call is waiting for a person right now. The Assistant's
+    /// scheduler reads it to ping when an unattended run needs someone.
+    pub fn is_waiting(&self) -> bool {
+        self.gate.is_waiting()
     }
 
     /// Put one line in the transcript saying what the standing yes just let

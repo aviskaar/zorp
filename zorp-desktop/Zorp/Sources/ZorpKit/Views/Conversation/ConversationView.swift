@@ -28,7 +28,7 @@ public struct ConversationView: View {
                                 switch row {
                                 case .single(let item):
                                     TimelineRow(item: item, session: session) { ordinal in
-                                        Task { await app.branch(at: ordinal) }
+                                        Task { await app.branch(from: session, at: ordinal) }
                                     }
                                     .id(item.id)
                                 case .activity(let lines):

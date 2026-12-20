@@ -55,9 +55,13 @@ public final class AppState: SessionHost {
     /// The agent the next new chat starts under, chosen before it answers.
     public var pendingAgent: String?
 
-    /// Chat, or RL Studio: the same window, a different sidebar and pane.
-    public enum Mode: String, Sendable { case chat, studio }
-    public var mode: Mode = .chat
+    /// Chat, Assistant or RL Studio: the same window, a different pane.
+    public enum Mode: String, Sendable, CaseIterable { case chat, assistant, studio }
+    public var mode: Mode = .chat {
+        didSet { assistant.isVisible = mode == .assistant }
+    }
+    /// The Assistant tab's thread, tasks, jobs and pings (ADR 0159).
+    public let assistant: AssistantModel
     /// The RL Studio pane on screen, so chat can open it at Fine-tune.
     public var studioSection: StudioSection = .start
     /// RL Studio's state, shared with chat for feedback and the round banner.
@@ -66,8 +70,10 @@ public final class AppState: SessionHost {
     public init(baseURL: URL) {
         client = ZorpClient(baseURL: baseURL)
         studio = DevModeModel(client: client)
+        assistant = AssistantModel(client: client)
         current = SessionViewModel(client: client)
         current.host = self
+        assistant.host = self
     }
 
     // MARK: launch
@@ -103,6 +109,7 @@ public final class AppState: SessionHost {
         await refreshCapabilities()
         await refreshKnownFiles()
         await studio.refreshAvailability()
+        await assistant.start()
     }
 
     /// Open RL Studio at `section`.
@@ -241,8 +248,15 @@ public final class AppState: SessionHost {
     }
 
     public func branch(at ordinal: Int) async {
-        guard let newId = await current.branch(at: ordinal) else { return }
+        await branch(from: current, at: ordinal)
+    }
+
+    /// Branch `session`, which may be the Assistant thread, into a new
+    /// chat and open it in Chat.
+    public func branch(from session: SessionViewModel, at ordinal: Int) async {
+        guard let newId = await session.branch(at: ordinal) else { return }
         await refreshSessions()
+        mode = .chat
         openSession(newId)
     }
 
