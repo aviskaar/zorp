@@ -68,6 +68,7 @@ struct AssistantSidePanel: View {
                 if tasks.isEmpty {
                     Text("Ask the assistant to keep a to-do list.")
                         .foregroundStyle(.secondary).font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(tasks) { task in
                     HStack {
@@ -96,6 +97,7 @@ struct AssistantSidePanel: View {
                 if jobs.isEmpty {
                     Text("Ask for a reminder or something to run later or every morning.")
                         .foregroundStyle(.secondary).font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(jobs) { job in
                     VStack(alignment: .leading, spacing: 2) {
@@ -108,6 +110,7 @@ struct AssistantSidePanel: View {
                                 .font(.caption)
                         }
                         Text(job.prompt).font(.callout).lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("Next: \(Self.time(job.nextRun))")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -119,10 +122,13 @@ struct AssistantSidePanel: View {
                 if pings.isEmpty {
                     Text("Reminders and finished jobs show up here and as notifications.")
                         .foregroundStyle(.secondary).font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(pings)) { ping in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ping.text).font(.callout)
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(Self.time(ping.at)).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
@@ -130,6 +136,8 @@ struct AssistantSidePanel: View {
             Section {
                 Text("Jobs run while Zorp is open. A job that needs approval waits for you and is declined after five minutes.")
                     .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .listStyle(.sidebar)
