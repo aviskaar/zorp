@@ -15,10 +15,11 @@ test("DeveloperModeView renders header, navigation tabs, and default pretrain ta
   assert.ok(container.querySelector(".dev-mode-shell"));
   assert.ok(container.querySelector(".dev-mode-header"));
   const navBtns = container.querySelectorAll(".nav-btn");
-  assert.equal(navBtns.length, 7);
+  assert.equal(navBtns.length, 8);
 
   const tabLabels = Array.from(navBtns).map((b) => b.textContent?.trim());
   assert.deepEqual(tabLabels, [
+    "Specialize",
     "Datasets",
     "Tokenizer",
     "Architecture",

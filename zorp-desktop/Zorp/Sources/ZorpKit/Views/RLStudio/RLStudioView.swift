@@ -35,6 +35,7 @@ public struct RLStudioView: View {
                     row(.start)
                 }
                 Section("Improve a model") {
+                    row(.specialize)
                     row(.feedback, badge: model.newExamples)
                     row(.finetune)
                     row(.models, badge: model.checkpoints.count)
@@ -87,6 +88,7 @@ public struct RLStudioView: View {
     @ViewBuilder private var pane: some View {
         switch app.studioSection {
         case .start: StartPane(app: app)
+        case .specialize: SpecializePane(app: app)
         case .feedback: FeedbackPane(app: app)
         case .finetune: FineTunePane(app: app)
         case .models: ModelsPane(app: app)
