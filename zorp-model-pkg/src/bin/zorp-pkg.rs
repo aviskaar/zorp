@@ -17,7 +17,8 @@
 //!   zorp-pkg cert --root-pub PUB --sig-file SIG --key-id ID --release-pub PUB --not-after UNIX
 //!   zorp-pkg sign --pub PUB --sig-file SIG --key-id ID [--revocations] <file.json>
 //!
-//! Seed files are for throwaway keys only: the production root lives on a YubiKey
+//! Seed files are for throwaway keys, and for the 0.1 interim roots (scripts/software-keys.sh,
+//! ADR 0155). The production root otherwise lives on a YubiKey
 //! (docs/hardware-token-signing.md).
 
 use std::process::exit;
