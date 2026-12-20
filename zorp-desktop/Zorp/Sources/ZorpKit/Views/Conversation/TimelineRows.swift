@@ -12,7 +12,9 @@ struct TimelineRow: View {
         case .user(let text):
             UserMessageRow(text: text)
         case .assistant(let text, let streaming, let ordinal):
-            AssistantMessageRow(text: text, streaming: streaming, ordinal: ordinal, onBranch: onBranch)
+            AssistantMessageRow(text: text, streaming: streaming, ordinal: ordinal, onBranch: onBranch) {
+                AnswerFeedback(session: session, itemId: item.id, answer: text)
+            }
         case .tool(let name, let phrase, let summary, let state):
             ToolRow(name: name, phrase: phrase, summary: summary, state: state)
         case .verify(let command, let passed):
@@ -70,11 +72,12 @@ struct UserMessageRow: View {
     }
 }
 
-struct AssistantMessageRow: View {
+struct AssistantMessageRow<Feedback: View>: View {
     let text: String
     let streaming: Bool
     let ordinal: Int?
     let onBranch: (Int) -> Void
+    @ViewBuilder var feedback: () -> Feedback
     @State private var copied = false
 
     var body: some View {
@@ -101,6 +104,7 @@ struct AssistantMessageRow: View {
                         }
                         .help("Start a new conversation from here")
                     }
+                    feedback()
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)

@@ -59,9 +59,9 @@ def test_masked_prompt_must_be_a_prefix_of_the_full_render():
     assert not is_prefix([1, 2, 3], [1, 2, 3])  # nothing left to learn
 
 
-def run_script(tmp_path, **extra):
+def run_script(tmp_path, rows=4, **extra):
     rows = [
-        {"prompt": "add %d and %d" % (i, i), "completion": str(2 * i)} for i in range(4)
+        {"prompt": "add %d and %d" % (i, i), "completion": str(2 * i)} for i in range(rows)
     ]
     data = tmp_path / "data.jsonl"
     data.write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -101,7 +101,22 @@ def test_two_steps_save_a_loadable_adapter(tmp_path):
     assert init["mlx_lm_version"]
     assert [e["step"] for e in events if e["type"] == "step"] == [1, 2]
     assert any(e["type"] == "val" for e in events)
+    last = [e for e in events if e["type"] == "step"][-1]
+    final = events[-1]
+    assert final["type"] == "checkpoint" and final["loss"] == last["loss"]
+    # The registry lists and serves the adapter from this record.
+    record = json.loads((tmp_path / "adapters" / "checkpoint.json").read_text())
+    assert record["kind"] == "finetune" and record["base_model"] == BASE
+    assert record["step"] == 2 and record["loss"] == last["loss"]
     mlx_lm.load(BASE, adapter_path=str(tmp_path / "adapters"))
+
+
+@needs_mlx_lm
+def test_one_rated_answer_is_enough_for_a_round(tmp_path):
+    # A first round can be one thumbs-up; mlx-lm refuses fewer rows than a batch.
+    proc, events = run_script(tmp_path, rows=1, batch_size=4)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [e["step"] for e in events if e["type"] == "step"] == [1, 2]
 
 
 @needs_mlx_lm

@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-19 | [0157](decisions/0157-rl-studio-is-a-mode-of-the-mac-app-and-chats-with-what-it-trains.md) RL Studio is a mode of the Mac app, and chats with what it trains |
 | 2026-12-18 | [0156](decisions/0156-rl-studio-may-train-on-a-person-supplied-dataset.md) RL Studio may train on a dataset a person supplies |
 | 2026-12-17 | [0155](decisions/0155-zorp-is-a-local-first-model-platform-android-slice-first.md) Zorp is a local-first model platform, and v1 is the Android slice |
 | 2026-12-03 | [0154](decisions/0154-code-intelligence.md) Code Intelligence: our own tree-sitter crate, read only, structure in code |

@@ -520,3 +520,58 @@ async fn start_job_forwards_resume_and_token_cache_only_when_given() {
         "a token cache was invented: {absent}"
     );
 }
+
+/// A trainer that exits cleanly ends with a `done` event, so a page can tell
+/// a finished run from one still loading.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_clean_exit_sends_done() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().unwrap();
+    let bin_dir = tmp.path().join("env").join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let py_path = bin_dir.join("python3");
+    fs::write(
+        &py_path,
+        "#!/bin/sh\necho '{\"type\":\"checkpoint\",\"step\":1,\"loss\":0.5,\"path\":\"p\"}'\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&py_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let env = TrainingEnvironment::new(tmp.path().join("env"));
+    let sup = TrainingSupervisor::new();
+    let mut rx = sup.subscribe();
+    let config = TrainingJobConfig {
+        run_id: "done-run".to_string(),
+        dataset_id: "d".to_string(),
+        tokenizer_name: "t".to_string(),
+        recipe_name: "r".to_string(),
+        batch_size: 1,
+        gradient_accumulation_steps: 1,
+        learning_rate: 0.001,
+        warmup_steps: 1,
+        max_tokens: 10,
+        checkpoint_every_steps: 1,
+        sample_every_steps: 1,
+        tokenizer_dir: None,
+        dataset_path: None,
+        resume_from: None,
+        token_cache: None,
+    };
+    sup.start_job(
+        &env,
+        &config,
+        &tmp.path().join("run"),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("start");
+    let first = rx.recv().await.expect("checkpoint");
+    assert!(matches!(first, TrainEvent::Checkpoint { .. }), "{first:?}");
+    let last = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("done in time")
+        .expect("done");
+    assert_eq!(last, TrainEvent::Done);
+}

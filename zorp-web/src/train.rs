@@ -153,11 +153,6 @@ async fn start_finetune(
     Json(body): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
     use zorp_train::manifest::FineTuneJobConfig;
-    let run_dir = PathBuf::from(
-        body.get("run_dir")
-            .and_then(|v| v.as_str())
-            .unwrap_or(".zorp/training/finetune"),
-    );
     let config: FineTuneJobConfig = match body.get("config") {
         Some(c) => match serde_json::from_value(c.clone()) {
             Ok(cfg) => cfg,
@@ -170,6 +165,7 @@ async fn start_finetune(
         },
         None => return Json(serde_json::json!({ "status": "error", "error": "missing config" })),
     };
+    let run_dir = run_dir_for(&state, &body, &config.run_id);
     // The rows come from the current work log, so a run trains on what the page
     // showed, or from files the person named (ADR 0156). Either way they are
     // written under the run directory before anything starts.
@@ -217,6 +213,28 @@ async fn start_finetune(
             "source": if external.is_some() { "external" } else { "work_log" }
         })),
         Err(e) => Json(serde_json::json!({ "status": "error", "error": e })),
+    }
+}
+
+/// Where a run writes. A run the request does not place at an absolute path
+/// goes under the model registry, as `<models>/<run_id>`, so what it saves is
+/// listed and can be served. Never relative to the server's working
+/// directory: an app opened from Finder works in `/`, which is read-only.
+/// Only the last component of `run_id` is used, so it cannot walk out.
+fn run_dir_for(state: &DevState, body: &serde_json::Value, run_id: &str) -> PathBuf {
+    match body
+        .get("run_dir")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+    {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => {
+            let name = Path::new(run_id)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "run".to_string());
+            state.registry.models_dir().join(name)
+        }
     }
 }
 
@@ -366,11 +384,6 @@ async fn start_train(
     State(state): State<Arc<DevState>>,
     Json(body): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
-    let run_dir = PathBuf::from(
-        body.get("run_dir")
-            .and_then(|v| v.as_str())
-            .unwrap_or(".zorp/training/run"),
-    );
     let mut config: TrainingJobConfig = match body.get("config") {
         Some(c) => match serde_json::from_value(c.clone()) {
             Ok(cfg) => cfg,
@@ -382,6 +395,7 @@ async fn start_train(
         },
         None => return Json(serde_json::json!({ "status": "error", "error": "missing config" })),
     };
+    let run_dir = run_dir_for(&state, &body, &config.run_id);
     // A resume names a checkpoint the registry listed, the same rule serving
     // one follows: the request's string is looked up, never used as a path,
     // so it cannot point the run at weights outside the models directory.
@@ -391,10 +405,21 @@ async fn start_train(
         };
         config.resume_from = Some(dir.to_string_lossy().into_owned());
     }
-    let recipe = body
-        .get("recipe")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
+    // A client that sends only the recipe's name (the Mac app) gets the
+    // recipe of that name; an unknown name is refused rather than starting a
+    // run that dies on a missing field.
+    let recipe = match body.get("recipe").cloned() {
+        Some(recipe) => recipe,
+        None if config.recipe_name == default_qwen_recipe().name => {
+            serde_json::to_value(default_qwen_recipe()).unwrap_or_default()
+        }
+        None => {
+            return Json(serde_json::json!({
+                "status": "error",
+                "error": format!("no recipe named {:?}", config.recipe_name)
+            }))
+        }
+    };
     match state
         .supervisor
         .start_job(&state.env, &config, &run_dir, recipe)
@@ -449,11 +474,23 @@ async fn serve_model(
     let Some(p) = state.registry.resolve_checkpoint(&id) else {
         return Json(serde_json::json!({ "status": "error", "error": NO_SUCH_CHECKPOINT }));
     };
+    // The name chat sends as the model: a fine-tune answers only to its run
+    // id, while the pretraining server takes any name.
+    let model = state
+        .registry
+        .list_checkpoints()
+        .into_iter()
+        .find(|c| Path::new(&c.checkpoint_dir) == p)
+        .map(|c| match c.kind.as_str() {
+            "finetune" => c.run_id,
+            _ => format!("{}-step{}", c.run_id, c.step),
+        });
     match state.registry.serve_checkpoint(&state.env, &p).await {
         Ok(port) => Json(serde_json::json!({
             "status": "ok",
             "port": port,
-            "base_url": format!("http://127.0.0.1:{port}/v1")
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": model,
         })),
         Err(e) => Json(serde_json::json!({ "status": "error", "error": e })),
     }

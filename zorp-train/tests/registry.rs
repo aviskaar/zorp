@@ -49,6 +49,8 @@ fn test_registry_list_checkpoints_direct_and_nested() {
         loss: 1.45,
         checkpoint_dir: dir_gamma.to_string_lossy().to_string(),
         created_at_iso: "2026-09-14T10:00:00Z".to_string(),
+        kind: "pretrain".to_string(),
+        base_model: None,
     };
     fs::write(
         dir_gamma.join("checkpoint.json"),
@@ -274,5 +276,48 @@ async fn a_server_that_will_not_start_reports_what_it_printed() {
         err.contains("No module named mlx"),
         "the error must carry what the process printed, got: {err}"
     );
+    assert!(!reg.is_serving());
+}
+
+/// A fine-tune's adapter dir is listed once the run wrote checkpoint.json,
+/// with the base model it needs to be served. One still running is not.
+#[test]
+fn a_finished_finetune_is_listed_with_its_base_model() {
+    let tmp = tempdir().unwrap();
+    let done = tmp.path().join("ft-1").join("adapters");
+    fs::create_dir_all(&done).unwrap();
+    fs::write(done.join("adapters.safetensors"), b"w").unwrap();
+    fs::write(
+        done.join("checkpoint.json"),
+        r#"{"kind":"finetune","run_id":"ft-1","step":20,"loss":0.7,"base_model":"org/base","created_at_iso":"t"}"#,
+    )
+    .unwrap();
+    let running = tmp.path().join("ft-2").join("adapters");
+    fs::create_dir_all(&running).unwrap();
+    fs::write(running.join("adapters.safetensors"), b"w").unwrap();
+
+    let list = ModelRegistry::new(tmp.path().to_path_buf()).list_checkpoints();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].run_id, "ft-1");
+    assert_eq!(list[0].kind, "finetune");
+    assert_eq!(list[0].base_model.as_deref(), Some("org/base"));
+    assert_eq!(list[0].step, 20);
+}
+
+#[tokio::test]
+async fn a_finetune_without_a_base_model_is_refused_before_starting_anything() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("ft").join("adapters");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("adapters.safetensors"), b"w").unwrap();
+    fs::write(
+        dir.join("checkpoint.json"),
+        r#"{"kind":"finetune","run_id":"ft"}"#,
+    )
+    .unwrap();
+    let reg = ModelRegistry::new(tmp.path().to_path_buf());
+    let env = TrainingEnvironment::new(tmp.path().join("no-env"));
+    let err = reg.serve_checkpoint(&env, &dir).await.unwrap_err();
+    assert!(err.contains("base model"), "{err}");
     assert!(!reg.is_serving());
 }

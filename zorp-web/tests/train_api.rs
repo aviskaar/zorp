@@ -334,6 +334,38 @@ async fn resume_refuses_a_checkpoint_the_registry_never_listed() {
     }
 }
 
+/// The Mac app names its recipe instead of sending it. An unknown name is
+/// refused before anything starts, rather than a run dying on a missing field.
+#[tokio::test]
+async fn a_recipe_is_found_by_name_and_an_unknown_name_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let dev_state = Arc::new(DevState {
+        env: TrainingEnvironment::new(tmp.path().join("env")),
+        supervisor: TrainingSupervisor::new(),
+        registry: ModelRegistry::new(tmp.path().join("models")),
+    });
+    let addr = spawn_test_server(dev_state).await;
+    let url = format!("http://{addr}/api/dev/train/start");
+    let body = serde_json::json!({
+        "config": {
+            "run_id": "r", "dataset_id": "d", "tokenizer_name": "t", "recipe_name": "no-such-recipe",
+            "batch_size": 4, "gradient_accumulation_steps": 1, "learning_rate": 0.001,
+            "warmup_steps": 1, "max_tokens": 100, "checkpoint_every_steps": 10,
+            "sample_every_steps": 10
+        }
+    });
+    let (_, text) = tokio::task::spawn_blocking(move || post_json(&url, &body))
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v.get("error").and_then(|e| e.as_str()),
+        Some("no recipe named \"no-such-recipe\""),
+        "{text}"
+    );
+    assert!(!tmp.path().join("models").join("r").exists());
+}
+
 /// Recording a work-log entry, giving it feedback, and seeing it become a
 /// dataset row. The feedback is a person's click (here, the test's POST); no
 /// model is asked to grade anything, and the answer never reaches `messages`.
@@ -581,4 +613,38 @@ fn urlencoding_all(s: &str) -> String {
         }
     }
     out
+}
+
+/// A run not placed at an absolute path goes under the registry as
+/// `<models>/<run_id>`, never relative to the server's working directory: the
+/// Mac app opened from Finder works in `/`, where the old default
+/// `.zorp/training/...` failed with a read-only file system.
+#[tokio::test]
+async fn a_relative_run_dir_lands_under_the_registry() {
+    let tmp = TempDir::new().unwrap();
+    let train = tmp.path().join("train.jsonl");
+    std::fs::write(&train, "{\"prompt\":\"p\",\"completion\":\"c\"}\n").unwrap();
+    let addr = spawn_test_server(stub_state(&tmp)).await;
+    let url = format!("http://{addr}/api/dev/finetune/start");
+    let body = serde_json::json!({
+        "run_dir": ".zorp/training/finetune",
+        "external_dataset": train,
+        "config": {
+            "run_id": "../ft-rel", "method": "lora", "base_model": "m",
+            "dataset_path": "", "learning_rate": 1e-5, "batch_size": 1,
+            "iters": 1, "lora_layers": 1, "checkpoint_every_steps": 1
+        }
+    });
+    let (code, text) = tokio::task::spawn_blocking(move || post_json(&url, &body))
+        .await
+        .unwrap();
+    assert_eq!(code, 200, "{text}");
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["status"], "ok", "{value}");
+    let run = tmp.path().join("models").join("ft-rel");
+    assert!(run.join("dataset.jsonl").exists(), "{value}");
+    assert_eq!(
+        value["dataset_path"],
+        run.join("dataset.jsonl").to_string_lossy().as_ref()
+    );
 }

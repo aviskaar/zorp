@@ -181,11 +181,17 @@ public struct CheckpointMetadata: Codable, Hashable, Identifiable, Sendable {
     public let loss: Double
     public let checkpointDir: String
     public let createdAtIso: String
+    /// `pretrain` or `finetune`; absent from a server that predates fine-tunes.
+    public let kind: String?
+    /// The model a fine-tune's adapter sits on.
+    public let baseModel: String?
 
     public var id: String { checkpointDir }
+    public var isFineTune: Bool { kind == "finetune" }
 
     enum CodingKeys: String, CodingKey {
-        case step, loss
+        case step, loss, kind
+        case baseModel = "base_model"
         case runId = "run_id"
         case checkpointDir = "checkpoint_dir"
         case createdAtIso = "created_at_iso"
@@ -201,9 +207,11 @@ public struct DevServe: Codable, Sendable {
     public let port: Int?
     public let baseURL: String?
     public let error: String?
+    /// The name chat should send as the model. A fine-tune answers only to it.
+    public let model: String?
 
     enum CodingKeys: String, CodingKey {
-        case status, port, error
+        case status, port, error, model
         case baseURL = "base_url"
     }
 }
@@ -216,7 +224,11 @@ public enum TrainEvent: Equatable, Sendable {
     case step(step: Int, loss: Double, lr: Double, tokens: Int, tokPerSec: Double, memoryGB: Double, etaSeconds: Int)
     case sample(step: Int, prompt: String, output: String)
     case checkpoint(step: Int, loss: Double, path: String)
+    /// Loss on the held-out rows, which a fine-tune reports beside its steps.
+    case val(step: Int, loss: Double)
     case error(message: String)
+    /// The trainer exited cleanly.
+    case done
 
     public static func parse(_ data: Data) -> TrainEvent? {
         guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -235,8 +247,12 @@ public enum TrainEvent: Equatable, Sendable {
             return .sample(step: int("step"), prompt: str("prompt"), output: str("output"))
         case "checkpoint":
             return .checkpoint(step: int("step"), loss: dbl("loss"), path: str("path"))
+        case "val":
+            return .val(step: int("step"), loss: dbl("loss"))
         case "error":
             return .error(message: str("message"))
+        case "done":
+            return .done
         default:
             return nil
         }

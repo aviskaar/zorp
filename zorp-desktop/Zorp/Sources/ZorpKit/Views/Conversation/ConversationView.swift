@@ -15,6 +15,9 @@ public struct ConversationView: View {
             if let banner = app.banner {
                 BannerView(text: banner) { app.banner = nil }
             }
+            if app.studio.suggestsRound {
+                RoundSuggestion(app: app)
+            }
             if session.items.isEmpty {
                 EmptyConversationView(app: app)
             } else {
@@ -126,5 +129,26 @@ struct ContextMeter: View {
             Text("\(Int(fraction * 100))%").font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
         .help("\(used) of \(limit) tokens in the context window")
+    }
+}
+
+/// Enough rated answers for another fine-tune round. It only offers: a
+/// person starts every round (ADR 0157).
+struct RoundSuggestion: View {
+    @Bindable var app: AppState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "brain").foregroundStyle(.tint)
+            Text("You've rated \(app.studio.newExamples) answers since the last round. Fine-tune a model on them in RL Studio.")
+                .font(.callout)
+            Spacer()
+            Button("Fine-tune…") { app.openStudio(.finetune) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.tint.opacity(0.08))
     }
 }
