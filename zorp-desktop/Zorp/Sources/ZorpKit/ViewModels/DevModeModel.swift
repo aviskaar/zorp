@@ -46,6 +46,7 @@ public final class DevModeModel {
     public private(set) var runId: String?
     /// The last run ended cleanly. A run that failed says so in `message`.
     public private(set) var finished = false
+    private var stopping = false
 
     /// Answers rated in chat, newest first, and their counts.
     public private(set) var workLog: [WorkLogRow] = []
@@ -130,6 +131,7 @@ public final class DevModeModel {
     }
 
     private func resetRun(kind: String, id: String) {
+        stopping = false
         losses = []
         valLosses = []
         samples = []
@@ -192,6 +194,7 @@ public final class DevModeModel {
     }
 
     public func stop() async {
+        stopping = true
         _ = try? await client.devStop()
         training = false
         paused = false
@@ -201,6 +204,16 @@ public final class DevModeModel {
     /// Serve a model on loopback and send the next chat message to it. The
     /// model chat used before is remembered: the served one lives only as
     /// long as this app, so a relaunch puts the old one back.
+    /// The model chat used before Use in Chat, while chat is on a served one.
+    public func previousModel(in app: AppState) -> String? {
+        ServedModel.previousModelName(app.settings, defaults: defaults)
+    }
+
+    public func backToPreviousModel(in app: AppState) async {
+        guard let update = ServedModel.restoreAfterRelaunch(app.settings, defaults: defaults) else { return }
+        if let error = await app.save(update) { message = error } else { message = "Chat is back on \(update.model ?? "your model")." }
+    }
+
     public func useInChat(_ checkpoint: CheckpointMetadata, in app: AppState) async -> Bool {
         message = "Starting \(checkpoint.runId)…"
         do {
@@ -211,12 +224,18 @@ public final class DevModeModel {
             }
             let name = served.model ?? "\(checkpoint.runId)-step\(checkpoint.step)"
             ServedModel.rememberPrevious(app.settings, servedBaseURL: base, defaults: defaults)
-            if let error = await app.save(SettingsUpdate(provider: .openai, baseURL: base, model: name)) {
+            var update = SettingsUpdate(provider: .openai, baseURL: base, model: name)
+            // A default connection would win over the main model for a new
+            // conversation, so it steps aside until the previous model is back.
+            if app.settings?.defaultConnection != nil { update.defaultConnection = "" }
+            if let error = await app.save(update) {
                 message = error
                 return false
             }
             message = "Chat now goes to \(name). The first answer loads the model."
             await app.loadModels(baseURL: base)
+            // A conversation already pinned to a connection would stay on it.
+            app.newChat()
             return true
         } catch {
             message = error.localizedDescription
@@ -249,6 +268,12 @@ public final class DevModeModel {
         case .checkpoint(let step, let loss, let path):
             log.insert("Checkpoint at step \(step), loss \(String(format: "%.4f", loss)): \(path)", at: 0)
             Task { checkpoints = (try? await client.devModels()) ?? checkpoints }
+        case .error(let message) where stopping:
+            // The trainer ending because the person pressed Stop is not an error.
+            stopping = false
+            training = false
+            log.insert("Stopped: \(message)", at: 0)
+            self.message = "Stopped. Checkpoints saved so far are in Models."
         case .error(let message):
             training = false
             log.insert("Error: \(message)", at: 0)
@@ -296,25 +321,37 @@ enum ServedModel {
         var provider: String
         var baseURL: String
         var model: String
+        var defaultConnection: String?
     }
 
     static func rememberPrevious(_ settings: Settings?, servedBaseURL: String, defaults: UserDefaults) {
         // Serving a second model keeps the original as the one to go back to.
         if let settings, settings.baseURL != defaults.string(forKey: servedKey) {
-            let previous = Previous(provider: settings.provider.rawValue, baseURL: settings.baseURL, model: settings.model)
+            let previous = Previous(provider: settings.provider.rawValue, baseURL: settings.baseURL,
+                                    model: settings.model, defaultConnection: settings.defaultConnection)
             defaults.set(try? JSONEncoder().encode(previous), forKey: previousKey)
         }
         defaults.set(servedBaseURL, forKey: servedKey)
     }
 
-    /// The settings to restore when chat still points at a served model that
-    /// this launch never started, or nil.
+    /// The model chat used before, while it still points at a served one.
+    static func previousModelName(_ settings: Settings?, defaults: UserDefaults) -> String? {
+        guard let settings, settings.baseURL == defaults.string(forKey: servedKey),
+              let data = defaults.data(forKey: previousKey),
+              let previous = try? JSONDecoder().decode(Previous.self, from: data) else { return nil }
+        return previous.model
+    }
+
+    /// The settings to restore while chat points at a served model: after a
+    /// relaunch, when it is gone, or when the person asks. Nil otherwise.
     static func restoreAfterRelaunch(_ settings: Settings?, defaults: UserDefaults) -> SettingsUpdate? {
         guard let settings, let served = defaults.string(forKey: servedKey), settings.baseURL == served else { return nil }
         defaults.removeObject(forKey: servedKey)
         guard let data = defaults.data(forKey: previousKey),
               let previous = try? JSONDecoder().decode(Previous.self, from: data),
               let provider = ModelProvider(rawValue: previous.provider) else { return nil }
-        return SettingsUpdate(provider: provider, baseURL: previous.baseURL, model: previous.model)
+        var update = SettingsUpdate(provider: provider, baseURL: previous.baseURL, model: previous.model)
+        update.defaultConnection = previous.defaultConnection
+        return update
     }
 }

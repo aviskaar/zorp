@@ -44,12 +44,24 @@ import Testing
     #expect(try !row(nil, nil).trainsOn)
 }
 
-private func settings(baseURL: String, model: String) throws -> Settings {
-    try JSONDecoder().decode(Settings.self, from: Data("""
+private func settings(baseURL: String, model: String, defaultConnection: String? = nil) throws -> Settings {
+    let connection = defaultConnection.map { #","default_connection":"\#($0)""# } ?? ""
+    return try JSONDecoder().decode(Settings.self, from: Data("""
     {"provider":"openai","provider_source":"ui","base_url":"\(baseURL)","base_url_source":"ui",
      "model":"\(model)","model_source":"ui","max_tokens":null,"max_tokens_source":"default",
-     "has_api_key":false,"api_key_source":"default","configured":true}
+     "has_api_key":false,"api_key_source":"default","configured":true\(connection)}
     """.utf8))
+}
+
+/// A default connection steps aside for the served model and comes back with
+/// the rest, or new conversations would never reach what was trained.
+@Test func aDefaultConnectionComesBackAfterRelaunch() throws {
+    let defaults = UserDefaults(suiteName: "rlstudio-test-\(UUID().uuidString)")!
+    let before = try settings(baseURL: "https://api.example.com/v1", model: "big", defaultConnection: "work")
+    ServedModel.rememberPrevious(before, servedBaseURL: "http://127.0.0.1:5000/v1", defaults: defaults)
+    let stale = try settings(baseURL: "http://127.0.0.1:5000/v1", model: "ft")
+    let restore = try #require(ServedModel.restoreAfterRelaunch(stale, defaults: defaults))
+    #expect(restore.defaultConnection == "work" && restore.model == "big")
 }
 
 /// "Use in Chat" points chat at a port that dies with the app. A relaunch

@@ -334,6 +334,38 @@ async fn resume_refuses_a_checkpoint_the_registry_never_listed() {
     }
 }
 
+/// The Mac app names its recipe instead of sending it. An unknown name is
+/// refused before anything starts, rather than a run dying on a missing field.
+#[tokio::test]
+async fn a_recipe_is_found_by_name_and_an_unknown_name_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let dev_state = Arc::new(DevState {
+        env: TrainingEnvironment::new(tmp.path().join("env")),
+        supervisor: TrainingSupervisor::new(),
+        registry: ModelRegistry::new(tmp.path().join("models")),
+    });
+    let addr = spawn_test_server(dev_state).await;
+    let url = format!("http://{addr}/api/dev/train/start");
+    let body = serde_json::json!({
+        "config": {
+            "run_id": "r", "dataset_id": "d", "tokenizer_name": "t", "recipe_name": "no-such-recipe",
+            "batch_size": 4, "gradient_accumulation_steps": 1, "learning_rate": 0.001,
+            "warmup_steps": 1, "max_tokens": 100, "checkpoint_every_steps": 10,
+            "sample_every_steps": 10
+        }
+    });
+    let (_, text) = tokio::task::spawn_blocking(move || post_json(&url, &body))
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v.get("error").and_then(|e| e.as_str()),
+        Some("no recipe named \"no-such-recipe\""),
+        "{text}"
+    );
+    assert!(!tmp.path().join("models").join("r").exists());
+}
+
 /// Recording a work-log entry, giving it feedback, and seeing it become a
 /// dataset row. The feedback is a person's click (here, the test's POST); no
 /// model is asked to grade anything, and the answer never reaches `messages`.

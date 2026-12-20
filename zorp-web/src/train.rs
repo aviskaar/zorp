@@ -405,10 +405,21 @@ async fn start_train(
         };
         config.resume_from = Some(dir.to_string_lossy().into_owned());
     }
-    let recipe = body
-        .get("recipe")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
+    // A client that sends only the recipe's name (the Mac app) gets the
+    // recipe of that name; an unknown name is refused rather than starting a
+    // run that dies on a missing field.
+    let recipe = match body.get("recipe").cloned() {
+        Some(recipe) => recipe,
+        None if config.recipe_name == default_qwen_recipe().name => {
+            serde_json::to_value(default_qwen_recipe()).unwrap_or_default()
+        }
+        None => {
+            return Json(serde_json::json!({
+                "status": "error",
+                "error": format!("no recipe named {:?}", config.recipe_name)
+            }))
+        }
+    };
     match state
         .supervisor
         .start_job(&state.env, &config, &run_dir, recipe)

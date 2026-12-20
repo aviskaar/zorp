@@ -401,9 +401,12 @@ struct ModelsPane: View {
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text("Models trained on this Mac. Use in Chat starts one here and sends your next message to it. Your previous model comes back when Zorp relaunches.")
+                Text("Models trained on this Mac. Use in Chat starts one here and sends your next message to it. Your previous model comes back with the button here, or when Zorp relaunches.")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
+                if let previous = model.previousModel(in: app) {
+                    Button("Back to \(previous)") { Task { await model.backToPreviousModel(in: app) } }
+                }
                 Button("Refresh") { Task { await model.load() } }
             }
             List(model.checkpoints.reversed()) { checkpoint in
@@ -418,10 +421,17 @@ struct ModelsPane: View {
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: checkpoint.checkpointDir)])
                     }
-                    Button("Use in Chat") {
-                        Task { if await model.useInChat(checkpoint, in: app) { app.mode = .chat } }
+                    if checkpoint.isFineTune {
+                        Button("Use in Chat") {
+                            Task { if await model.useInChat(checkpoint, in: app) { app.mode = .chat } }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        // ponytail: mlx_serve.py answers with fixed text, not the model;
+                        // offer chat here once it generates from the checkpoint.
+                        Text("Chat not built yet for pretrained checkpoints")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .padding(.vertical, 2)
             }

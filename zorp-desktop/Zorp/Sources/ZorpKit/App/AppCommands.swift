@@ -28,7 +28,8 @@ public struct AppCommands: Commands {
             Button("Welcome Guide") { app.showOnboarding = true }
         }
         CommandGroup(after: .windowArrangement) {
-            Button(app.mode == .studio ? "Back to Chat" : "RL Studio") {
+            // A fixed title: menu commands do not redraw when the mode changes.
+            Button("Switch Chat / RL Studio") {
                 app.mode = app.mode == .studio ? .chat : .studio
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
