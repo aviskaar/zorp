@@ -44,7 +44,7 @@ evidence-backed research agent underneath.
   <a href="#sponsors"><b>Sponsors</b></a>
 </p>
 
-> **Status: pre-alpha.** Not ready for production. Anything that is not
+> **Status: early.** Not ready for production. Anything that is not
 > built yet is marked planned below. See [Status and roadmap](#status-and-roadmap).
 
 ## Contents
@@ -194,7 +194,7 @@ runs commands under Git Bash.
 **Is it free?** Yes. zorp is open source under the MIT license. You pay
 for your hardware and its power, not for tokens.
 
-**Is it ready for production?** No. zorp is pre-alpha.
+**Is it ready for production?** Not yet. zorp is early software, and interfaces still change.
 
 ## Quick start
 

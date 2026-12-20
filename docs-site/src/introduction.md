@@ -37,7 +37,7 @@ it set out to test.
 
 ## Status
 
-zorp is early, pre-alpha software. The execution harness, the research
+zorp is early software. The execution harness, the research
 foundation, and all four capabilities (validate, investigate, co-write,
 deliver) are built and tested. See the
 [roadmap](https://github.com/aviskaar/zorp#status--roadmap) for what is

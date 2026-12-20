@@ -1244,7 +1244,7 @@ word instead. Prefer short, direct sentences over stacked clauses.
 
 ## Status
 
-Early/pre-alpha. The base harness and the research foundation
+Early. The base harness and the research foundation
 (`zorp-track`) are built and tested. All four capabilities, validate,
 investigate, co-write, and deliver, are built and tested. aryabhatta,
 the discovery layer, is built and tested as nine modules inside

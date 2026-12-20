@@ -5,7 +5,7 @@ when, how credentials and approvals and the sandbox work, and what a model
 provider or a local runtime can observe. It is written from the code as it is,
 not as it is wished to be, and it names the gaps it knows about at the end.
 
-zorp is pre-alpha. This is a working threat model, not a security audit, and no
+zorp is early software. This is a working threat model, not a security audit, and no
 third party has reviewed it. Read the "Known gaps" section as part of the
 model, not as an afterthought.
 
