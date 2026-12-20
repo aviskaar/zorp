@@ -186,6 +186,9 @@ impl TrainingSupervisor {
             "iters": config.iters,
             "lora_layers": config.lora_layers,
             "checkpoint_every_steps": config.checkpoint_every_steps,
+            "val_dataset_path": config.val_dataset_path,
+            "max_seq_length": config.max_seq_length,
+            "grad_checkpoint": config.grad_checkpoint,
         });
         self.launch(env, run_dir, "mlx_finetune.py", MLX_FINETUNE_PY, full_cfg)
             .await
