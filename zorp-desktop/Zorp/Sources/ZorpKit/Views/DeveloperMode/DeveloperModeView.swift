@@ -267,6 +267,7 @@ struct PretrainTab: View {
     @State private var cacheLimit = ""
     @State private var checkpointEvery = 500
     @State private var runName = ""
+    @State private var keepTokens = true
 
     private var pretrained: [CheckpointMetadata] { model.checkpoints.filter { !$0.isFineTune } }
 
@@ -328,7 +329,9 @@ struct PretrainTab: View {
                 }
                 Section("Settings") {
                     TextField("Name", text: $runName, prompt: Text("run-…"))
-                    LabeledContent("Batch") { Stepper("\(settings.batch)", value: $settings.batch, in: 1...1024) }
+                    LabeledContent("Batch") {
+                        TextField("", value: $settings.batch, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
+                    }
                     LabeledContent("Window (tokens)") { Stepper("\(settings.seqLen)", value: $settings.seqLen, in: 16...8192, step: 16) }
                     LabeledContent("Peak learning rate") {
                         TextField("", value: $settings.learningRate, format: .number).multilineTextAlignment(.trailing)
@@ -342,6 +345,7 @@ struct PretrainTab: View {
                         LabeledContent("Gradient clip") {
                             TextField("", value: $settings.gradClip, format: .number).multilineTextAlignment(.trailing)
                         }
+                        Toggle("Keep the encoded corpus for the next run", isOn: $keepTokens)
                         TextField("Seed", text: $seed, prompt: Text("random"))
                         TextField("Cache cap (GB)", text: $cacheLimit, prompt: Text("none"))
                         Text("Caps MLX's buffer cache. Uncapped evaluation once held 50 GB.").font(.caption).foregroundStyle(.secondary)
@@ -385,6 +389,9 @@ struct PretrainTab: View {
         config.cacheLimitGB = Double(cacheLimit)
         config.tokenizerDir = model.tokenizerDir.isEmpty ? nil : model.tokenizerDir
         config.datasetPath = model.corpusPath.isEmpty ? nil : model.corpusPath
+        if keepTokens, config.datasetPath != nil {
+            config.tokenCache = (NSHomeDirectory() as NSString).appendingPathComponent(".zorp/training/token-cache.u32")
+        }
         if start == "resume" { config.resumeFrom = from }
         if start == "init" { config.initFrom = from }
         await model.start(config: config, recipe: model.recipe)

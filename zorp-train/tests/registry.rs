@@ -176,6 +176,29 @@ async fn test_registry_serve_and_stop_lifecycle() {
     reg.stop_server().expect("repeated stop_server succeeds");
 }
 
+/// The record mlx_train.py writes beside each checkpoint, exactly as it
+/// writes it: Models shows its loss and time, not 0.0 and a placeholder.
+#[test]
+fn a_pretrain_checkpoint_record_from_the_trainer_is_read() {
+    let tmp = tempdir().unwrap();
+    let models_dir = tmp.path().join("models");
+    let dir = models_dir.join("run-7").join("step_40");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("model.safetensors"), b"w").unwrap();
+    fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
+    fs::write(
+        dir.join("checkpoint.json"),
+        br#"{"kind": "pretrain", "run_id": "run-7", "step": 40, "loss": 3.25, "created_at_iso": "2026-12-19T21:40:00Z"}"#,
+    )
+    .unwrap();
+    let listed = ModelRegistry::new(models_dir).list_checkpoints();
+    let c = listed.iter().find(|c| c.run_id == "run-7").expect("listed");
+    assert_eq!((c.step, c.loss), (40, 3.25));
+    assert_eq!(c.created_at_iso, "2026-12-19T21:40:00Z");
+    assert_eq!(c.kind, "pretrain");
+    assert!(c.can_chat);
+}
+
 /// A checkpoint trained on synthetic tokens has no tokenizer, so it cannot
 /// write text. Serving it is refused before any process starts, and the
 /// listing says it cannot chat.

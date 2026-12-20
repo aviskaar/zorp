@@ -86,7 +86,8 @@ export class DeveloperModeView {
   private onBackToAgent?: () => void;
 
   private sse: EventSource | null = null;
-  private lossHistory: Array<{ step: number; loss: number }> = [];
+  // `val` is the held-out loss, on the steps the run evaluated.
+  private lossHistory: Array<{ step: number; loss: number; val?: number }> = [];
   private isTraining = false;
   private isPaused = false;
 
@@ -1221,7 +1222,7 @@ export class DeveloperModeView {
       if (s) s.textContent = `${Math.round(ev.tok_per_sec).toLocaleString()} tok/s`;
       if (m) m.textContent = `${ev.memory_gb.toFixed(1)} GB (Metal)`;
 
-      this.lossHistory.push({ step: ev.step, loss: ev.loss });
+      this.lossHistory.push({ step: ev.step, loss: ev.loss, val: ev.val_loss });
       // Keep recent 100 points for chart smoothness
       if (this.lossHistory.length > 150) {
         this.lossHistory.shift();
@@ -1272,7 +1273,8 @@ export class DeveloperModeView {
     const innerW = Math.max(10, width - padding.left - padding.right);
     const innerH = Math.max(10, height - padding.top - padding.bottom);
 
-    const losses = this.lossHistory.map((d) => d.loss);
+    const held = this.lossHistory.filter((d) => d.val !== undefined) as Array<{ step: number; val: number }>;
+    const losses = [...this.lossHistory.map((d) => d.loss), ...held.map((d) => d.val)];
     let minLoss = Math.min(...losses);
     let maxLoss = Math.max(...losses);
     if (minLoss === maxLoss) {
@@ -1322,6 +1324,14 @@ export class DeveloperModeView {
       <path d="${areaPath}" fill="url(#loss-gradient)"/>
       <!-- Polyline -->
       <polyline fill="none" stroke="#5eead4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${points}"/>
+      <!-- Held-out loss -->
+      ${held
+        .map((d) => {
+          const x = padding.left + ((d.step - minStep) / stepSpan) * innerW;
+          const y = padding.top + (1 - (d.val - minLoss) / lossSpan) * innerH;
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#f0abfc"><title>Held-out loss ${d.val.toFixed(3)} at step ${d.step}</title></circle>`;
+        })
+        .join("")}
     `;
   }
 

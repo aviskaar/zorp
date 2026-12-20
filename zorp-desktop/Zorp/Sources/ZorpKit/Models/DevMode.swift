@@ -143,6 +143,9 @@ public struct TrainingJobConfig: Codable, Sendable {
     public var gradClip: Double?
     public var seed: Int?
     public var cacheLimitGB: Double?
+    /// Where the encoded corpus is kept, so the next run over the same corpus
+    /// and tokenizer skips encoding; the trainer checks both before using it.
+    public var tokenCache: String?
 
     public init(runId: String, recipeName: String) {
         self.runId = runId
@@ -169,6 +172,7 @@ public struct TrainingJobConfig: Codable, Sendable {
         case gradClip = "grad_clip"
         case seed
         case cacheLimitGB = "cache_limit_gb"
+        case tokenCache = "token_cache"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -192,6 +196,7 @@ public struct TrainingJobConfig: Codable, Sendable {
         try c.encodeIfPresent(gradClip, forKey: .gradClip)
         try c.encodeIfPresent(seed, forKey: .seed)
         try c.encodeIfPresent(cacheLimitGB, forKey: .cacheLimitGB)
+        try c.encodeIfPresent(tokenCache, forKey: .tokenCache)
     }
 }
 

@@ -124,7 +124,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             loaded = self.model()
             max_new = min(int(req.get("max_tokens") or 200), MAX_NEW_TOKENS)
-            temperature = float(req.get("temperature", 0.8))
+            temperature = req.get("temperature")
+            temperature = 0.8 if temperature is None else float(temperature)
             text, prompt_tokens, finish = loaded.generate(prompt_from(req), max_new, temperature)
         except Exception as e:
             self.send_json(500, {"error": {"message": str(e), "type": "model_error"}})
