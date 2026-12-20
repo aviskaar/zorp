@@ -13,16 +13,6 @@ public final class DevModeModel {
         public var id: Int { step }
     }
 
-    public struct RunInfo: Equatable, Sendable {
-        public var parameters = 0
-        public var device = ""
-        public var memoryTotalGB = 0.0
-        /// `corpus` or `synthetic` as the run said, or nil when it said
-        /// nothing. Nil reads "Not reported", never synthetic.
-        public var data: String?
-        public var corpusTokens = 0
-        public var droppedTokens = 0
-    }
 
     public let client: ZorpClient
     public private(set) var status: DevStatus?
@@ -95,6 +85,7 @@ public final class DevModeModel {
             return
         }
         recipes = (try? await client.devRecipes().recipes) ?? []
+        if recipe == nil { recipe = recipes.first }
         checkpoints = (try? await client.devModels()) ?? []
         await loadWorkLog()
         listen()
@@ -112,12 +103,48 @@ public final class DevModeModel {
         }
     }
 
-    public func trainTokenizer(dataset: String, output: String, vocabSize: Int?) async {
+    /// The tokenizer and corpus last used, so a tokenizer trained here is the
+    /// one Inspect reads and Pretrain trains with, across launches.
+    public var tokenizerDir: String {
+        get { access(keyPath: \.tokenizerDir); return defaults.string(forKey: "rlstudio.tokenizerDir") ?? "" }
+        set { withMutation(keyPath: \.tokenizerDir) { defaults.set(newValue, forKey: "rlstudio.tokenizerDir") } }
+    }
+    public var corpusPath: String {
+        get { access(keyPath: \.corpusPath); return defaults.string(forKey: "rlstudio.corpusPath") ?? "" }
+        set { withMutation(keyPath: \.corpusPath) { defaults.set(newValue, forKey: "rlstudio.corpusPath") } }
+    }
+    /// The architecture Pretrain uses: a built-in recipe, maybe edited in
+    /// the Architecture pane. Nil until the recipes load.
+    public var recipe: ArchitectureRecipe?
+
+    /// How many tokens the tokenizer at `tokenizerDir` has, read from its
+    /// tokenizer.json on this Mac; nil when there is none.
+    public var tokenizerVocab: Int? {
+        let path = (tokenizerDir as NSString).appendingPathComponent("tokenizer.json")
+        guard let data = FileManager.default.contents(atPath: path),
+              let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let vocab = (o["model"] as? [String: Any])?["vocab"] as? [String: Any] else { return nil }
+        let added = (o["added_tokens"] as? [[String: Any]])?.compactMap { $0["id"] as? Int } ?? []
+        return max(vocab.count, (added.max() ?? -1) + 1)
+    }
+
+    @discardableResult
+    public func trainTokenizer(dataset: String, output: String, vocabSize: Int, specialTokens: [String]?,
+                               keepCombiningMarks: Bool) async -> Bool {
         do {
-            let result = try await client.devTrainTokenizer(datasetPath: dataset, outputDir: output, vocabSize: vocabSize)
-            message = result.ok ? "Tokenizer written to \(output)." : (result.error ?? "Tokenizer training failed.")
+            let result = try await client.devTrainTokenizer(datasetPath: dataset, outputDir: output, vocabSize: vocabSize,
+                                                            specialTokens: specialTokens, keepCombiningMarks: keepCombiningMarks)
+            if result.ok {
+                tokenizerDir = output
+                corpusPath = dataset
+                message = "Tokenizer written to \(output). Pretrain will use it."
+            } else {
+                message = result.error ?? "Tokenizer training failed."
+            }
+            return result.ok
         } catch {
             message = error.localizedDescription
+            return false
         }
     }
 
@@ -168,10 +195,10 @@ public final class DevModeModel {
         }
     }
 
-    public func start(config: TrainingJobConfig, runDir: String) async {
+    public func start(config: TrainingJobConfig, recipe: ArchitectureRecipe?) async {
         resetRun(kind: "pretrain", id: config.runId)
         do {
-            let result = try await client.devStartTraining(runDir: runDir, config: config)
+            let result = try await client.devStartTraining(config: config, recipe: recipe)
             if result.ok {
                 training = true
                 paused = false
@@ -245,13 +272,13 @@ public final class DevModeModel {
 
     func apply(_ event: TrainEvent) {
         switch event {
-        case .initial(let parameters, let device, let memory, let data, let corpus, let dropped):
+        case .initial(let started):
             training = true
-            info = RunInfo(parameters: parameters, device: device, memoryTotalGB: memory,
-                           data: data, corpusTokens: corpus, droppedTokens: dropped)
-        case .step(let step, let loss, _, _, _, _, _):
+            info = started
+        case .step(let step, let loss, _, _, _, _, _, let valLoss, _):
             training = true
             losses.append(LossPoint(step: step, loss: loss))
+            if let valLoss { valLosses.append(LossPoint(step: step, loss: valLoss)) }
             if losses.count > 5000 { losses.removeFirst(losses.count - 5000) }
             lastStep = event
         case .sample(let step, let prompt, let output):

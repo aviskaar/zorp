@@ -175,6 +175,11 @@ for _ in range(50):
         dataset_path: None,
         resume_from: None,
         token_cache: None,
+        init_from: None,
+        seq_len: None,
+        grad_clip: None,
+        seed: None,
+        cache_limit_gb: None,
     };
 
     let run_dir = tmp.path().join("run");
@@ -261,6 +266,11 @@ sys.exit(1)
         dataset_path: None,
         resume_from: None,
         token_cache: None,
+        init_from: None,
+        seq_len: None,
+        grad_clip: None,
+        seed: None,
+        cache_limit_gb: None,
     };
 
     let run_dir = tmp.path().join("run");
@@ -342,6 +352,11 @@ while True:
         dataset_path: None,
         resume_from: None,
         token_cache: None,
+        init_from: None,
+        seq_len: None,
+        grad_clip: None,
+        seed: None,
+        cache_limit_gb: None,
     };
 
     let run_dir = tmp.path().join("run");
@@ -412,6 +427,11 @@ async fn start_job_forwards_the_corpus_paths_and_never_invents_them() {
             dataset_path,
             resume_from: None,
             token_cache: None,
+            init_from: None,
+            seq_len: None,
+            grad_clip: None,
+            seed: None,
+            cache_limit_gb: None,
         };
 
         let run_dir = tmp.path().join("run");
@@ -456,6 +476,7 @@ async fn start_job_forwards_resume_and_token_cache_only_when_given() {
     async fn config_written_for(
         resume_from: Option<String>,
         token_cache: Option<String>,
+        given: bool,
     ) -> serde_json::Value {
         let tmp = tempdir().unwrap();
         let env_dir = tmp.path().join("env");
@@ -483,6 +504,11 @@ async fn start_job_forwards_resume_and_token_cache_only_when_given() {
             dataset_path: None,
             resume_from,
             token_cache,
+            init_from: given.then(|| "/models/base/step_100".to_string()),
+            seq_len: given.then_some(256),
+            grad_clip: given.then_some(1.0),
+            seed: given.then_some(7),
+            cache_limit_gb: given.then_some(8.0),
         };
 
         let run_dir = tmp.path().join("run");
@@ -503,14 +529,30 @@ async fn start_job_forwards_resume_and_token_cache_only_when_given() {
     let given = config_written_for(
         Some("/models/run/step_2000".to_string()),
         Some("/data/tokens.u32".to_string()),
+        true,
     )
     .await;
+    // System One's settings reach the trainer.
+    assert_eq!(given["init_from"], "/models/base/step_100");
+    assert_eq!(given["seq_len"], 256);
+    assert_eq!(given["grad_clip"], 1.0);
+    assert_eq!(given["seed"], 7);
+    assert_eq!(given["cache_limit_gb"], 8.0);
     assert_eq!(given["resume_from"], "/models/run/step_2000");
     // The configured warmup reaches the trainer rather than its 1% default.
     assert_eq!(given["warmup_steps"], 1);
     assert_eq!(given["token_cache"], "/data/tokens.u32");
 
-    let absent = config_written_for(None, None).await;
+    let absent = config_written_for(None, None, false).await;
+    for key in [
+        "init_from",
+        "seq_len",
+        "grad_clip",
+        "seed",
+        "cache_limit_gb",
+    ] {
+        assert!(absent.get(key).is_none(), "{key} was invented: {absent}");
+    }
     assert!(
         absent.get("resume_from").is_none(),
         "a resume was invented: {absent}"
@@ -558,6 +600,11 @@ async fn a_clean_exit_sends_done() {
         dataset_path: None,
         resume_from: None,
         token_cache: None,
+        init_from: None,
+        seq_len: None,
+        grad_clip: None,
+        seed: None,
+        cache_limit_gb: None,
     };
     sup.start_job(
         &env,

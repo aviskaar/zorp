@@ -631,6 +631,19 @@ def train():
                 mx.save_safetensors(os.path.join(ckpt_dir, "model.safetensors"), weights)
                 with open(os.path.join(ckpt_dir, "config.json"), "w") as cf:
                     json.dump(recipe, cf, indent=2)
+                # The tokenizer travels with the weights, so the checkpoint can
+                # be served and read on its own; a synthetic run has none.
+                tok_dir = cfg.get("tokenizer_dir")
+                if tokenizer is not None and tok_dir and os.path.exists(os.path.join(tok_dir, "tokenizer.json")):
+                    shutil.copyfile(os.path.join(tok_dir, "tokenizer.json"), os.path.join(ckpt_dir, "tokenizer.json"))
+                with open(os.path.join(ckpt_dir, "checkpoint.json"), "w") as kf:
+                    json.dump({
+                        "kind": "pretrain",
+                        "run_id": os.path.basename(os.path.abspath(run_dir)),
+                        "step": step,
+                        "loss": float(loss.item()),
+                        "created_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    }, kf)
                 # What resume_from needs to carry on as if the run had not
                 # stopped: the optimizer's moments and step, the tokens seen,
                 # and the batch sampler's random state.

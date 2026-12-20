@@ -29,6 +29,32 @@ pub fn default_qwen_recipe() -> ArchitectureRecipe {
     }
 }
 
+/// ScamLens System One's decoder: 42.2M parameters with a 16K vocabulary,
+/// 256-token windows. Trained with batch 128, peak learning rate 8e-4, 600
+/// warmup steps and gradient clipping at 1.0 (ScamLens paper, section 4).
+pub fn system_one_recipe() -> ArchitectureRecipe {
+    ArchitectureRecipe {
+        name: "system-one-42m".to_string(),
+        family: "qwen-inspired".to_string(),
+        vocab_size: 16384,
+        max_position_embeddings: 256,
+        hidden_size: 512,
+        intermediate_size: 1408,
+        num_hidden_layers: 12,
+        num_attention_heads: 8,
+        num_key_value_heads: 2,
+        rms_norm_eps: 1e-6,
+        rope_theta: 10000.0,
+        qk_norm: true,
+        tie_word_embeddings: true,
+    }
+}
+
+/// The recipes a run can name, the default first.
+pub fn builtin_recipes() -> Vec<ArchitectureRecipe> {
+    vec![default_qwen_recipe(), system_one_recipe()]
+}
+
 pub fn calculate_parameters(recipe: &ArchitectureRecipe) -> ParameterBreakdown {
     let v = recipe.vocab_size;
     let d = recipe.hidden_size;

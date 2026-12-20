@@ -2546,6 +2546,8 @@ export type TrainEvent =
     }
   | { type: "sample"; step: number; prompt: string; output: string }
   | { type: "checkpoint"; step: number; loss: number; path: string }
+  | { type: "val"; step: number; loss: number }
+  | { type: "done" }
   | { type: "error"; message: string };
 
 export async function getDevStatus(): Promise<DevStatusResponse> {

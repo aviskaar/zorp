@@ -5,10 +5,15 @@ import Testing
 
 @Test func trainEventsParse() {
     let initial = TrainEvent.parse(Data(#"{"type":"init","parameters":250000000,"device":"gpu","memory_total_gb":36,"data":"corpus","corpus_tokens":1000,"dropped_tokens":3}"#.utf8))
-    #expect(initial == .initial(parameters: 250_000_000, device: "gpu", memoryTotalGB: 36, data: "corpus", corpusTokens: 1000, droppedTokens: 3))
+    #expect(initial == .initial(RunInfo(parameters: 250_000_000, device: "gpu", memoryTotalGB: 36, data: "corpus", corpusTokens: 1000, droppedTokens: 3)))
     // A run that said nothing about its data is "not reported", never synthetic.
     let silent = TrainEvent.parse(Data(#"{"type":"init","parameters":1,"device":"gpu","memory_total_gb":1}"#.utf8))
-    if case .initial(_, _, _, let data, _, _)? = silent { #expect(data == nil) } else { Issue.record("expected init") }
+    if case .initial(let info)? = silent { #expect(info.data == nil && info.resumedFromStep == nil) } else { Issue.record("expected init") }
+    // A resumed run says so, and a held-out loss rides on the steps that evaluated.
+    let resumed = TrainEvent.parse(Data(#"{"type":"init","parameters":1,"device":"gpu","memory_total_gb":1,"val_tokens":512,"resumed_from_step":2000,"resumed_from":"/m/r/step_2000"}"#.utf8))
+    if case .initial(let info)? = resumed { #expect(info.resumedFromStep == 2000 && info.valTokens == 512) } else { Issue.record("expected init") }
+    let evaluated = TrainEvent.parse(Data(#"{"type":"step","step":20,"loss":3,"lr":0,"tokens":1,"tok_per_sec":1,"memory_gb":1,"eta_seconds":1,"val_loss":3.3,"peak_memory_gb":9.5}"#.utf8))
+    if case .step(_, _, _, _, _, _, _, let val, let peak)? = evaluated { #expect(val == 3.3 && peak == 9.5) } else { Issue.record("expected step") }
     let step = TrainEvent.parse(Data(#"{"type":"step","step":10,"loss":3.5,"lr":0.0003,"tokens":4096,"tok_per_sec":900.5,"memory_gb":4.2,"eta_seconds":60}"#.utf8))
     #expect(step == .step(step: 10, loss: 3.5, lr: 0.0003, tokens: 4096, tokPerSec: 900.5, memoryGB: 4.2, etaSeconds: 60))
     #expect(TrainEvent.parse(Data(#"{"type":"error","message":"no MLX"}"#.utf8)) == .error(message: "no MLX"))

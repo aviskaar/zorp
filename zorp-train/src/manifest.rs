@@ -87,6 +87,22 @@ pub struct TrainingJobConfig {
     /// match what built it; `None` encodes every time, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_cache: Option<String>,
+    /// Continued pretraining: a registry checkpoint's weights with a fresh
+    /// optimizer, schedule and token count. Resolved like `resume_from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_from: Option<String>,
+    /// Tokens per training window, capped by the recipe's window. The
+    /// trainer's default is 512.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_len: Option<usize>,
+    /// Gradient norm clip; the trainer's default is 1.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grad_clip: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Cap on MLX's buffer cache. Uncapped evaluation once held 50 GB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_limit_gb: Option<f64>,
 }
 
 /// A fine-tuning run over a dataset built from work logs. A base model
@@ -139,6 +155,10 @@ pub struct CheckpointMetadata {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_model: Option<String>,
+    /// Whether chat can be sent to it: every fine-tune, and a pretraining
+    /// checkpoint saved with its tokenizer.
+    #[serde(default)]
+    pub can_chat: bool,
 }
 
 fn pretrain_kind() -> String {
