@@ -10,6 +10,7 @@ import {
   stopDevTrain,
   listDevModels,
   serveDevModel,
+  specialize,
   type ArchitectureRecipe,
   type ParameterBreakdown,
   type TokenInspection,
@@ -19,6 +20,7 @@ import {
 } from "./api.ts";
 
 export type DevTab =
+  | "specialize"
   | "datasets"
   | "tokenizer"
   | "architecture"
@@ -124,6 +126,7 @@ export class DeveloperModeView {
             </div>
           </div>
           <nav class="dev-mode-nav">
+            <button class="nav-btn ${this.currentTab === "specialize" ? "active" : ""}" data-tab="specialize">Specialize</button>
             <button class="nav-btn ${this.currentTab === "datasets" ? "active" : ""}" data-tab="datasets">Datasets</button>
             <button class="nav-btn ${this.currentTab === "tokenizer" ? "active" : ""}" data-tab="tokenizer">Tokenizer</button>
             <button class="nav-btn ${this.currentTab === "architecture" ? "active" : ""}" data-tab="architecture">Architecture</button>
@@ -168,7 +171,9 @@ export class DeveloperModeView {
     const body = this.container.querySelector("#dev-tab-body");
     if (!body) return;
 
-    if (this.currentTab === "datasets") {
+    if (this.currentTab === "specialize") {
+      await this.renderSpecializeTab(body);
+    } else if (this.currentTab === "datasets") {
       await this.renderDatasetsTab(body);
     } else if (this.currentTab === "tokenizer") {
       await this.renderTokenizerTab(body);
@@ -182,6 +187,137 @@ export class DeveloperModeView {
       await this.renderFeedbackTab(body);
     } else if (this.currentTab === "registry") {
       await this.renderRegistryTab(body);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Specialize Tab: a file and a goal in, a model shown to beat the    */
+  /* base model on held-out rows out (ADR 0158). The server gates each  */
+  /* step; this page shows its state and what it says is missing.       */
+  /* ------------------------------------------------------------------ */
+
+  private specId = globalThis.localStorage?.getItem("rlstudio.specialize.session") ?? "";
+
+  private async renderSpecializeTab(body: Element): Promise<void> {
+    if (!this.specId) {
+      body.innerHTML = `
+        <section class="dev-card">
+          <h3>Specialize a model on your data</h3>
+          <p class="dev-muted">Give a CSV or JSONL file and say what the model should do. Zorp checks
+          the data, proposes a plan, splits rows so nothing leaks into the test set, scores the base
+          model, trains, and keeps the tuned model only if it scores higher.</p>
+          <div class="form-field"><label>What should the model do?</label><input type="text" id="spec-goal" /></div>
+          <div class="form-field"><label>Data file (absolute path, .csv or .jsonl)</label><input type="text" id="spec-path" /></div>
+          <button class="btn btn-allow" id="spec-create">Check the data</button>
+          <p class="dev-result" id="spec-msg"></p>
+        </section>`;
+      body.querySelector("#spec-create")?.addEventListener("click", async () => {
+        const goal = (body.querySelector("#spec-goal") as HTMLInputElement).value;
+        const data_path = (body.querySelector("#spec-path") as HTMLInputElement).value;
+        const v = await specialize("POST", "", { goal, data_path });
+        const session = v["session"] as { id?: string } | undefined;
+        if (session?.id) {
+          this.specId = session.id;
+          globalThis.localStorage?.setItem("rlstudio.specialize.session", session.id);
+          await this.renderSpecializeTab(body);
+        } else {
+          const msg = body.querySelector("#spec-msg");
+          if (msg) msg.textContent = String(v["error"] ?? "could not start");
+        }
+      });
+      return;
+    }
+    const v = await specialize("GET", `/${this.specId}`);
+    if (v["status"] !== "ok") {
+      this.specId = "";
+      globalThis.localStorage?.removeItem("rlstudio.specialize.session");
+      return this.renderSpecializeTab(body);
+    }
+    const session = v["session"] as Record<string, unknown>;
+    const approvals = (session["approvals"] as string[]) ?? [];
+    const gates = (v["gates"] as { stage: string; missing: string[] }[]) ?? [];
+    const missing = (stage: string): string[] => gates.find((g) => g.stage === stage)?.missing ?? [];
+    const json = (x: unknown): string => JSON.stringify(x, null, 2);
+    const fin = v["final"] as Record<string, number | string> | null;
+    const base = v["baseline"] as Record<string, number> | null;
+    body.innerHTML = `
+      <section class="dev-card">
+        <h3 id="spec-goal-h"></h3>
+        <button class="btn" id="spec-new">New</button>
+        <p class="dev-result" id="spec-msg"></p>
+        <h4>1 · Data ${approvals.includes("data") ? "✓" : ""}</h4>
+        <pre class="dev-pre" id="spec-eda"></pre>
+        ${approvals.includes("data") ? "" : `<button class="btn" data-approve="data">The data looks right</button>`}
+        <h4>2 · Plan ${approvals.includes("plan") ? "✓" : ""}</h4>
+        <p class="dev-muted" id="spec-note"></p>
+        <button class="btn" id="spec-ask">Ask Zorp for a plan</button>
+        <textarea id="spec-plan" rows="12" style="width:100%;font-family:monospace"></textarea>
+        <button class="btn" id="spec-save">Save plan</button>
+        ${v["plan"] && !approvals.includes("plan") ? `<button class="btn btn-allow" data-approve="plan">Approve plan</button>` : ""}
+        <h4>3 · Split</h4><pre class="dev-pre" id="spec-split"></pre>
+        <button class="btn" data-step="split" ${missing("split").length ? "disabled" : ""}>Split the data</button>
+        <h4>4 · Base model</h4>
+        <p>${base ? `${String(base["metric"])} ${Number(base["value"]).toFixed(3)} on ${base["rows"]} test rows` : ""}</p>
+        <button class="btn" data-step="baseline" ${missing("baselined").length || base ? "disabled" : ""}>Score the base model</button>
+        <h4>5 · Train</h4>
+        <button class="btn btn-allow" id="spec-train" ${base && !session["run_id"] ? "" : "disabled"}>Approve and train</button>
+        <h4>6 · Result</h4>
+        <p>${fin ? `${String(fin["metric"])}: base ${Number(fin["base"]).toFixed(3)} → tuned ${Number(fin["tuned"]).toFixed(3)} · kept: ${String(fin["kept"])}` : ""}</p>
+        <button class="btn" data-step="evaluate" ${missing("evaluated").length || fin || v["training_running"] ? "disabled" : ""}>Score the tuned model</button>
+        <p class="dev-muted" id="spec-gates"></p>
+      </section>`;
+    // Text from the data and from the model goes in through textContent only.
+    const set = (sel: string, text: string): void => {
+      const el = body.querySelector(sel);
+      if (el) el.textContent = text;
+    };
+    set("#spec-goal-h", String(session["goal"] ?? ""));
+    set("#spec-eda", json(v["eda"]));
+    set("#spec-note", String(session["agent_note"] ?? ""));
+    set("#spec-split", v["split"] ? json(v["split"]) : "");
+    set("#spec-msg", String(session["error"] ?? (session["running"] ? `${String(session["running"])} running…` : "")));
+    set("#spec-gates", gates.filter((g) => g.missing.length).map((g) => `${g.stage}: needs ${g.missing.join(", ")}`).join(" · "));
+    const planBox = body.querySelector("#spec-plan") as HTMLTextAreaElement;
+    planBox.value = v["plan"] ? json(v["plan"]) : "";
+    const act = async (call: Promise<Record<string, unknown>>): Promise<void> => {
+      const r = await call;
+      if (r["status"] === "blocked") set("#spec-msg", `Not yet: ${(r["missing"] as string[]).join("; ")}`);
+      else if (r["status"] === "invalid") set("#spec-msg", (r["problems"] as string[]).join("; "));
+      else if (r["status"] === "error") set("#spec-msg", String(r["error"]));
+      else await this.renderSpecializeTab(body);
+      if (r["status"] === "invalid" && r["plan"]) planBox.value = json(r["plan"]);
+    };
+    const id = this.specId;
+    body.querySelector("#spec-new")?.addEventListener("click", () => {
+      this.specId = "";
+      globalThis.localStorage?.removeItem("rlstudio.specialize.session");
+      void this.renderSpecializeTab(body);
+    });
+    body.querySelectorAll<HTMLElement>("[data-approve]").forEach((b) =>
+      b.addEventListener("click", () => act(specialize("POST", `/${id}/approve`, { what: b.dataset.approve }))),
+    );
+    body.querySelectorAll<HTMLElement>("[data-step]").forEach((b) =>
+      b.addEventListener("click", () => act(specialize("POST", `/${id}/${b.dataset.step}`, {}))),
+    );
+    body.querySelector("#spec-ask")?.addEventListener("click", () => {
+      set("#spec-msg", "Asking your chat model…");
+      void act(specialize("POST", `/${id}/plan`, {}));
+    });
+    body.querySelector("#spec-save")?.addEventListener("click", () => {
+      try {
+        void act(specialize("POST", `/${id}/plan`, { plan: JSON.parse(planBox.value) }));
+      } catch {
+        set("#spec-msg", "The plan is not valid JSON.");
+      }
+    });
+    body.querySelector("#spec-train")?.addEventListener("click", async () => {
+      if (!approvals.includes("train")) await specialize("POST", `/${id}/approve`, { what: "train" });
+      await act(specialize("POST", `/${id}/train`, {}));
+    });
+    if (session["running"] || (v["training_running"] && session["run_id"] && !fin)) {
+      setTimeout(() => {
+        if (this.currentTab === "specialize") void this.renderSpecializeTab(body);
+      }, 2000);
     }
   }
 

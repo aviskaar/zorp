@@ -731,6 +731,13 @@ resulting artifact, deliver it in the right form.
   `no_tool_trains_a_model_or_serves_a_checkpoint` in `zorp-agent/src/agent.rs`
   is what says so. See `docs/DECISIONS.md` (2026-09-19)
   and `docs/superpowers/plans/2026-09-14-zorp-developer-mode-pretraining.md`.
+  RL Studio's **Specialize** (ADR 0158, `zorp_train::specialize`,
+  `zorp-web/src/specialize.rs`, `python/specialize_*.py`) takes a file and a
+  goal to a tuned model through stages each gated on the files before it
+  (`missing_for`): group-disjoint stratified split, base and tuned scored on
+  one hashed test file, the tuned model kept only if it scores no lower. The
+  chat model only proposes the plan; `check_plan` and `audit` (numbers in its
+  note must appear in session files) check it, and a person approves.
   RL Studio adds fine-tuning and a feedback loop on top (ADR 0143,
   `docs/superpowers/specs/2026-10-27-rl-studio-design.md`). A fine-tune round
   (LoRA, SFT or DPO through `mlx-lm`, `mlx_finetune.py`) trains on a dataset

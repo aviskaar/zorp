@@ -27,6 +27,8 @@ pub mod prereg_infer;
 pub mod recall;
 pub mod renderer;
 pub mod settings;
+#[cfg(feature = "train")]
+pub mod specialize;
 pub mod speech;
 pub mod state;
 pub mod title;
