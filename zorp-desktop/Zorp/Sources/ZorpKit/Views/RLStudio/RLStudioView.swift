@@ -150,7 +150,7 @@ struct StartPane: View {
                 }
             }
             Section("4. Chat with it") {
-                LabeledContent("Models", value: "\(model.checkpoints.count)")
+                LabeledContent("Models", value: model.modelsLoaded ? "\(model.checkpoints.count)" : "…")
                 HStack {
                     Spacer()
                     Button("Models…") { app.studioSection = .models }

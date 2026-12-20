@@ -87,6 +87,7 @@ public final class DevModeModel {
         recipes = (try? await client.devRecipes().recipes) ?? []
         if recipe == nil { recipe = recipes.first }
         checkpoints = (try? await client.devModels()) ?? []
+        modelsLoaded = true
         await loadWorkLog()
         listen()
     }
@@ -116,6 +117,9 @@ public final class DevModeModel {
     /// The architecture Pretrain uses: a built-in recipe, maybe edited in
     /// the Architecture pane. Nil until the recipes load.
     public var recipe: ArchitectureRecipe?
+    var pretrain = PretrainSettings()
+    /// False until the first listing arrives, so nothing reads "0 models" meanwhile.
+    public private(set) var modelsLoaded = false
 
     /// How many tokens the tokenizer at `tokenizerDir` has, read from its
     /// tokenizer.json on this Mac; nil when there is none.

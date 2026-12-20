@@ -149,10 +149,14 @@ struct FlowTokens: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 4)], alignment: .leading, spacing: 4) {
+            // ponytail: a grid, not a flow layout; a token wider than a column
+            // is cut in the middle. Use a Layout that wraps if long tokens matter.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], alignment: .leading, spacing: 4) {
                 ForEach(Array(tokens.enumerated()), id: \.offset) { index, token in
                     Text(Self.readable(token))
                         .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .padding(.horizontal, 4).padding(.vertical, 2)
                         .background(Color.accentColor.opacity(index.isMultiple(of: 2) ? 0.12 : 0.24))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -176,9 +180,10 @@ struct ArchitectureTab: View {
                     Picker("Start from", selection: Binding(
                         get: { model.recipes.first { $0.name == recipe.name }?.name ?? "" },
                         set: { name in model.recipe = model.recipes.first { $0.name == name } })) {
-                        ForEach(model.recipes) { Text($0.name).tag($0.name) }
-                        if !model.recipes.contains(where: { $0.name == recipe.name }) { Text(recipe.name).tag("") }
+                        ForEach(model.recipes) { Text("\($0.name) · \(Self.count($0.parameters.totalParams))").tag($0.name) }
+                        if !model.recipes.contains(where: { $0.name == recipe.name }) { Text("Edited").tag("") }
                     }
+                    .pickerStyle(.radioGroup)
                     TextField("Name", text: field(\.name))
                     LabeledContent("Family", value: recipe.family)
                 }
@@ -245,31 +250,35 @@ struct PretrainSettings: Equatable {
     var seqLen = 512
     var gradClip = 1.0
     var maxTokens = 500_000_000
+    var checkpointEvery = 500
+    /// The recipe these were suggested for; picking another refills them.
+    var recipe = ""
 
     static func suggested(for recipe: String) -> PretrainSettings {
         switch recipe {
         // ScamLens System One: batch 128 x 256 tokens, 8e-4 peak, 600 warmup,
         // clip 1.0, 1.0B tokens (one M4 Pro, 64 GB: 26.6 GB on the GPU).
         case "system-one-42m":
-            return PretrainSettings(batch: 128, learningRate: 8e-4, warmup: 600, seqLen: 256, gradClip: 1.0, maxTokens: 1_000_000_000)
+            return PretrainSettings(batch: 128, learningRate: 8e-4, warmup: 600, seqLen: 256, gradClip: 1.0,
+                                    maxTokens: 1_000_000_000, recipe: recipe)
         default:
-            return PretrainSettings()
+            return PretrainSettings(recipe: recipe)
         }
     }
 }
 
 struct PretrainTab: View {
     @Bindable var model: DevModeModel
-    @State private var settings = PretrainSettings()
     @State private var start = "fresh"
     @State private var from = ""
     @State private var seed = ""
     @State private var cacheLimit = ""
-    @State private var checkpointEvery = 500
     @State private var runName = ""
     @State private var keepTokens = true
 
     private var pretrained: [CheckpointMetadata] { model.checkpoints.filter { !$0.isFineTune } }
+    /// Kept on the model, so leaving the pane does not lose what was typed.
+    private var settings: Binding<PretrainSettings> { $model.pretrain }
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -282,11 +291,12 @@ struct PretrainTab: View {
                         get: { model.recipes.first { $0.name == model.recipe?.name }?.name ?? "" },
                         set: { name in
                             model.recipe = model.recipes.first { $0.name == name }
-                            settings = .suggested(for: name)
+                            model.pretrain = .suggested(for: name)
                         })) {
-                        ForEach(model.recipes) { Text($0.name).tag($0.name) }
+                        ForEach(model.recipes) { Text("\($0.name) · \(ArchitectureTab.count($0.parameters.totalParams))").tag($0.name) }
                         if model.recipes.first(where: { $0.name == model.recipe?.name }) == nil { Text("Edited in Architecture").tag("") }
                     }
+                    .pickerStyle(.radioGroup)
                 }
                 Section("Data") {
                     HStack {
@@ -330,20 +340,22 @@ struct PretrainTab: View {
                 Section("Settings") {
                     TextField("Name", text: $runName, prompt: Text("run-…"))
                     LabeledContent("Batch") {
-                        TextField("", value: $settings.batch, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
+                        TextField("", value: settings.batch, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
                     }
-                    LabeledContent("Window (tokens)") { Stepper("\(settings.seqLen)", value: $settings.seqLen, in: 16...8192, step: 16) }
+                    LabeledContent("Window (tokens)") { Stepper("\(settings.wrappedValue.seqLen)", value: settings.seqLen, in: 16...8192, step: 16) }
                     LabeledContent("Peak learning rate") {
-                        TextField("", value: $settings.learningRate, format: .number).multilineTextAlignment(.trailing)
+                        TextField("", value: settings.learningRate, format: .number).multilineTextAlignment(.trailing)
                     }
-                    LabeledContent("Warmup steps") { Stepper("\(settings.warmup)", value: $settings.warmup, in: 0...100_000, step: 50) }
+                    LabeledContent("Warmup steps") { Stepper("\(settings.wrappedValue.warmup)", value: settings.warmup, in: 0...100_000, step: 50) }
                     LabeledContent("Tokens to train") {
-                        TextField("", value: $settings.maxTokens, format: .number).multilineTextAlignment(.trailing)
+                        TextField("", value: settings.maxTokens, format: .number).multilineTextAlignment(.trailing)
                     }
-                    LabeledContent("Checkpoint every") { Stepper("\(checkpointEvery) steps", value: $checkpointEvery, in: 10...100_000, step: 10) }
+                    LabeledContent("Checkpoint every (steps)") {
+                        TextField("", value: settings.checkpointEvery, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
+                    }
                     DisclosureGroup("Advanced") {
                         LabeledContent("Gradient clip") {
-                            TextField("", value: $settings.gradClip, format: .number).multilineTextAlignment(.trailing)
+                            TextField("", value: settings.gradClip, format: .number).multilineTextAlignment(.trailing)
                         }
                         Toggle("Keep the encoded corpus for the next run", isOn: $keepTokens)
                         TextField("Seed", text: $seed, prompt: Text("random"))
@@ -370,21 +382,24 @@ struct PretrainTab: View {
 
             PretrainRunView(model: model)
         }
-        .onAppear { if let name = model.recipe?.name { settings = .suggested(for: name) } }
+        .onAppear {
+            if let name = model.recipe?.name, model.pretrain.recipe != name { model.pretrain = .suggested(for: name) }
+        }
     }
 
     private func begin() async {
         let name = runName.trimmingCharacters(in: .whitespaces)
         var config = TrainingJobConfig(runId: name.isEmpty ? "run-\(Int(Date().timeIntervalSince1970))" : name,
                                        recipeName: model.recipe?.name ?? "")
+        let settings = model.pretrain
         config.batchSize = settings.batch
         config.learningRate = settings.learningRate
         config.warmupSteps = settings.warmup
         config.maxTokens = settings.maxTokens
         config.seqLen = settings.seqLen
         config.gradClip = settings.gradClip
-        config.checkpointEverySteps = checkpointEvery
-        config.sampleEverySteps = max(10, checkpointEvery / 2)
+        config.checkpointEverySteps = settings.checkpointEvery
+        config.sampleEverySteps = max(10, settings.checkpointEvery / 2)
         config.seed = Int(seed)
         config.cacheLimitGB = Double(cacheLimit)
         config.tokenizerDir = model.tokenizerDir.isEmpty ? nil : model.tokenizerDir
