@@ -1,4 +1,4 @@
-//! The Assistant's routes (ADR 0158): what the tab reads, the two things a
+//! The Assistant's routes (ADR 0159): what the tab reads, the two things a
 //! person can change from it, and the thread staying out of the sidebar.
 
 use zorp_agent::assistant::{self, Schedule, SESSION_ID};

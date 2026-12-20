@@ -761,7 +761,7 @@ resulting artifact, deliver it in the right form.
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
   changes.
 - The Assistant (`zorp-agent/src/assistant.rs`, `zorp-web/src/assistant.rs`,
-  the Mac app's Assistant mode, ADR 0158) is one long conversation on the
+  the Mac app's Assistant mode, ADR 0159) is one long conversation on the
   fixed session id `assistant`, left out of the sidebar, with a task list,
   scheduled jobs and pings kept in `assistant.json` beside the session store.
   Only that thread gets the `tasks` tool (allowed) and the `schedule` tool

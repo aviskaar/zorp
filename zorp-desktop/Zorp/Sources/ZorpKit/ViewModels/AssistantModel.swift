@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import UserNotifications
 
-/// The Assistant tab (ADR 0158): one pinned thread, its task list and
+/// The Assistant tab (ADR 0159): one pinned thread, its task list and
 /// scheduled jobs, and the pings that become notifications.
 ///
 /// The thread is an ordinary `SessionViewModel` on the server's fixed

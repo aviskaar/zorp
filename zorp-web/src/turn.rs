@@ -989,7 +989,7 @@ fn run_agent(
     .register_builtins_filtered(flavor.as_ref().and_then(|f| f.tools.enabled.as_deref()))
     .with_renderer(renderer);
     // The Assistant thread, and only it, keeps a task list and schedules
-    // jobs (ADR 0158).
+    // jobs (ADR 0159).
     if session_id == zorp_agent::assistant::SESSION_ID {
         for tool in zorp_agent::assistant::tools() {
             agent = agent.register(tool);

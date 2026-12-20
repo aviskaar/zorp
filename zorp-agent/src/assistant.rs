@@ -1,5 +1,5 @@
 //! The Assistant: one long-running conversation with a task list, scheduled
-//! jobs and pings (ADR 0158).
+//! jobs and pings (ADR 0159).
 //!
 //! This module is the part both the tools and the server read: a small JSON
 //! file beside the session store holding the person's tasks, the jobs

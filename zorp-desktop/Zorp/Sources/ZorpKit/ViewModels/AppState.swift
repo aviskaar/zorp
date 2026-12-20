@@ -60,7 +60,7 @@ public final class AppState: SessionHost {
     public var mode: Mode = .chat {
         didSet { assistant.isVisible = mode == .assistant }
     }
-    /// The Assistant tab's thread, tasks, jobs and pings (ADR 0158).
+    /// The Assistant tab's thread, tasks, jobs and pings (ADR 0159).
     public let assistant: AssistantModel
     /// The RL Studio pane on screen, so chat can open it at Fine-tune.
     public var studioSection: StudioSection = .start

@@ -1,4 +1,4 @@
-//! The Assistant's routes and its scheduler (ADR 0158).
+//! The Assistant's routes and its scheduler (ADR 0159).
 //!
 //! The thread is the ordinary session [`SESSION_ID`]: typing in it is
 //! `POST /api/sessions/assistant/turn` like any other conversation. What is

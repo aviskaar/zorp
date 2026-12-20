@@ -1,7 +1,7 @@
 import Foundation
 
 /// `GET /api/assistant`: everything the Assistant tab draws besides the
-/// thread itself (ADR 0158). Mirrors `zorp-web/src/assistant.rs`.
+/// thread itself (ADR 0159). Mirrors `zorp-web/src/assistant.rs`.
 public struct AssistantState: Decodable, Equatable, Sendable {
     public let sessionId: String
     public let running: Bool

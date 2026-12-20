@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The Assistant tab: one long thread on the left, the task list, the
-/// scheduled jobs and recent pings on the right (ADR 0158).
+/// scheduled jobs and recent pings on the right (ADR 0159).
 public struct AssistantView: View {
     @Bindable var app: AppState
     @Environment(\.openSettings) private var openSettings
