@@ -21,6 +21,7 @@ import argparse
 import functools
 import json
 import os
+import shutil
 import sys
 import time
 import types
@@ -247,6 +248,7 @@ def main():
         )
 
     last_loss = [0.0]
+    val_losses = {}
 
     class EventCallback:
         def on_train_loss_report(self, info):
@@ -265,6 +267,11 @@ def main():
             )
 
         def on_val_loss_report(self, info):
+            # mlx-lm measures this before step `iteration + 1` updates the
+            # weights, and saves a checkpoint after that step, so the loss is
+            # filed under the checkpoint it was measured next to.
+            # ponytail: one update off; exact would need eval after the save.
+            val_losses[int(info.get("iteration", 0)) + 1] = float(info.get("val_loss", 0.0))
             emit_event(
                 {
                     "type": "val",
@@ -303,6 +310,20 @@ def main():
     except Exception as exc:  # noqa: BLE001
         return fail("fine-tune failed: %s" % exc)
 
+    # The adapter that is kept is the one with the lowest held-out loss, not
+    # the last one: on a small set, later steps overfit (arXiv 2612.25603
+    # found validation-selected checkpoints best of six ways to pick).
+    selected_step = iters
+    saved = {
+        step: os.path.join(adapter_dir, "%07d_adapters.safetensors" % step)
+        for step in val_losses
+    }
+    candidates = {s: l for s, l in val_losses.items() if s == iters or os.path.exists(saved[s])}
+    if candidates:
+        selected_step = min(candidates, key=lambda s: (candidates[s], -s))
+        if selected_step != iters:
+            shutil.copyfile(saved[selected_step], os.path.join(adapter_dir, "adapters.safetensors"))
+
     # What the model registry lists and serves: the adapter only means
     # something on top of the base model it was trained from.
     with open(os.path.join(adapter_dir, "checkpoint.json"), "w", encoding="utf-8") as handle:
@@ -310,8 +331,9 @@ def main():
             {
                 "kind": "finetune",
                 "run_id": config.get("run_id", os.path.basename(os.path.abspath(run_dir))),
-                "step": iters,
+                "step": selected_step,
                 "loss": last_loss[0],
+                "val_loss": val_losses.get(selected_step),
                 "base_model": base_model,
                 "method": method,
                 "created_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -319,7 +341,7 @@ def main():
             handle,
         )
     emit_event(
-        {"type": "checkpoint", "step": iters, "loss": last_loss[0], "path": adapter_dir}
+        {"type": "checkpoint", "step": selected_step, "loss": last_loss[0], "path": adapter_dir}
     )
     time.sleep(0.05)
     return 0
