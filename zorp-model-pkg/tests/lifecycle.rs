@@ -36,7 +36,11 @@ fn sha(b: &[u8]) -> String {
 
 /// A signed package directory for `version`, with `min_api` as its runtime requirement.
 fn package(parent: &Path, k: &Keys, version: &str, min_api: u32) -> PathBuf {
-    let dir = parent.join(format!("pkg-{version}-{min_api}"));
+    package_as(parent, k, ID, version, min_api)
+}
+
+fn package_as(parent: &Path, k: &Keys, id: &str, version: &str, min_api: u32) -> PathBuf {
+    let dir = parent.join(format!("pkg-{id}-{version}-{min_api}"));
     fs::create_dir_all(&dir).unwrap();
     let (model, tok) = (
         format!("model bytes {version}").into_bytes(),
@@ -45,6 +49,7 @@ fn package(parent: &Path, k: &Keys, version: &str, min_api: u32) -> PathBuf {
     fs::write(dir.join("model.onnx"), &model).unwrap();
     fs::write(dir.join("tokenizer.json"), &tok).unwrap();
     let mut m: Value = serde_json::from_str(FIXTURE).unwrap();
+    m["id"] = json!(id);
     m["version"] = json!(version);
     m["runtime"]["min_api_version"] = json!(min_api);
     m["model"]["artifact"]["sha256"] = json!(sha(&model));
@@ -72,7 +77,7 @@ fn setup() -> (tempfile::TempDir, Keys, Store) {
 fn trust_of(k: &Keys) -> Trust<'_> {
     // The root is pinned in the app, so the verifying key is built once from the root key.
     Trust {
-        root: Box::leak(Box::new(k.root.verifying_key())),
+        roots: Box::leak(Box::new([k.root.verifying_key()])),
         cert: &k.cert,
     }
 }
@@ -120,12 +125,29 @@ fn an_edited_manifest_breaks_the_signature() {
 fn a_release_key_the_root_never_certified_is_refused() {
     let (t, k, s) = setup();
     let p = package(t.path(), &k, "1.0.0", 1);
-    let other_root = keys();
+    let (a, b) = (keys(), keys());
     let forged = Trust {
-        root: Box::leak(Box::new(other_root.root.verifying_key())),
+        roots: &[a.root.verifying_key(), b.root.verifying_key()],
         cert: &k.cert,
     };
     assert_eq!(kind(s.install(&p, &forged, NOW)), Kind::Signature);
+    let none = Trust {
+        roots: &[],
+        cert: &k.cert,
+    };
+    assert_eq!(kind(s.install(&p, &none, NOW)), Kind::Signature);
+}
+
+#[test]
+fn a_release_key_certified_by_the_second_pinned_root_is_accepted() {
+    let (t, k, s) = setup();
+    let p = package(t.path(), &k, "1.0.0", 1);
+    let first = keys(); // the other hardware root, which did not sign this certificate
+    let both = Trust {
+        roots: &[first.root.verifying_key(), k.root.verifying_key()],
+        cert: &k.cert,
+    };
+    assert_eq!(s.install(&p, &both, NOW).unwrap(), "1.0.0");
 }
 
 #[test]
@@ -229,6 +251,39 @@ fn revoking_the_only_version_disables_the_capability() {
 }
 
 #[test]
+fn models_lists_every_id_and_keeps_a_disabled_one() {
+    let (t, k, s) = setup();
+    let tr = trust_of(&k);
+    assert!(s.models().is_empty());
+    // A refused install leaves nothing that could be listed under a name nobody signed.
+    let bad = package(t.path(), &k, "0.9.0", 1);
+    fs::write(bad.join("model.onnx"), b"tampered").unwrap();
+    assert!(s.install(&bad, &tr, NOW).is_err());
+    assert!(s.models().is_empty());
+    s.install(&package(t.path(), &k, "1.0.0", 1), &tr, NOW)
+        .unwrap();
+    s.install(&package_as(t.path(), &k, "doclens", "2.0.0", 1), &tr, NOW)
+        .unwrap();
+    let got: Vec<_> = s
+        .models()
+        .into_iter()
+        .map(|(i, v, m)| (i, v, m.version))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("doclens".into(), Some("2.0.0".into()), "2.0.0".into()),
+            (ID.into(), Some("1.0.0".into()), "1.0.0".into()),
+        ]
+    );
+    s.apply_revocations(&revocations(&k, 10, &[(ID, "1.0.0")]), &tr, NOW)
+        .unwrap();
+    let m = s.models();
+    assert_eq!((m[1].0.as_str(), m[1].1.as_deref()), (ID, None));
+    assert_eq!(m[1].2.capability.name, "Scam detection");
+}
+
+#[test]
 fn a_revoked_version_cannot_be_installed_and_an_old_list_cannot_undo_it() {
     let (t, k, s) = setup();
     let tr = trust_of(&k);
@@ -272,4 +327,66 @@ fn an_unsafe_id_never_reaches_the_filesystem() {
     let (_t, _k, s) = setup();
     assert_eq!(kind(s.rollback("../../etc")), Kind::Malformed);
     assert_eq!(s.active("../x"), None);
+}
+
+#[test]
+fn an_external_signature_is_attached_only_if_it_verifies() {
+    // Stands in for a hardware token: the private key signs the to-be-signed bytes elsewhere.
+    use ed25519_dalek::Signer;
+    let (t, k, store) = setup();
+    let rel = k.release.verifying_key();
+
+    let tbs = trust::cert_tbs("rel-1", &rel, 5_000).unwrap();
+    let sig = k.root.sign(&tbs).to_bytes();
+    let root_vk = k.root.verifying_key();
+    let cert = trust::attach_cert_sig(&root_vk, "rel-1", &rel, 5_000, &sig).unwrap();
+    assert_eq!(
+        cert.sig, k.cert.sig,
+        "same bytes as an in-process signature"
+    );
+    let wrong = k.release.sign(&tbs).to_bytes();
+    assert_eq!(
+        kind(trust::attach_cert_sig(
+            &root_vk, "rel-1", &rel, 5_000, &wrong
+        )),
+        Kind::Signature
+    );
+    assert_eq!(
+        kind(trust::attach_cert_sig(&root_vk, "rel-1", &rel, 5_001, &sig)),
+        Kind::Signature
+    );
+    assert_eq!(
+        kind(trust::attach_cert_sig(
+            &root_vk,
+            "rel-1",
+            &rel,
+            5_000,
+            &sig[..63]
+        )),
+        Kind::Malformed
+    );
+
+    let mut doc = json!({"issued_at": 1, "revoked": []});
+    let tbs = trust::doc_tbs(trust::REVOCATIONS_DOMAIN, &doc).unwrap();
+    let before = doc.clone();
+    let bad = k.root.sign(&tbs).to_bytes();
+    assert_eq!(
+        kind(trust::attach_doc_sig(
+            trust::REVOCATIONS_DOMAIN,
+            &rel,
+            "rel-1",
+            &mut doc,
+            &bad
+        )),
+        Kind::Signature
+    );
+    assert_eq!(doc, before, "a refused signature leaves the document alone");
+    let good = k.release.sign(&tbs).to_bytes();
+    trust::attach_doc_sig(trust::REVOCATIONS_DOMAIN, &rel, "rel-1", &mut doc, &good).unwrap();
+    trust::verify_doc(trust::REVOCATIONS_DOMAIN, &rel, "rel-1", &doc).unwrap();
+
+    // A token-signed cert is accepted by install like any other.
+    let k2 = Keys { cert, ..k };
+    let dir = package(t.path(), &k2, "1.0.0", 1);
+    store.install(&dir, &trust_of(&k2), NOW).unwrap();
 }

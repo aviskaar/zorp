@@ -255,7 +255,7 @@
       }
     },
     "parity": {
-      "description": "Tier 1 gate: numeric parity with the PyTorch reference on a golden set.",
+      "description": "Tier 1 gate: parity with the PyTorch reference on a golden set. `tolerance` is the largest allowed difference in any class probability; zero verdict flips are also required. Raw logits are not gated.",
       "type": "object",
       "additionalProperties": false,
       "required": [

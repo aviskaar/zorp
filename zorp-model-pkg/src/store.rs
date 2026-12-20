@@ -14,9 +14,10 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// What the app pins and what the registry served.
+/// What the app pins and what the registry served. A certificate signed by any of the roots is
+/// accepted, so losing one root does not strand installed apps.
 pub struct Trust<'a> {
-    pub root: &'a VerifyingKey,
+    pub roots: &'a [VerifyingKey],
     pub cert: &'a KeyCert,
 }
 
@@ -69,7 +70,7 @@ impl Store {
         serde_json::from_str(&fs::read_to_string(self.root.join("revoked.json")).ok()?).ok()
     }
 
-    fn is_revoked(&self, id: &str, version: &str) -> bool {
+    pub fn is_revoked(&self, id: &str, version: &str) -> bool {
         self.revoked_doc()
             .and_then(|d| d["revoked"].as_array().cloned())
             .is_some_and(|l| l.iter().any(|r| r["id"] == id && r["version"] == version))
@@ -81,7 +82,7 @@ impl Store {
     pub fn install(&self, staged: &Path, t: &Trust, now: u64) -> Result<String> {
         let doc: Value = serde_json::from_str(&fs::read_to_string(staged.join(MANIFEST_FILE))?)?;
         let m = Manifest::from_value(&doc)?;
-        let rel = trust::open_cert(t.root, t.cert, now)?;
+        let rel = trust::open_cert(t.roots, t.cert, now)?;
         trust::verify_doc(trust::MANIFEST_DOMAIN, &rel, &t.cert.key_id, &doc)?;
         m.check_compat()?;
         if self.is_revoked(&m.id, &m.version) {
@@ -147,7 +148,7 @@ impl Store {
         t: &Trust,
         now: u64,
     ) -> Result<Vec<(String, Outcome)>> {
-        let rel = trust::open_cert(t.root, t.cert, now)?;
+        let rel = trust::open_cert(t.roots, t.cert, now)?;
         trust::verify_doc(trust::REVOCATIONS_DOMAIN, &rel, &t.cert.key_id, list)?;
         let issued = list["issued_at"]
             .as_u64()
@@ -190,6 +191,39 @@ impl Store {
             out.push((id, outcome));
         }
         Ok(out)
+    }
+}
+
+impl Store {
+    /// Every model held on this device, sorted by id: its active version, or `None` when a
+    /// revocation disabled it, and the manifest of that version (the newest one held when
+    /// disabled, so the app can still name what it lost). Read from the installed copies, which
+    /// were verified at install, and never from the unsigned registry index.
+    pub fn models(&self) -> Vec<(String, Option<String>, Manifest)> {
+        let Ok(rd) = fs::read_dir(self.root.join("models")) else {
+            return vec![];
+        };
+        let mut out: Vec<_> = rd
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_string_lossy().to_string();
+                let dir = self.model_dir(&id).ok()?;
+                let active = self.active(&id);
+                let shown = active.clone().or_else(|| {
+                    fs::read_dir(&dir)
+                        .ok()?
+                        .flatten()
+                        .filter_map(|v| v.file_name().into_string().ok())
+                        .filter(|v| parse_version(v).is_some())
+                        .max_by_key(|v| parse_version(v))
+                })?;
+                let text = fs::read_to_string(dir.join(&shown).join(MANIFEST_FILE)).ok()?;
+                let m = Manifest::from_value(&serde_json::from_str(&text).ok()?).ok()?;
+                Some((id, active, m))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 }
 

@@ -280,6 +280,60 @@ async fn serve_refuses_a_checkpoint_the_registry_never_listed() {
     }
 }
 
+/// Resuming a run names a checkpoint the registry listed, like serving one.
+/// An absolute path, a `../` walk or an unknown id is refused before any
+/// process starts, so a request cannot load weights from outside the models
+/// directory into a run.
+#[tokio::test]
+async fn resume_refuses_a_checkpoint_the_registry_never_listed() {
+    let tmp = TempDir::new().unwrap();
+    let models_dir = tmp.path().join("models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    let outside = tmp.path().join("elsewhere").join("not_ours");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("model.safetensors"), b"someone else's").unwrap();
+
+    let dev_state = Arc::new(DevState {
+        env: TrainingEnvironment::new(tmp.path().join("env")),
+        supervisor: TrainingSupervisor::new(),
+        registry: ModelRegistry::new(models_dir),
+    });
+    let addr = spawn_test_server(dev_state).await;
+
+    for id in [
+        outside.to_string_lossy().to_string(),
+        "../elsewhere/not_ours".to_string(),
+        "no_such_run".to_string(),
+    ] {
+        let url = format!("http://{addr}/api/dev/train/start");
+        let run_dir = tmp.path().join("run").to_string_lossy().to_string();
+        let body = serde_json::json!({
+            "run_dir": run_dir,
+            "recipe": {"vocab_size": 32},
+            "config": {
+                "run_id": "r", "dataset_id": "d", "tokenizer_name": "t", "recipe_name": "q",
+                "batch_size": 4, "gradient_accumulation_steps": 1, "learning_rate": 0.001,
+                "warmup_steps": 1, "max_tokens": 100, "checkpoint_every_steps": 10,
+                "sample_every_steps": 10, "resume_from": id
+            }
+        });
+        let (status, text) = tokio::task::spawn_blocking(move || post_json(&url, &body))
+            .await
+            .unwrap();
+        assert_eq!(status, 200, "start returned {status}: {text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v.get("error").and_then(|e| e.as_str()),
+            Some("no such checkpoint in the registry"),
+            "resuming from {id} was not refused: {text}"
+        );
+        assert!(
+            !tmp.path().join("run").join("job_config.json").exists(),
+            "a run was started for {id}"
+        );
+    }
+}
+
 /// Recording a work-log entry, giving it feedback, and seeing it become a
 /// dataset row. The feedback is a person's click (here, the test's POST); no
 /// model is asked to grade anything, and the answer never reaches `messages`.

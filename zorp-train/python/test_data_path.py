@@ -80,13 +80,41 @@ def test_corpus_is_encoded_and_out_of_range_ids_are_dropped():
             f.write(json.dumps({"text": "aa bbbb aa"}) + "\n")
             f.write(json.dumps({"text": "cccccc"}) + "\n")
         ids, dropped = m.load_token_stream(p, FakeTokenizer(), 1000)
-        assert ids == [2, 4, 2, 6], ids
+        assert list(ids) == [2, 4, 2, 6], ids
         assert dropped == 0
         # A vocabulary smaller than the tokenizer's ids drops, never clamps:
         # clamping would train on a token the text did not contain.
         ids, dropped = m.load_token_stream(p, FakeTokenizer(), 5)
-        assert ids == [2, 4, 2], ids
+        assert list(ids) == [2, 4, 2], ids
         assert dropped == 1, dropped
+
+
+class FakeTokenizerWithEos(FakeTokenizer):
+    def token_to_id(self, token):
+        return 99 if token == "<|endoftext|>" else None
+
+
+def test_documents_are_separated_by_end_of_text():
+    m = load()
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "c.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"text": "aa bbbb"}) + "\n")
+            f.write(json.dumps({"text": "cccccc"}) + "\n")
+        ids, _ = m.load_token_stream(p, FakeTokenizerWithEos(), 1000)
+        assert list(ids) == [2, 4, 99, 6, 99], list(ids)
+        # An end-of-text id outside the recipe's vocabulary is not appended either.
+        ids, _ = m.load_token_stream(p, FakeTokenizerWithEos(), 50)
+        assert list(ids) == [2, 4, 6], list(ids)
+
+
+def test_validation_is_the_tail_and_never_overlaps_training():
+    m = load()
+    tokens = list(range(1000))
+    train, val = m.split_validation(tokens, 0.1)
+    assert list(train) == list(range(900)) and list(val) == list(range(900, 1000))
+    assert m.split_validation(tokens, 0.0) == (tokens, None)
+    assert m.split_validation([1, 2, 3], 0.1)[1] is None
 
 
 def test_train_refuses_without_mlx():
