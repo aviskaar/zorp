@@ -133,6 +133,16 @@ pub struct CheckpointMetadata {
     pub loss: f64,
     pub checkpoint_dir: String,
     pub created_at_iso: String,
+    /// `pretrain` for a model trained here from scratch, `finetune` for an
+    /// adapter over `base_model`.
+    #[serde(default = "pretrain_kind")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_model: Option<String>,
+}
+
+fn pretrain_kind() -> String {
+    "pretrain".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -217,4 +227,7 @@ pub enum TrainEvent {
     Error {
         message: String,
     },
+    /// The trainer exited cleanly. Without it a page cannot tell a finished
+    /// run from one still loading.
+    Done,
 }

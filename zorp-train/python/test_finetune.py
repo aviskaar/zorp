@@ -101,6 +101,13 @@ def test_two_steps_save_a_loadable_adapter(tmp_path):
     assert init["mlx_lm_version"]
     assert [e["step"] for e in events if e["type"] == "step"] == [1, 2]
     assert any(e["type"] == "val" for e in events)
+    last = [e for e in events if e["type"] == "step"][-1]
+    final = events[-1]
+    assert final["type"] == "checkpoint" and final["loss"] == last["loss"]
+    # The registry lists and serves the adapter from this record.
+    record = json.loads((tmp_path / "adapters" / "checkpoint.json").read_text())
+    assert record["kind"] == "finetune" and record["base_model"] == BASE
+    assert record["step"] == 2 and record["loss"] == last["loss"]
     mlx_lm.load(BASE, adapter_path=str(tmp_path / "adapters"))
 
 

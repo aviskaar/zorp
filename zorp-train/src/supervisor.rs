@@ -308,33 +308,34 @@ impl TrainingSupervisor {
                 .unwrap_or_default();
 
             match wait_res {
+                Ok(status) if status.success() => {
+                    let _ = tx.send(TrainEvent::Done);
+                }
                 Ok(status) => {
-                    if !status.success() {
-                        let status_msg = match status.code() {
-                            Some(code) => format!("process exited with code {code}"),
-                            None => {
-                                #[cfg(unix)]
-                                {
-                                    use std::os::unix::process::ExitStatusExt;
-                                    if let Some(sig) = status.signal() {
-                                        format!("process terminated by signal {sig}")
-                                    } else {
-                                        "process terminated abnormally".to_string()
-                                    }
-                                }
-                                #[cfg(not(unix))]
-                                {
+                    let status_msg = match status.code() {
+                        Some(code) => format!("process exited with code {code}"),
+                        None => {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::process::ExitStatusExt;
+                                if let Some(sig) = status.signal() {
+                                    format!("process terminated by signal {sig}")
+                                } else {
                                     "process terminated abnormally".to_string()
                                 }
                             }
-                        };
-                        let message = if collected_stderr.is_empty() {
-                            status_msg
-                        } else {
-                            format!("{status_msg}: {}", collected_stderr.join("\n"))
-                        };
-                        let _ = tx.send(TrainEvent::Error { message });
-                    }
+                            #[cfg(not(unix))]
+                            {
+                                "process terminated abnormally".to_string()
+                            }
+                        }
+                    };
+                    let message = if collected_stderr.is_empty() {
+                        status_msg
+                    } else {
+                        format!("{status_msg}: {}", collected_stderr.join("\n"))
+                    };
+                    let _ = tx.send(TrainEvent::Error { message });
                 }
                 Err(e) => {
                     let message = if collected_stderr.is_empty() {

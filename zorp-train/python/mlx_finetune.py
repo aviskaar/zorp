@@ -246,8 +246,11 @@ def main():
             handle,
         )
 
+    last_loss = [0.0]
+
     class EventCallback:
         def on_train_loss_report(self, info):
+            last_loss[0] = float(info.get("train_loss", 0.0))
             emit_event(
                 {
                     "type": "step",
@@ -298,8 +301,23 @@ def main():
     except Exception as exc:  # noqa: BLE001
         return fail("fine-tune failed: %s" % exc)
 
+    # What the model registry lists and serves: the adapter only means
+    # something on top of the base model it was trained from.
+    with open(os.path.join(adapter_dir, "checkpoint.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "kind": "finetune",
+                "run_id": config.get("run_id", os.path.basename(os.path.abspath(run_dir))),
+                "step": iters,
+                "loss": last_loss[0],
+                "base_model": base_model,
+                "method": method,
+                "created_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            },
+            handle,
+        )
     emit_event(
-        {"type": "checkpoint", "step": iters, "loss": 0.0, "path": adapter_dir}
+        {"type": "checkpoint", "step": iters, "loss": last_loss[0], "path": adapter_dir}
     )
     time.sleep(0.05)
     return 0

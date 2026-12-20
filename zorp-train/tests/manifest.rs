@@ -135,6 +135,8 @@ fn test_checkpoint_metadata_serde() {
         loss: 2.45,
         checkpoint_dir: "/checkpoints/step-500".to_string(),
         created_at_iso: "2026-09-14T20:00:00Z".to_string(),
+        kind: "pretrain".to_string(),
+        base_model: None,
     };
     let serialized = serde_json::to_string(&meta).expect("serialize metadata");
     let deserialized: CheckpointMetadata =
@@ -374,4 +376,23 @@ fn an_init_event_says_whether_the_run_was_resumed() {
         }
         other => panic!("expected an init event, got {other:?}"),
     }
+}
+
+/// A listing saved before fine-tunes were listed has no `kind`, and is a
+/// pretraining checkpoint rather than a parse error.
+#[test]
+fn checkpoint_metadata_without_kind_is_pretrain() {
+    let meta: CheckpointMetadata = serde_json::from_str(
+        r#"{"run_id":"r","step":1,"loss":1.0,"checkpoint_dir":"/c","created_at_iso":"t"}"#,
+    )
+    .unwrap();
+    assert_eq!(meta.kind, "pretrain");
+    assert_eq!(meta.base_model, None);
+}
+
+#[test]
+fn a_done_event_is_kept() {
+    let event: TrainEvent = serde_json::from_str(r#"{"type":"done"}"#).unwrap();
+    assert_eq!(event, TrainEvent::Done);
+    assert_eq!(serde_json::to_string(&event).unwrap(), r#"{"type":"done"}"#);
 }
