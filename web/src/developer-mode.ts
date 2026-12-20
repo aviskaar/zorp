@@ -190,9 +190,9 @@ export class DeveloperModeView {
 
   private async renderFeedbackTab(body: Element): Promise<void> {
     body.innerHTML = `
-      <section class="dev-section">
+      <section class="dev-card">
         <h3>Work logs and feedback</h3>
-        <p class="dev-hint">
+        <p class="dev-muted">
           Every thumbs-up, thumbs-down, and "better answer" you give under an
           answer is recorded here, verbatim, on this machine. Nothing a model
           wrote is ever read back as a label: the signal is yours. Build a
@@ -245,20 +245,20 @@ export class DeveloperModeView {
 
   private async renderFineTuneTab(body: Element): Promise<void> {
     body.innerHTML = `
-      <section class="dev-section">
+      <section class="dev-card">
         <h3>Fine-tune on your feedback</h3>
-        <p class="dev-hint">
+        <p class="dev-muted">
           Turn the work log into a dataset and run a round. SFT trains on the
           answers you kept or improved; DPO trains on the pairs where you wrote
           a better answer. The run reports what it trained on, and a build with
           no examples is refused rather than run on nothing. Fine-tuning needs
           mlx-lm on an Apple Silicon machine.
         </p>
-        <div class="dev-field">
+        <div class="form-field">
           <label>Base model (a registry checkpoint id, or a local model path)</label>
           <input type="text" id="ft-base-model" placeholder="my-checkpoint" />
         </div>
-        <div class="dev-field">
+        <div class="form-field">
           <label>Method</label>
           <select id="ft-method">
             <option value="lora">LoRA (adapters)</option>
@@ -267,7 +267,7 @@ export class DeveloperModeView {
           </select>
         </div>
         <div id="ft-dataset-preview" class="dev-metric-row">Loading dataset…</div>
-        <div class="dev-field">
+        <div class="form-field">
           <button class="btn btn-allow" id="ft-start">Build dataset and start round</button>
         </div>
         <p class="dev-result" id="ft-result"></p>
@@ -935,7 +935,7 @@ export class DeveloperModeView {
             <span class="status-indicator" id="train-status-badge">Idle</span>
           </div>
           <div class="chart-container">
-            <svg id="loss-svg" width="100%" height="220" style="background:#101216;border-radius:8px;display:block;"></svg>
+            <svg id="loss-svg" width="100%" height="220" style="width:100%;height:220px;background:#101216;border-radius:8px;display:block;"></svg>
           </div>
         </div>
 
@@ -955,15 +955,15 @@ export class DeveloperModeView {
           tokens. A synthetic run still produces a loss curve, so the run
           reports which of the two it was.</p>
           <div class="form-grid">
-            <div class="form-row">
+            <div class="form-field">
               <label for="pt-dataset">Dataset Path</label>
               <input type="text" id="pt-dataset" value=".zorp/training/data/pretrain.jsonl" />
             </div>
-            <div class="form-row">
+            <div class="form-field">
               <label for="pt-tokenizer">Tokenizer Directory</label>
               <input type="text" id="pt-tokenizer" value=".zorp/training/tokenizer" />
             </div>
-            <div class="form-row">
+            <div class="form-field">
               <label for="pt-resume-from">Continue from checkpoint</label>
               <select id="pt-resume-from">
                 <option value="">Fresh run</option>
