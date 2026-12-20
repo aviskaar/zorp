@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// Developer Mode's state: the training environment, the recipes, the
-/// tokenizer, a running pretraining job and the checkpoints it left.
+/// RL Studio's state: the training environment, the recipes, the tokenizer,
+/// the feedback people gave in chat, a running fine-tune or pretraining job,
+/// and the models those runs left.
 @MainActor
 @Observable
 public final class DevModeModel {
@@ -38,11 +39,47 @@ public final class DevModeModel {
     public private(set) var lastStep: TrainEvent?
     public private(set) var samples: [(step: Int, prompt: String, output: String)] = []
     public private(set) var log: [String] = []
+    /// Held-out loss, which fine-tunes report beside their steps.
+    public private(set) var valLosses: [LossPoint] = []
+    /// `finetune` or `pretrain` for the run on screen, nil before any.
+    public private(set) var runKind: String?
+    public private(set) var runId: String?
+    /// The last run ended cleanly. A run that failed says so in `message`.
+    public private(set) var finished = false
+
+    /// Answers rated in chat, newest first, and their counts.
+    public private(set) var workLog: [WorkLogRow] = []
+    public private(set) var workLogCounts: WorkLogCounts?
+
+    /// How many rated answers a round would train on, and how many of those
+    /// are new since the last round started from feedback.
+    public var trainable: Int { workLog.filter(\.trainsOn).count }
+    public var newExamples: Int { max(0, trainable - defaults.integer(forKey: Self.lastRoundKey)) }
+    /// Enough new feedback to make another round worth suggesting. A person
+    /// still starts it: nothing here trains on its own (ADR 0157).
+    public var suggestsRound: Bool { status != nil && newExamples >= Self.roundThreshold }
+    public static let roundThreshold = 10
+    static let lastRoundKey = "rlstudio.lastRoundExamples"
+    let defaults: UserDefaults
 
     private var streamTask: Task<Void, Never>?
 
-    public init(client: ZorpClient) {
+    public init(client: ZorpClient, defaults: UserDefaults = .standard) {
         self.client = client
+        self.defaults = defaults
+    }
+
+    /// Whether this server can train at all, and the feedback so far. Cheap
+    /// enough for launch, so chat can offer feedback and suggest a round.
+    public func refreshAvailability() async {
+        status = try? await client.devStatus()
+        await loadWorkLog()
+    }
+
+    public func loadWorkLog() async {
+        guard let listing = try? await client.devWorkLog() else { return }
+        workLog = listing.rows
+        workLogCounts = listing.counts
     }
 
     public func load() async {
@@ -58,6 +95,7 @@ public final class DevModeModel {
         }
         recipes = (try? await client.devRecipes().recipes) ?? []
         checkpoints = (try? await client.devModels()) ?? []
+        await loadWorkLog()
         listen()
     }
 
@@ -91,11 +129,45 @@ public final class DevModeModel {
         }
     }
 
-    public func start(config: TrainingJobConfig, runDir: String) async {
+    private func resetRun(kind: String, id: String) {
         losses = []
+        valLosses = []
         samples = []
         info = nil
         lastStep = nil
+        finished = false
+        runKind = kind
+        runId = id
+    }
+
+    /// Start a fine-tune round on the rated answers, or on files the person
+    /// chose. Returns whether it started.
+    @discardableResult
+    public func startFineTune(_ config: FineTuneJobConfig, dataset: String?, validation: String?) async -> Bool {
+        resetRun(kind: "finetune", id: config.runId)
+        do {
+            let result = try await client.devStartFineTune(config, externalDataset: dataset, externalValidation: validation)
+            guard result.ok else {
+                runId = nil
+                message = result.error ?? "The fine-tune did not start."
+                return false
+            }
+            training = true
+            paused = false
+            if dataset == nil { defaults.set(trainable, forKey: Self.lastRoundKey) }
+            let n = result.examples ?? 0
+            message = "Fine-tuning \(config.runId) on \(n) \(n == 1 ? "example" : "examples")."
+            listen()
+            return true
+        } catch {
+            runId = nil
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    public func start(config: TrainingJobConfig, runDir: String) async {
+        resetRun(kind: "pretrain", id: config.runId)
         do {
             let result = try await client.devStartTraining(runDir: runDir, config: config)
             if result.ok {
@@ -126,23 +198,29 @@ public final class DevModeModel {
         checkpoints = (try? await client.devModels()) ?? checkpoints
     }
 
-    /// Serve a checkpoint on loopback and point the next message at it.
-    public func open(_ checkpoint: CheckpointMetadata, in app: AppState) async {
+    /// Serve a model on loopback and send the next chat message to it. The
+    /// model chat used before is remembered: the served one lives only as
+    /// long as this app, so a relaunch puts the old one back.
+    public func useInChat(_ checkpoint: CheckpointMetadata, in app: AppState) async -> Bool {
+        message = "Starting \(checkpoint.runId)…"
         do {
             let served = try await client.devServe(checkpointDir: checkpoint.checkpointDir)
             guard served.status == "ok", let base = served.baseURL else {
-                message = served.error ?? "The checkpoint could not be served."
-                return
+                message = served.error ?? "The model could not be served."
+                return false
             }
-            let name = "\(checkpoint.runId)-step\(checkpoint.step)"
+            let name = served.model ?? "\(checkpoint.runId)-step\(checkpoint.step)"
+            ServedModel.rememberPrevious(app.settings, servedBaseURL: base, defaults: defaults)
             if let error = await app.save(SettingsUpdate(provider: .openai, baseURL: base, model: name)) {
                 message = error
-            } else {
-                message = "Serving \(name). New messages go to it."
-                await app.loadModels(baseURL: base)
+                return false
             }
+            message = "Chat now goes to \(name). The first answer loads the model."
+            await app.loadModels(baseURL: base)
+            return true
         } catch {
             message = error.localizedDescription
+            return false
         }
     }
 
@@ -160,6 +238,14 @@ public final class DevModeModel {
         case .sample(let step, let prompt, let output):
             samples.insert((step, prompt, output), at: 0)
             if samples.count > 20 { samples.removeLast() }
+        case .val(let step, let loss):
+            valLosses.append(LossPoint(step: step, loss: loss))
+        case .done:
+            training = false
+            paused = false
+            finished = true
+            message = runKind == "finetune" ? "Fine-tune finished. Use it in chat from Models." : "Run finished."
+            Task { checkpoints = (try? await client.devModels()) ?? checkpoints }
         case .checkpoint(let step, let loss, let path):
             log.insert("Checkpoint at step \(step), loss \(String(format: "%.4f", loss)): \(path)", at: 0)
             Task { checkpoints = (try? await client.devModels()) ?? checkpoints }
@@ -197,5 +283,38 @@ public final class DevModeModel {
     public func close() {
         streamTask?.cancel()
         streamTask = nil
+    }
+}
+
+/// The model chat used before "Use in Chat", kept so a relaunch, when the
+/// served model is gone, can put it back.
+enum ServedModel {
+    static let servedKey = "rlstudio.servedBaseURL"
+    static let previousKey = "rlstudio.previousModel"
+
+    struct Previous: Codable, Equatable {
+        var provider: String
+        var baseURL: String
+        var model: String
+    }
+
+    static func rememberPrevious(_ settings: Settings?, servedBaseURL: String, defaults: UserDefaults) {
+        // Serving a second model keeps the original as the one to go back to.
+        if let settings, settings.baseURL != defaults.string(forKey: servedKey) {
+            let previous = Previous(provider: settings.provider.rawValue, baseURL: settings.baseURL, model: settings.model)
+            defaults.set(try? JSONEncoder().encode(previous), forKey: previousKey)
+        }
+        defaults.set(servedBaseURL, forKey: servedKey)
+    }
+
+    /// The settings to restore when chat still points at a served model that
+    /// this launch never started, or nil.
+    static func restoreAfterRelaunch(_ settings: Settings?, defaults: UserDefaults) -> SettingsUpdate? {
+        guard let settings, let served = defaults.string(forKey: servedKey), settings.baseURL == served else { return nil }
+        defaults.removeObject(forKey: servedKey)
+        guard let data = defaults.data(forKey: previousKey),
+              let previous = try? JSONDecoder().decode(Previous.self, from: data),
+              let provider = ModelProvider(rawValue: previous.provider) else { return nil }
+        return SettingsUpdate(provider: provider, baseURL: previous.baseURL, model: previous.model)
     }
 }

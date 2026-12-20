@@ -29,6 +29,10 @@ public final class SessionViewModel {
     public private(set) var sessionId: String?
     public var title: String
     public private(set) var items: [TimelineItem] = []
+    /// Feedback given on answers, by timeline item id: the work-log id once
+    /// recorded, and the thumbs. Kept here, not in the row, because rows are
+    /// recreated as the conversation scrolls.
+    public var ratings: [UUID: AnswerRating] = [:]
     /// A turn, a panel or a run occupies the session.
     public private(set) var isRunning = false
     /// The model is between a request and its answer.
@@ -583,5 +587,22 @@ public final class SessionViewModel {
     public var contextFraction: Double? {
         guard let limit = limitTokens, limit > 0 else { return nil }
         return min(1, Double(usedTokens) / Double(limit))
+    }
+}
+
+public struct AnswerRating: Equatable, Sendable {
+    public var workLogId: String?
+    public var choice: String?
+}
+
+extension SessionViewModel {
+    /// What the person asked for the answer at `id`: the nearest message of
+    /// theirs above it.
+    public func prompt(before id: UUID) -> String? {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+        for item in items[..<index].reversed() {
+            if case .user(let text) = item.kind { return text }
+        }
+        return nil
     }
 }

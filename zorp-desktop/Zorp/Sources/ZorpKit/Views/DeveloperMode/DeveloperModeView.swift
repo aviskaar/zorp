@@ -3,52 +3,6 @@ import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Developer Mode: train a tokenizer and a small model on this Mac with
-/// MLX, watch the run, and chat with what it produced. Five tabs, the same
-/// five the browser has.
-public struct DeveloperModeView: View {
-    @Bindable var app: AppState
-    @State private var model: DevModeModel
-    @State private var tab = "pretrain"
-
-    public init(app: AppState) {
-        self.app = app
-        _model = State(initialValue: DevModeModel(client: app.client))
-    }
-
-    public var body: some View {
-        Group {
-            if let unavailable = model.unavailable {
-                ContentUnavailableView("Developer Mode is unavailable", systemImage: "hammer",
-                                       description: Text(unavailable))
-            } else {
-                TabView(selection: $tab) {
-                    EnvironmentTab(model: model).tabItem { Label("Environment", systemImage: "cpu") }.tag("environment")
-                    TokenizerTab(model: model).tabItem { Label("Tokenizer", systemImage: "textformat.abc") }.tag("tokenizer")
-                    ArchitectureTab(model: model).tabItem { Label("Architecture", systemImage: "square.stack.3d.up") }.tag("architecture")
-                    PretrainTab(model: model).tabItem { Label("Pretrain", systemImage: "chart.xyaxis.line") }.tag("pretrain")
-                    RegistryTab(app: app, model: model).tabItem { Label("Models", systemImage: "shippingbox") }.tag("registry")
-                }
-                .padding()
-            }
-        }
-        .frame(minWidth: 760, minHeight: 560)
-        .safeAreaInset(edge: .bottom) {
-            if let message = model.message {
-                HStack {
-                    Text(message).font(.callout).textSelection(.enabled)
-                    Spacer()
-                    Button { model.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
-                }
-                .padding(10)
-                .background(.bar)
-            }
-        }
-        .task { await model.load() }
-        .onDisappear { model.close() }
-    }
-}
-
 struct EnvironmentTab: View {
     var model: DevModeModel
     @State private var datasetPath = ""
@@ -372,36 +326,6 @@ struct Metric: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
             Text(value).font(.callout).monospacedDigit()
-        }
-    }
-}
-
-struct RegistryTab: View {
-    @Bindable var app: AppState
-    var model: DevModeModel
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text("Checkpoints from local runs. Open in Zorp serves one on this Mac and points new messages at it.")
-                .font(.callout).foregroundStyle(.secondary)
-            List(model.checkpoints) { checkpoint in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(checkpoint.runId), step \(checkpoint.step)")
-                        Text("loss \(String(format: "%.4f", checkpoint.loss)) · \(checkpoint.createdAtIso)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: checkpoint.checkpointDir)])
-                    }
-                    Button("Open in Zorp") { Task { await model.open(checkpoint, in: app) } }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-            .overlay {
-                if model.checkpoints.isEmpty { Text("No checkpoints yet.").foregroundStyle(.secondary) }
-            }
         }
     }
 }

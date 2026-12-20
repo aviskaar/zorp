@@ -55,8 +55,17 @@ public final class AppState: SessionHost {
     /// The agent the next new chat starts under, chosen before it answers.
     public var pendingAgent: String?
 
+    /// Chat, or RL Studio: the same window, a different sidebar and pane.
+    public enum Mode: String, Sendable { case chat, studio }
+    public var mode: Mode = .chat
+    /// The RL Studio pane on screen, so chat can open it at Fine-tune.
+    public var studioSection: StudioSection = .start
+    /// RL Studio's state, shared with chat for feedback and the round banner.
+    public let studio: DevModeModel
+
     public init(baseURL: URL) {
         client = ZorpClient(baseURL: baseURL)
+        studio = DevModeModel(client: client)
         current = SessionViewModel(client: client)
         current.host = self
     }
@@ -76,6 +85,11 @@ public final class AppState: SessionHost {
             _ = try? await client.putSettings(SettingsUpdate(apiKey: key))
         }
         await refreshSettings()
+        // A model RL Studio served last launch died with it. Chat goes back
+        // to what it used before, rather than to a port nothing answers on.
+        if let restore = ServedModel.restoreAfterRelaunch(settings, defaults: studio.defaults) {
+            _ = await save(restore)
+        }
         await handOverConnectionKeys()
         await refreshWorkspace()
         await refreshSessions()
@@ -88,6 +102,13 @@ public final class AppState: SessionHost {
         }
         await refreshCapabilities()
         await refreshKnownFiles()
+        await studio.refreshAvailability()
+    }
+
+    /// Open RL Studio at `section`.
+    public func openStudio(_ section: StudioSection) {
+        studioSection = section
+        mode = .studio
     }
 
     public func refreshCapabilities() async {
@@ -400,6 +421,37 @@ public final class AppState: SessionHost {
     public func refreshKnownFiles() async {
         if let listing = try? await client.listArtifacts() {
             knownFiles = Set(listing.files.map(\.path))
+        }
+    }
+}
+
+/// The panes of RL Studio's sidebar, in the order a person works through them.
+public enum StudioSection: String, CaseIterable, Identifiable, Sendable {
+    case start, feedback, finetune, models, pretrain, tokenizer, architecture
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .start: return "Start Here"
+        case .feedback: return "Feedback"
+        case .finetune: return "Fine-tune"
+        case .models: return "Models"
+        case .pretrain: return "Pretrain"
+        case .tokenizer: return "Tokenizer"
+        case .architecture: return "Architecture"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .start: return "flag.checkered"
+        case .feedback: return "hand.thumbsup"
+        case .finetune: return "slider.horizontal.3"
+        case .models: return "shippingbox"
+        case .pretrain: return "chart.xyaxis.line"
+        case .tokenizer: return "textformat.abc"
+        case .architecture: return "square.stack.3d.up"
         }
     }
 }
