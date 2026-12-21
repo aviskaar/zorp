@@ -4,6 +4,7 @@ import ZorpKit
 @main
 struct ZorpApp: App {
     @State private var app: AppState
+    @AppStorage("zorp.theme") private var themeID = ZorpTheme.default.id
 
     init() {
         // The server runs inside this process. If it cannot start, the
@@ -23,14 +24,22 @@ struct ZorpApp: App {
     }
 
     var body: some Scene {
+        let theme = ZorpTheme.named(themeID)
         WindowGroup("Zorp") {
             MainWindowView(app: app)
                 .frame(minWidth: 820, minHeight: 520)
+                .background(theme.bg)
+                .environment(\.zorpTheme, theme)
+                .tint(theme.primary)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .commands { AppCommands(app: app) }
 
         Settings {
             SettingsView(app: app)
+                .environment(\.zorpTheme, theme)
+                .tint(theme.primary)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
     }
 }
