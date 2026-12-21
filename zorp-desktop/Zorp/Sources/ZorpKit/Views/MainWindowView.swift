@@ -101,7 +101,7 @@ public struct MainWindowView: View {
         }
         .onChange(of: app.filesGeneration) {
             // A turn that wrote files is worth a look; open the pane once.
-            if !app.showFiles, app.current.items.contains(where: { $0.isTool }) {
+            if app.mode == .chat, !app.showFiles, app.current.items.contains(where: { $0.isTool }) {
                 Task {
                     if let listing = try? await app.client.listArtifacts(), !listing.files.isEmpty {
                         app.showFiles = true
