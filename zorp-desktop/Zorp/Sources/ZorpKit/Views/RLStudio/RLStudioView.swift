@@ -28,6 +28,7 @@ struct ModeSwitcher: View {
 /// pretrain from scratch, and send chat to what you trained (ADR 0157).
 public struct RLStudioView: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     private var model: DevModeModel { app.studio }
 
     public init(app: AppState) {
@@ -52,6 +53,8 @@ public struct RLStudioView: View {
                     row(.pretrain)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(theme.chrome)
             .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 300)
         } detail: {
             Group {
@@ -62,6 +65,8 @@ public struct RLStudioView: View {
                     pane
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.bg)
             .navigationTitle("RL Studio")
             .navigationSubtitle(app.studioSection.title)
             .safeAreaInset(edge: .bottom) {
@@ -75,7 +80,7 @@ public struct RLStudioView: View {
                             .accessibilityLabel("Dismiss")
                     }
                     .padding(10)
-                    .background(.bar)
+                    .background(theme.chrome)
                 }
             }
         }
@@ -89,6 +94,11 @@ public struct RLStudioView: View {
         Label(section.title, systemImage: section.systemImage)
             .badge(badge)
             .tag(section)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(app.studioSection == section ? theme.primary.opacity(0.18) : .clear)
+                    .padding(.horizontal, 8)
+            )
     }
 
     @ViewBuilder private var pane: some View {
@@ -108,6 +118,7 @@ public struct RLStudioView: View {
 /// The loop on one page, each step saying where it stands.
 struct StartPane: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     private var model: DevModeModel { app.studio }
     private var ready: Bool { model.status?.environmentStatus == "ready" }
 
@@ -121,7 +132,7 @@ struct StartPane: View {
                 LabeledContent("Status") {
                     Label(model.status?.environmentStatus ?? "checking…",
                           systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .foregroundStyle(ready ? .green : .orange)
+                        .foregroundStyle(ready ? theme.ok : .orange)
                 }
                 if !ready {
                     Text("Training runs on this Mac's GPU through MLX, in its own Python environment at ~/.zorp/training-env. Setting it up downloads a few hundred megabytes once.")
@@ -131,7 +142,7 @@ struct StartPane: View {
                         Button(model.settingUp ? "Setting up…" : "Set Up Environment") {
                             Task { await model.setUpEnvironment() }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                         .disabled(model.settingUp)
                     }
                 }
@@ -153,7 +164,7 @@ struct StartPane: View {
                 HStack {
                     Spacer()
                     Button("Fine-tune…") { app.studioSection = .finetune }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                         .disabled(!ready)
                 }
             }
@@ -166,12 +177,14 @@ struct StartPane: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 }
 
 /// Every answer rated in chat, and whether the next round trains on it.
 struct FeedbackPane: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     private var model: DevModeModel { app.studio }
 
     var body: some View {
@@ -184,28 +197,31 @@ struct FeedbackPane: View {
                 Metric(label: "Trains on", value: "\(model.trainable)")
                 Spacer()
                 Button("Refresh") { Task { await model.loadWorkLog() } }
+                    .buttonStyle(ZorpPillButtonStyle())
                 Button("Fine-tune on These…") { app.studioSection = .finetune }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(ZorpPrimaryButtonStyle())
                     .disabled(model.trainable == 0)
             }
             .padding([.horizontal, .top])
             List(model.workLog) { row in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(row.prompt).font(.headline).lineLimit(2)
+                        Text(row.prompt).font(.zorp(13, weight: .semibold, relativeTo: .headline)).lineLimit(2)
                         Spacer()
                         Text(tag(row)).font(.caption)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background((row.trainsOn ? Color.green : Color.secondary).opacity(0.15))
+                            .background((row.trainsOn ? theme.ok : theme.muted).opacity(0.15))
                             .clipShape(Capsule())
                     }
-                    Text(row.editedAnswer ?? row.answer).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                    Text(row.editedAnswer ?? row.answer).font(.callout).foregroundStyle(theme.muted).lineLimit(3)
                     if !row.model.isEmpty {
                         Text(row.model).font(.caption2).foregroundStyle(.tertiary)
                     }
                 }
                 .padding(.vertical, 4)
+                .listRowBackground(Color.clear)
             }
+            .scrollContentBackground(.hidden)
             .overlay {
                 if model.workLog.isEmpty {
                     ContentUnavailableView("No feedback yet", systemImage: "hand.thumbsup",
@@ -291,17 +307,13 @@ struct FineTunePane: View {
                     TextField("Name", text: $runName, prompt: Text(defaultName))
                 }
                 Section {
-                    HStack {
-                        Button("Start Fine-tune") { Task { await start() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!canStart)
-                        if model.training {
-                            Button("Stop", role: .destructive) { Task { await model.stop() } }
-                        }
-                    }
+                    Button("Start Fine-tune") { Task { await start() } }
+                        .buttonStyle(ZorpPrimaryButtonStyle())
+                        .disabled(!canStart)
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .frame(width: 380)
 
             RunView(app: app)
@@ -333,6 +345,7 @@ struct FineTunePane: View {
 /// to chat with it.
 struct RunView: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     private var model: DevModeModel { app.studio }
 
     private struct Point: Identifiable {
@@ -349,44 +362,77 @@ struct RunView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 18) {
-                Metric(label: "Run", value: model.runId ?? "—")
-                if case .step(let step, let loss, _, _, let tps, let mem, _, _, _)? = model.lastStep {
-                    Metric(label: "Step", value: "\(step)")
-                    Metric(label: "Loss", value: String(format: "%.3f", loss))
-                    Metric(label: "Tokens/s", value: String(format: "%.0f", tps))
-                    Metric(label: "Memory", value: String(format: "%.1f GB", mem))
+            HStack(spacing: 8) {
+                Text(model.runId ?? "No run yet")
+                    .font(.zorp(20, weight: .semibold, relativeTo: .title2))
+                    .foregroundStyle(theme.text)
+                    .lineLimit(1)
+                Spacer()
+                if model.training {
+                    Button("Stop", role: .destructive) { Task { await model.stop() } }
+                        .buttonStyle(ZorpPillButtonStyle())
                 }
-                if let held = model.valLosses.last {
-                    Metric(label: "Held-out loss", value: String(format: "%.3f", held.loss))
+                if let dir = runCheckpoint?.checkpointDir {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: dir)])
+                    }
+                    .buttonStyle(ZorpPillButtonStyle())
                 }
             }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 18) {
+                    Metric(label: "Run", value: model.runId ?? "—")
+                    if case .step(let step, let loss, _, _, let tps, let mem, _, _, _)? = model.lastStep {
+                        Metric(label: "Step", value: "\(step)")
+                        Metric(label: "Loss", value: String(format: "%.3f", loss))
+                        Metric(label: "Tokens/s", value: String(format: "%.0f", tps))
+                        Metric(label: "Memory", value: String(format: "%.1f GB", mem))
+                    }
+                    if let held = model.valLosses.last {
+                        Metric(label: "Held-out loss", value: String(format: "%.3f", held.loss))
+                    }
+                }
+                if model.training {
+                    ProgressView().progressViewStyle(.linear).tint(theme.primary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .zorpCard()
             Chart(points) { p in
                 LineMark(x: .value("Step", p.step), y: .value("Loss", p.loss))
                     .foregroundStyle(by: .value("Series", p.series))
+                    .lineStyle(LossChart.stroke(p.series))
                 if p.series == "Held out" {
                     PointMark(x: .value("Step", p.step), y: .value("Loss", p.loss))
                         .foregroundStyle(by: .value("Series", p.series))
                 }
             }
+            .chartForegroundStyleScale(LossChart.scale(theme))
             .chartYAxisLabel("Loss")
             .chartXAxisLabel("Step")
             .frame(minHeight: 220)
             .overlay {
                 if points.isEmpty {
-                    Text(model.training ? "Loading the model…" : "No run yet.").foregroundStyle(.secondary)
+                    Text(model.training ? "Loading the model…" : "No run yet.").foregroundStyle(theme.muted)
                 }
             }
+            .padding(16)
+            .zorpCard()
             if model.finished, model.runKind == "finetune" {
                 HStack {
-                    Label("Finished", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label("Finished", systemImage: "checkmark.circle.fill").foregroundStyle(theme.ok)
                     Spacer()
                     Button("Use in Chat") { Task { await useLatest() } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                 }
             }
             Spacer()
         }
+    }
+
+    private var runCheckpoint: CheckpointMetadata? {
+        model.checkpoints.first { $0.runId == model.runId }
     }
 
     private func useLatest() async {
@@ -404,43 +450,49 @@ struct RunView: View {
 /// Everything trained on this Mac, and the button that sends chat to one.
 struct ModelsPane: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     private var model: DevModeModel { app.studio }
 
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
                 Text("Models trained on this Mac. Use in Chat starts one here and sends your next message to it. Your previous model comes back with the button here, or when Zorp relaunches.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(theme.muted)
                 Spacer()
                 if let previous = model.previousModel(in: app) {
                     Button("Back to \(previous)") { Task { await model.backToPreviousModel(in: app) } }
+                        .buttonStyle(ZorpPillButtonStyle())
                 }
                 Button("Refresh") { Task { await model.load() } }
+                    .buttonStyle(ZorpPillButtonStyle())
             }
             List(model.checkpoints.reversed()) { checkpoint in
                 HStack {
                     Image(systemName: checkpoint.isFineTune ? "slider.horizontal.3" : "chart.xyaxis.line")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.primary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(checkpoint.runId).font(.headline)
-                        Text(detail(checkpoint)).font(.caption).foregroundStyle(.secondary)
+                        Text(checkpoint.runId).font(.zorp(13, weight: .semibold, relativeTo: .headline))
+                        Text(detail(checkpoint)).font(.caption).foregroundStyle(theme.muted)
                     }
                     Spacer()
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: checkpoint.checkpointDir)])
                     }
+                    .buttonStyle(ZorpPillButtonStyle())
                     if checkpoint.chats {
                         Button("Use in Chat") {
                             Task { if await model.useInChat(checkpoint, in: app) { app.mode = .chat } }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                     } else {
                         Text("Trained on synthetic tokens: no tokenizer to chat with")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(theme.muted)
                     }
                 }
                 .padding(.vertical, 2)
+                .listRowBackground(Color.clear)
             }
+            .scrollContentBackground(.hidden)
             .overlay {
                 if model.checkpoints.isEmpty {
                     ContentUnavailableView("No models yet", systemImage: "shippingbox",
@@ -454,5 +506,17 @@ struct ModelsPane: View {
     private func detail(_ c: CheckpointMetadata) -> String {
         let what = c.isFineTune ? "Fine-tune of \(c.baseModel ?? "a base model")" : "Pretrained here"
         return "\(what) · step \(c.step) · loss \(String(format: "%.3f", c.loss)) · \(c.createdAtIso.prefix(10))"
+    }
+}
+
+/// The loss chart's colours: training in the accent, held-out dashed in a
+/// lighter primary. Shared by fine-tune and pretrain runs.
+enum LossChart {
+    static func scale(_ theme: ZorpTheme) -> KeyValuePairs<String, Color> {
+        ["Training": theme.accent, "Held out": theme.primary.opacity(0.7)]
+    }
+
+    static func stroke(_ series: String) -> StrokeStyle {
+        StrokeStyle(lineWidth: 2, dash: series == "Held out" ? [5, 4] : [])
     }
 }

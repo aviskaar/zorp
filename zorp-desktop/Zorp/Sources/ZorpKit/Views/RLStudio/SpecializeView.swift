@@ -5,6 +5,7 @@ import SwiftUI
 /// steps before it are done; when it refuses, what is missing is shown.
 struct SpecializePane: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     private var studio: DevModeModel { app.studio }
     private var client: ZorpClient { app.studio.client }
 
@@ -28,13 +29,14 @@ struct SpecializePane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
+                stepper
                 if sessionId.isEmpty {
                     start
                 } else if session == nil {
                     ProgressView().controlSize(.small)
                 } else {
                     if let error = session?.error {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(theme.danger)
                             .textSelection(.enabled)
                     }
                     if !blocked.isEmpty {
@@ -71,40 +73,43 @@ struct SpecializePane: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             Text("Give Zorp a dataset and say what the model should do. It checks the data, proposes a plan, splits the rows so nothing leaks into the test set, scores the base model, trains, and keeps the tuned model only if it scores higher.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(theme.muted)
             Spacer()
             if session != nil {
                 Button("New") { sessionId = ""; view = nil; draft = nil; problems = []; blocked = [] }
+                    .buttonStyle(ZorpPillButtonStyle())
             }
         }
     }
 
     private var start: some View {
-        GroupBox("Your data and goal") {
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("What should the model do?", text: $goal, prompt: Text("Flag text messages that are scams"))
-                HStack {
-                    TextField("Data file (.csv or .jsonl)", text: $dataPath)
-                    Button("Choose…") { if let p = FilePicker.file(types: ["csv", "jsonl"]) { dataPath = p } }
-                }
-                Button("Check the data") { Task { await create() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(goal.trimmingCharacters(in: .whitespaces).isEmpty || dataPath.isEmpty || busy != nil)
-                if !sessions.isEmpty {
-                    Divider()
-                    Text("Earlier sessions").font(.headline)
-                    ForEach(sessions) { s in
-                        HStack {
-                            Text(s.goal).lineLimit(1)
-                            Text(s.stage).font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Open") { sessionId = s.id; Task { await refresh() } }
-                        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your data and goal").font(.zorp(14, weight: .semibold, relativeTo: .headline))
+            TextField("What should the model do?", text: $goal, prompt: Text("Flag text messages that are scams"))
+            HStack {
+                TextField("Data file (.csv or .jsonl)", text: $dataPath)
+                Button("Choose…") { if let p = FilePicker.file(types: ["csv", "jsonl"]) { dataPath = p } }
+            }
+            Button("Check the data") { Task { await create() } }
+                .buttonStyle(ZorpPrimaryButtonStyle())
+                .disabled(goal.trimmingCharacters(in: .whitespaces).isEmpty || dataPath.isEmpty || busy != nil)
+            if !sessions.isEmpty {
+                Divider()
+                Text("Earlier sessions").font(.zorp(13, weight: .semibold, relativeTo: .headline))
+                ForEach(sessions) { s in
+                    HStack {
+                        Text(s.goal).lineLimit(1)
+                        Text(s.stage).font(.caption).foregroundStyle(theme.muted)
+                        Spacer()
+                        Button("Open") { sessionId = s.id; Task { await refresh() } }
+                            .buttonStyle(ZorpPillButtonStyle())
                     }
                 }
             }
-            .padding(6)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .zorpCard()
     }
 
     private var dataCard: some View {
@@ -117,7 +122,7 @@ struct SpecializePane: View {
                     HStack(alignment: .top) {
                         Text(name).bold().frame(width: 140, alignment: .leading)
                         Text("\(c.distinct) distinct · \(c.missing) missing · ~\(c.lengthP50) chars")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.muted)
                         if let counts = c.labelCounts {
                             Text(counts.sorted { $0.value > $1.value }.map { "\($0.key): \($0.value)" }.joined(separator: ", "))
                         }
@@ -141,22 +146,22 @@ struct SpecializePane: View {
         card("2 · Plan", done: approved("plan")) {
             if let note = session?.agentNote {
                 Text(note).font(.callout).padding(8)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    .background(theme.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .textSelection(.enabled)
             }
             if draft == nil {
                 HStack {
                     Button("Ask Zorp for a plan") { Task { await askForPlan() } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                         .disabled(busy != nil || view?.eda == nil || session?.runId != nil)
-                    if busy == "plan" { ProgressView().controlSize(.small); Text("Asking your chat model…").foregroundStyle(.secondary) }
+                    if busy == "plan" { ProgressView().controlSize(.small); Text("Asking your chat model…").foregroundStyle(theme.muted) }
                 }
             }
             if let binding = Binding($draft) {
                 planEditor(binding)
             }
             ForEach(problems, id: \.self) { p in
-                Label(p, systemImage: "xmark.circle").foregroundStyle(.red).font(.callout)
+                Label(p, systemImage: "xmark.circle").foregroundStyle(theme.danger).font(.callout)
             }
         }
     }
@@ -201,13 +206,16 @@ struct SpecializePane: View {
         }
         Text("Instruction put before each row").font(.caption).foregroundStyle(.secondary)
         TextEditor(text: plan.instruction).font(.body).frame(height: 60)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+            .scrollContentBackground(.hidden)
+            .padding(4)
+            .background(theme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.border))
         HStack {
             Button("Save plan") { Task { await savePlan() } }.disabled(locked || busy != nil)
             Button("Ask again") { Task { await askForPlan() } }.disabled(locked || busy != nil)
             if view?.plan != nil && !approved("plan") && view?.plan == draftWithLabels {
                 Button("Approve plan") { Task { await act { try await client.specApprove(sessionId, what: "plan") } } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(ZorpPrimaryButtonStyle())
             }
             if view?.plan != nil && view?.plan != draftWithLabels {
                 Text("Unsaved changes").font(.caption).foregroundStyle(.orange)
@@ -230,7 +238,7 @@ struct SpecializePane: View {
                 let shared = split.overlap.values.reduce(0, +)
                 Label(shared == 0 ? "No group appears in two splits" : "\(shared) groups appear in two splits",
                       systemImage: shared == 0 ? "checkmark.seal" : "xmark.octagon")
-                    .foregroundStyle(shared == 0 ? .green : .red)
+                    .foregroundStyle(shared == 0 ? theme.ok : theme.danger)
                 let dropped = (split.droppedDuplicatesOrEmpty ?? 0) + (split.droppedConflictingTexts ?? 0)
                 if dropped > 0 {
                     Text("Dropped \(split.droppedDuplicatesOrEmpty ?? 0) duplicate or empty rows and \(split.droppedConflictingTexts ?? 0) texts with two different labels.")
@@ -251,7 +259,7 @@ struct SpecializePane: View {
                     .font(.title3)
                 if let acc = b.accuracy { Text("Accuracy \(fmt(acc)) · \(b.unparseable ?? 0) answers that named no label").font(.callout) }
                 if let floor = b.majorityClassMacroF1 {
-                    Text("Always answering the commonest label would score \(fmt(floor)).").font(.caption).foregroundStyle(.secondary)
+                    Text("Always answering the commonest label would score \(fmt(floor)).").font(.caption).foregroundStyle(theme.muted)
                 }
             } else if session?.running == "baseline" {
                 HStack { ProgressView().controlSize(.small); Text("Scoring the base model on the test rows…") }
@@ -273,7 +281,7 @@ struct SpecializePane: View {
                         await studio.load()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(ZorpPrimaryButtonStyle())
                 .disabled(busy != nil || studio.training)
             } else if session?.runId != nil {
                 if view?.trainingRunning ?? false, view?.final == nil {
@@ -284,6 +292,10 @@ struct SpecializePane: View {
                         } else {
                             Text("Training…")
                         }
+                    }
+                    if case .step(let step, _, _, _, _, _, _, _, _)? = studio.lastStep, let iters = view?.training?.iters, iters > 0 {
+                        ProgressView(value: Double(min(step, iters)), total: Double(iters))
+                            .tint(theme.primary)
                     }
                 } else {
                     Text("Trained: \(session?.runId ?? "")").font(.callout)
@@ -298,9 +310,9 @@ struct SpecializePane: View {
                 Text("\(metricName(f.metric)): base \(fmt(f.base)) → tuned \(fmt(f.tuned))").font(.title3)
                 if f.kept == "tuned" {
                     Label("The tuned model is better by \(fmt(f.gain)). Keep it.", systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(theme.ok)
                     Button("Use in Chat") { Task { await useInChat(f.runId) } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                 } else {
                     Label("Tuning did not beat the base model, so the base model is kept.", systemImage: "arrow.uturn.backward")
                         .foregroundStyle(.orange)
@@ -316,13 +328,44 @@ struct SpecializePane: View {
     // MARK: Pieces
 
     private func card(_ title: String, done: Bool, @ViewBuilder content: () -> some View) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) { content() }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
-        } label: {
+        VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: done ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(done ? .green : .primary)
+                .font(.zorp(14, weight: .semibold, relativeTo: .headline))
+                .foregroundStyle(done ? theme.ok : theme.text)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .zorpCard()
+    }
+
+    /// The six steps as pills: done ones tinted, the next one filled.
+    /// Display only; each step's own card holds its button.
+    private var steps: [(title: String, done: Bool)] {
+        [("Data", approved("data")),
+         ("Plan", approved("plan")),
+         ("Split", view?.split != nil),
+         ("Base model", view?.baseline != nil),
+         ("Train", session?.runId != nil && !(view?.trainingRunning ?? false)),
+         ("Result", view?.final != nil)]
+    }
+
+    private var stepper: some View {
+        let steps = self.steps
+        let active = session == nil ? 0 : steps.firstIndex { !$0.done }
+        return HStack(spacing: 6) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                let isActive = index == active
+                Text("\(index + 1) · \(step.title)")
+                    .font(.zorp(12, weight: isActive ? .semibold : .medium, relativeTo: .caption))
+                    .foregroundStyle(isActive ? theme.onPrimary : step.done ? theme.primary : theme.muted)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(isActive ? theme.primary
+                                               : step.done ? theme.primary.opacity(0.18) : theme.surface))
+                    .overlay(Capsule().strokeBorder(isActive || step.done ? .clear : theme.border))
+                    .accessibilityLabel("Step \(index + 1), \(step.title), \(step.done ? "done" : isActive ? "current" : "not started")")
+            }
         }
     }
 
@@ -332,7 +375,7 @@ struct SpecializePane: View {
             Button(title) { Task { await act { try await client.specStep(sessionId, step) } } }
                 .disabled(busy != nil || running || !gate.isEmpty)
             if busy == step { ProgressView().controlSize(.small) }
-            if !gate.isEmpty { Text("Needs " + gate.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary) }
+            if !gate.isEmpty { Text("Needs " + gate.joined(separator: ", ")).font(.caption).foregroundStyle(theme.muted) }
         }
     }
 
