@@ -33,7 +33,7 @@ struct SpecializePane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 StudioHeader(eyebrow: "RL Studio · Fine-tune", title: title) {
-                    RunActions(app: app, runId: session?.runId)
+                    RunActions(app: app, runId: session?.runId, isLive: liveRun)
                     if session != nil {
                         Button("New run") {
                             sessionId = ""; view = nil; draft = nil; problems = []; blocked = []; picked = nil
@@ -85,6 +85,13 @@ struct SpecializePane: View {
         }
     }
 
+    /// Whether the studio's one live stream is this session's run, so its
+    /// curve and Stop belong on this page.
+    private var liveRun: Bool {
+        guard let runId = session?.runId else { return false }
+        return (view?.trainingRunning ?? false) || studio.runId == runId
+    }
+
     private var title: String {
         guard let session else { return "New run" }
         return session.runId ?? session.goal
@@ -114,8 +121,10 @@ struct SpecializePane: View {
             if session?.runId == nil {
                 baselineCard
                 trainCard
-            } else {
+            } else if liveRun {
                 RunView(app: app, details: runDetails, total: view?.training?.iters, showLive: false)
+            } else {
+                trainCard
             }
         default:
             baselineCard
@@ -454,7 +463,8 @@ struct SpecializePane: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(session == nil || index > active)
+                // Not .disabled: that would dim the step that is current.
+                .allowsHitTesting(session != nil && index <= active)
                 .accessibilityLabel("Step \(index + 1), \(step.title), \(step.done ? "done" : index == active ? "current" : "not started")")
                 .accessibilityAddTraits(isShown ? .isSelected : [])
             }

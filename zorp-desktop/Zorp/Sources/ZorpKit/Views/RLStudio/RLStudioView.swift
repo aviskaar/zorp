@@ -89,7 +89,7 @@ public struct RLStudioView: View {
                     if selected, model.training {
                         Circle().fill(theme.accent).frame(width: 7, height: 7)
                     } else {
-                        Text(run.stage).font(.zorp(11)).foregroundStyle(run.stage == "kept" ? theme.ok : theme.dim)
+                        Text(run.stage).font(.zorp(11)).foregroundStyle(run.stage == "evaluated" ? theme.ok : theme.dim)
                     }
                 }
             }
@@ -302,6 +302,8 @@ struct FineTunePane: View {
     @State private var steps = 100
     @State private var learningRate = "1e-5"
     @State private var runName = ""
+    /// The step count the run on screen started with, for its axis and bar.
+    @State private var runSteps: Int?
 
     private var ready: Bool { model.status?.environmentStatus == "ready" }
     private var canStart: Bool {
@@ -317,7 +319,7 @@ struct FineTunePane: View {
                 }
                 HStack(alignment: .top, spacing: 16) {
                     form.frame(width: 360)
-                    RunView(app: app, details: details, total: model.training || model.finished ? steps : nil)
+                    RunView(app: app, details: details, total: model.training || model.finished ? runSteps : nil)
                 }
             }
             .padding(.top, 28)
@@ -388,8 +390,12 @@ struct FineTunePane: View {
                     Text("Full fine-tune").tag("sft")
                 }
                 Stepper("Steps: \(steps)", value: $steps, in: 10...5000, step: 10)
-                TextField("Learning rate", text: $learningRate).textFieldStyle(.roundedBorder)
-                TextField("Name", text: $runName, prompt: Text(defaultName)).textFieldStyle(.roundedBorder)
+                LabeledContent("Learning rate") {
+                    TextField("Learning rate", text: $learningRate).textFieldStyle(.roundedBorder).labelsHidden()
+                }
+                LabeledContent("Name") {
+                    TextField("Name", text: $runName, prompt: Text(defaultName)).textFieldStyle(.roundedBorder).labelsHidden()
+                }
                 Button("Start Fine-tune") { Task { await start() } }
                     .buttonStyle(ZorpPrimaryButtonStyle())
                     .disabled(!canStart)
@@ -414,6 +420,7 @@ struct FineTunePane: View {
         config.checkpointEverySteps = max(10, steps / 4)
         config.learningRate = Double(learningRate) ?? 1e-5
         let fromFile = source == "file"
+        runSteps = steps
         await model.startFineTune(config,
                                   dataset: fromFile ? datasetPath : nil,
                                   validation: fromFile && !validationPath.isEmpty ? validationPath : nil)
@@ -424,11 +431,13 @@ struct FineTunePane: View {
 struct RunActions: View {
     @Bindable var app: AppState
     var runId: String?
+    /// Whether the run training now is the one on this page.
+    var isLive = true
     private var model: DevModeModel { app.studio }
 
     var body: some View {
         HStack(spacing: 10) {
-            if model.training {
+            if model.training, isLive {
                 Button("Stop") { Task { await model.stop() } }
                     .buttonStyle(ZorpLargePillStyle(kind: .stop))
             }

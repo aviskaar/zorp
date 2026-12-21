@@ -87,6 +87,7 @@ struct AssistantMain: View {
     @Environment(\.zorpTheme) private var theme
     @State private var ask = ""
     @State private var earlier = false
+    @State private var cancelling: AssistantJob?
     @FocusState private var askFocused: Bool
     private var model: AssistantModel { app.assistant }
     private var thread: SessionViewModel { model.thread }
@@ -218,6 +219,17 @@ struct AssistantMain: View {
         .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.08), radius: 15, y: 10)
     }
 
+    /// The thread's own approval switch: scheduled jobs run on this thread,
+    /// so whether its tool calls ask first is always on screen while it is off.
+    private var approvals: some View {
+        Toggle(isOn: Binding(get: { thread.autoApprove },
+                             set: { on in Task { await thread.setAutoApprove(on) } })) {
+            Text("Tool calls run without asking").foregroundStyle(theme.warning)
+        }
+        .toggleStyle(.checkbox)
+        .help("Stands approvals down for the Assistant thread. Untick to be asked again.")
+    }
+
     private func send() {
         let text = ask.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -227,7 +239,7 @@ struct AssistantMain: View {
     }
 
     @ViewBuilder private var notices: some View {
-        if model.error != nil || state?.workspace == false || !thread.queue.isEmpty {
+        if model.error != nil || state?.workspace == false || !thread.queue.isEmpty || thread.autoApprove {
             VStack(alignment: .leading, spacing: 6) {
                 if let error = model.error {
                     Label(error, systemImage: "exclamationmark.circle")
@@ -236,6 +248,9 @@ struct AssistantMain: View {
                 if state?.workspace == false {
                     Label("Choose a workspace so scheduled jobs can run.", systemImage: "folder.badge.questionmark")
                         .foregroundStyle(theme.warning)
+                }
+                if thread.autoApprove {
+                    approvals
                 }
                 if !thread.queue.isEmpty {
                     Label("\(thread.queue.count) queued: sent when this turn ends.", systemImage: "tray")
@@ -338,7 +353,7 @@ struct AssistantMain: View {
                     Spacer(minLength: 0)
                     Toggle("Scheduled", isOn: Binding(
                         get: { true },
-                        set: { on in if !on { Task { await model.cancelJob(job) } } }
+                        set: { on in if !on { cancelling = job } }
                     ))
                     .toggleStyle(ZorpSwitchStyle())
                     .help("Turn off to cancel this job")
@@ -355,6 +370,14 @@ struct AssistantMain: View {
             }
         }
         .zorpPanel()
+        .confirmationDialog("Cancel this job?", isPresented: Binding(
+            get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }
+        ), presenting: cancelling) { job in
+            Button("Cancel Job", role: .destructive) { Task { await model.cancelJob(job) } }
+            Button("Keep It", role: .cancel) {}
+        } message: { job in
+            Text("“\(job.prompt)” will not run again.")
+        }
     }
 
     private func recentCard(limit: Int?) -> some View {
