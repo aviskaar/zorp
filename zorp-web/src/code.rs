@@ -74,7 +74,7 @@ fn now() -> i64 {
 /// the search index's delete: a server without the feature still has the
 /// file if an earlier build made one, and `GET /api/data` lists it.
 pub async fn delete_index(State(state): State<AppState>) -> Response {
-    if state.code_index.running() {
+    if state.code_index.running() || state.code_search.running() {
         return (
             StatusCode::CONFLICT,
             "an index is being built; delete it once that finishes",
@@ -137,6 +137,30 @@ mod handlers {
     pub async fn impact() -> Response {
         absent()
     }
+    pub async fn explain() -> Response {
+        absent()
+    }
+    pub async fn explain_target() -> Response {
+        absent()
+    }
+    pub async fn diagrams() -> Response {
+        absent()
+    }
+    pub async fn diagram() -> Response {
+        absent()
+    }
+    pub async fn symbol_diagrams() -> Response {
+        absent()
+    }
+    pub async fn search() -> Response {
+        absent()
+    }
+    pub async fn start_search_index() -> Response {
+        absent()
+    }
+    pub async fn search_status() -> Response {
+        absent()
+    }
 }
 
 #[cfg(feature = "code")]
@@ -150,7 +174,8 @@ mod handlers {
     use serde_json::{json, Value};
     use std::path::PathBuf;
     use zorp_code_intel::{
-        Edge, Impact, Index, Link, Page, Problem, SymbolId, SymbolKind, SymbolQuery, SymbolRow,
+        CodeEvidence, DiagramLink, DiagramSummary, Edge, Impact, Index, Link, Page, Problem,
+        SymbolId, SymbolKind, SymbolQuery, SymbolRow,
     };
 
     #[derive(Deserialize)]
@@ -475,11 +500,19 @@ mod handlers {
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            let Some(row) = index.file(root, &rel).map_err(internal)? else {
-                return Err(refuse(
-                    StatusCode::NOT_FOUND,
-                    "not a source file in the code index",
-                ));
+            // A source file, or a diagram file the index read (#367), so a
+            // diagram mention can be opened where its box is written.
+            let (language, hash) = match index.file(root, &rel).map_err(internal)? {
+                Some(row) => (row.language.as_str(), row.content_hash),
+                None => match index.diagram_file_hash(root, &rel).map_err(internal)? {
+                    Some(hash) => ("diagram", hash),
+                    None => {
+                        return Err(refuse(
+                            StatusCode::NOT_FOUND,
+                            "not a source or diagram file in the code index",
+                        ))
+                    }
+                },
             };
             let size = std::fs::metadata(&full).map_err(internal)?.len();
             if size > zorp_code_intel::MAX_FILE_BYTES {
@@ -493,10 +526,10 @@ mod handlers {
                 .map_err(|_| refuse(StatusCode::UNPROCESSABLE_ENTITY, "not valid UTF-8"))?;
             // Edited since the last refresh: line numbers in the graph may
             // not match what is on screen, and the page says so.
-            let stale = zorp_code_intel::content_hash(&text) != row.content_hash;
+            let stale = zorp_code_intel::content_hash(&text) != hash;
             Ok(json!({
                 "path": rel,
-                "language": row.language.as_str(),
+                "language": language,
                 "text": text,
                 "stale": stale,
             }))
@@ -607,6 +640,319 @@ mod handlers {
         .await
     }
 
+    fn diagram_summary_json(d: &DiagramSummary) -> Value {
+        json!({
+            "id": d.id,
+            "path": d.path,
+            "start_line": d.start_line,
+            "format": d.format.as_str(),
+            "kind": d.kind,
+            "components": d.components,
+            "arrows": d.arrows,
+            "linked": d.linked,
+        })
+    }
+
+    /// A link between a box and a code name is a match on words, so it is
+    /// always inferred, and the payload says so on every row rather than
+    /// leaving the page to remember it.
+    fn diagram_link_json(l: &DiagramLink) -> Value {
+        json!({
+            "target_kind": l.target_kind.as_str(),
+            "target": l.target,
+            "target_path": l.target_path,
+            "target_name": l.target_name,
+            "strength": l.strength.as_str(),
+            "matched": l.matched,
+            "evidence": l.evidence,
+            "inferred": true,
+        })
+    }
+
+    fn code_evidence_json(e: &CodeEvidence) -> Value {
+        json!({
+            "resolved": e.resolved,
+            "unresolved": e.unresolved,
+            "example": e.example.as_ref().map(|(path, line)| json!({"path": path, "line": line})),
+        })
+    }
+
+    // ---------------------------------------------------- semantic search (#369)
+
+    #[derive(Deserialize)]
+    pub struct SearchQuery {
+        q: Option<String>,
+        limit: Option<usize>,
+    }
+
+    /// Searching by meaning returns places, never structure: every row says
+    /// so, so a page cannot present a similarity as a call.
+    const SEARCH_NOTE: &str = "ranked by embedding similarity computed on this machine; \
+         places to look, not facts about what calls what";
+    const NOT_BUILT: &str = "this workspace has no semantic index yet; build it from the Code view";
+
+    /// The embedder, from the environment, refused unless it is on this
+    /// machine. Asked for before anything is created or sent.
+    fn embedder() -> Result<zorp_code_search::OllamaEmbedder, Response> {
+        zorp_code_search::OllamaEmbedder::from_env()
+            .map_err(|e| refuse(StatusCode::CONFLICT, e.to_string()))
+    }
+
+    pub async fn start_search_index(State(state): State<AppState>) -> Response {
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let db = zorp_agent::state::code_search_index_path();
+        if let Err(e) = zorp_code_intel::check_location(&db, &root) {
+            return refuse(StatusCode::CONFLICT, e.to_string());
+        }
+        let embedder = match embedder() {
+            Ok(e) => e,
+            Err(r) => return r,
+        };
+        // The units come from the code index, which a person builds first.
+        if !zorp_agent::state::code_index_path().exists() {
+            return refuse(StatusCode::NOT_FOUND, NOT_INDEXED);
+        }
+        if state.code_index.running() {
+            return refuse(
+                StatusCode::CONFLICT,
+                "the code index is being built; build the semantic index once that finishes",
+            );
+        }
+        {
+            let mut job = state.code_search.state.lock().unwrap();
+            if job.running {
+                return refuse(
+                    StatusCode::CONFLICT,
+                    "a semantic index is already being built",
+                );
+            }
+            job.running = true;
+            job.root = Some(root.display().to_string());
+            job.seen = 0;
+            job.indexed = 0;
+        }
+        let job = state.code_search.clone();
+        let root_text = root.display().to_string();
+        let started_root = root_text.clone();
+        tokio::task::spawn_blocking(move || {
+            let outcome = (|| -> Result<zorp_code_search::Report, String> {
+                let code = open().map_err(|_| NOT_INDEXED.to_string())?;
+                if code.status(&root).map_err(|e| e.to_string())?.is_none() {
+                    return Err(NOT_INDEXED.to_string());
+                }
+                if let Some(dir) = db.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                let mut index =
+                    zorp_code_search::SemanticIndex::open(&db).map_err(|e| e.to_string())?;
+                index
+                    .refresh(&code, &root, &embedder, |p| {
+                        let mut s = job.state.lock().unwrap();
+                        s.seen = p.total;
+                        s.indexed = p.done;
+                    })
+                    .map_err(|e| e.to_string())
+            })();
+            let mut s = job.state.lock().unwrap();
+            s.running = false;
+            s.last = Some(match outcome {
+                Ok(r) => Last {
+                    root: root_text,
+                    finished_at: now(),
+                    report: Some(json!({
+                        "units": r.units,
+                        "embedded": r.embedded,
+                        "unchanged": r.unchanged,
+                        "removed": r.removed,
+                        "stale": r.stale,
+                    })),
+                    error: None,
+                },
+                Err(e) => Last {
+                    root: root_text,
+                    finished_at: now(),
+                    report: None,
+                    error: Some(e),
+                },
+            });
+        });
+        (
+            StatusCode::ACCEPTED,
+            axum::Json(json!({"started": true, "root": started_root})),
+        )
+            .into_response()
+    }
+
+    pub async fn search_status(State(state): State<AppState>) -> Response {
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let job = state.code_search.state.lock().unwrap().clone();
+        let root_text = root.display().to_string();
+        let index = tokio::task::spawn_blocking(move || {
+            let db = zorp_agent::state::code_search_index_path();
+            if !db.exists() {
+                return Ok::<_, String>(None);
+            }
+            let index = zorp_code_search::SemanticIndex::open(&db).map_err(|e| e.to_string())?;
+            index.status(&root).map_err(|e| e.to_string())
+        })
+        .await;
+        let (index, error) = match index {
+            Ok(Ok(Some(s))) => (
+                json!({"units": s.units, "embedder": s.embedder, "refreshed_at": s.refreshed_at}),
+                None,
+            ),
+            Ok(Ok(None)) => (Value::Null, None),
+            Ok(Err(e)) => (Value::Null, Some(e)),
+            Err(e) => (Value::Null, Some(e.to_string())),
+        };
+        let last = job.last.as_ref().filter(|l| l.root == root_text);
+        axum::Json(json!({
+            "workspace": root_text,
+            "running": job.running,
+            "running_root": if job.running { job.root.clone() } else { None },
+            "progress": {"done": job.indexed, "total": job.seen},
+            "last": last.map(|l| json!({
+                "finished_at": l.finished_at,
+                "report": l.report,
+                "error": l.error,
+            })),
+            "index": index,
+            "error": error,
+        }))
+        .into_response()
+    }
+
+    pub async fn search(State(state): State<AppState>, Query(q): Query<SearchQuery>) -> Response {
+        let query = q.q.unwrap_or_default().trim().to_string();
+        if query.is_empty() {
+            return refuse(StatusCode::BAD_REQUEST, "no query given");
+        }
+        if query.chars().count() > 500 {
+            return refuse(StatusCode::BAD_REQUEST, "the query is over 500 characters");
+        }
+        let limit = q.limit.unwrap_or(20).clamp(1, zorp_code_search::MAX_HITS);
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let embedder = match embedder() {
+            Ok(e) => e,
+            Err(r) => return r,
+        };
+        let outcome = tokio::task::spawn_blocking(move || -> Result<Value, Response> {
+            let db = zorp_agent::state::code_search_index_path();
+            if !db.exists() {
+                return Err(refuse(StatusCode::NOT_FOUND, NOT_BUILT));
+            }
+            let index = zorp_code_search::SemanticIndex::open(&db).map_err(internal)?;
+            if index.status(&root).map_err(internal)?.is_none() {
+                return Err(refuse(StatusCode::NOT_FOUND, NOT_BUILT));
+            }
+            let hits = index
+                .search(&root, &query, &embedder, limit)
+                .map_err(|e| match e {
+                    zorp_code_search::Error::Embed(e) => {
+                        refuse(StatusCode::SERVICE_UNAVAILABLE, e.to_string())
+                    }
+                    zorp_code_search::Error::OtherModel { .. } => {
+                        refuse(StatusCode::CONFLICT, e.to_string())
+                    }
+                    e => internal(e),
+                })?;
+            Ok(json!({
+                "note": SEARCH_NOTE,
+                "rows": hits.iter().map(|h| json!({
+                    "kind": h.kind.as_str(),
+                    "path": h.path,
+                    "start_line": h.start_line,
+                    "end_line": h.end_line,
+                    "title": h.title,
+                    "symbol_id": h.symbol_id,
+                    "score": h.score,
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await;
+        match outcome {
+            Ok(Ok(v)) => axum::Json(v).into_response(),
+            Ok(Err(r)) => r,
+            Err(e) => internal(e),
+        }
+    }
+
+    pub async fn diagrams(State(state): State<AppState>) -> Response {
+        read(state, |index, root| {
+            let rows = index.diagrams(root).map_err(internal)?;
+            Ok(json!({
+                "diagrams": rows.iter().map(diagram_summary_json).collect::<Vec<_>>(),
+            }))
+        })
+        .await
+    }
+
+    /// A diagram id is a row number in the index and nothing else: parsed as
+    /// an integer before anything is read, and looked up within the current
+    /// workspace's root.
+    pub async fn diagram(State(state): State<AppState>, Path(raw): Path<String>) -> Response {
+        let Ok(id) = raw.parse::<i64>() else {
+            return refuse(StatusCode::BAD_REQUEST, "not a diagram id");
+        };
+        read(state, move |index, root| {
+            let d = index.diagram(root, id).map_err(internal)?.ok_or_else(|| {
+                refuse(StatusCode::NOT_FOUND, "no such diagram in this workspace")
+            })?;
+            Ok(json!({
+                "summary": diagram_summary_json(&d.summary),
+                "components": d.components.iter().map(|c| json!({
+                    "key": c.key,
+                    "label": c.label,
+                    "line": c.line,
+                    "links": c.links.iter().map(diagram_link_json).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "arrows": d.arrows.iter().map(|a| json!({
+                    "from": a.from,
+                    "to": a.to,
+                    "label": a.label,
+                    "line": a.line,
+                    "support": a.support.as_str(),
+                    "forward": code_evidence_json(&a.forward),
+                    "backward": code_evidence_json(&a.backward),
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await
+    }
+
+    pub async fn symbol_diagrams(
+        State(state): State<AppState>,
+        Path(raw): Path<String>,
+    ) -> Response {
+        let id = match checked(&raw) {
+            Ok(id) => id,
+            Err(r) => return r,
+        };
+        read(state, move |index, root| {
+            known(index, root, &id)?;
+            let rows = index.diagram_mentions(root, &id).map_err(internal)?;
+            Ok(json!({
+                "rows": rows.iter().map(|m| json!({
+                    "diagram": diagram_summary_json(&m.diagram),
+                    "component_key": m.component_key,
+                    "component_label": m.component_label,
+                    "line": m.line,
+                    "link": diagram_link_json(&m.link),
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await
+    }
+
     pub async fn impact(
         State(state): State<AppState>,
         Path(raw): Path<String>,
@@ -621,6 +967,182 @@ mod handlers {
             Ok(impact_json(index.impact(&id, q.depth).map_err(internal)?))
         })
         .await
+    }
+
+    #[derive(Deserialize)]
+    pub struct ExplainBody {
+        symbol: String,
+        connection: Option<String>,
+        model: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    pub struct TargetQuery {
+        connection: Option<String>,
+        model: Option<String>,
+    }
+
+    /// The model an explanation would use, and where it would send the code.
+    fn target(
+        state: &AppState,
+        connection: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<crate::settings::EffectiveModel, Response> {
+        let resolved = state
+            .settings
+            .lock()
+            .unwrap()
+            .model_for(connection, model)
+            .map_err(|e| refuse(StatusCode::BAD_REQUEST, e))?;
+        if !resolved.configured || resolved.model.trim().is_empty() {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                "no model is configured; pick one in Settings",
+            ));
+        }
+        Ok(resolved)
+    }
+
+    fn model_json(m: &crate::settings::EffectiveModel) -> Value {
+        json!({
+            "id": m.model,
+            "host": crate::code_explain::host_of(&m.base_url),
+            "on_this_machine": crate::code_explain::on_this_machine(&m.base_url),
+        })
+    }
+
+    /// `GET /api/code/explain/target`: which model and host pressing
+    /// Explain would send the code to, asked before anything is sent.
+    pub async fn explain_target(
+        State(state): State<AppState>,
+        Query(q): Query<TargetQuery>,
+    ) -> Response {
+        let resolved = match target(&state, q.connection.as_deref(), q.model.as_deref()) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        // `on_this_machine` may resolve a host name, so off the async thread.
+        match tokio::task::spawn_blocking(move || model_json(&resolved)).await {
+            Ok(v) => axum::Json(json!({ "model": v })).into_response(),
+            Err(e) => internal(e),
+        }
+    }
+
+    /// `POST /api/code/explain`: the facts code built about one symbol, and
+    /// a model's reading of them, kept apart and labelled.
+    pub async fn explain(
+        State(state): State<AppState>,
+        axum::Json(body): axum::Json<ExplainBody>,
+    ) -> Response {
+        let id = match checked(&body.symbol) {
+            Ok(id) => id,
+            Err(r) => return r,
+        };
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        if state.code_index.running() {
+            return refuse(
+                StatusCode::CONFLICT,
+                "the index is being refreshed; explain once it finishes",
+            );
+        }
+        let resolved = match target(&state, body.connection.as_deref(), body.model.as_deref()) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        let joined = tokio::task::spawn_blocking(move || -> Result<Value, Response> {
+            let index = open()?;
+            let facts = match index.facts(&root, &id) {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    return Err(refuse(
+                        StatusCode::NOT_FOUND,
+                        "no such symbol in this workspace",
+                    ))
+                }
+                Err(e @ zorp_code_intel::Error::Stale(_)) => {
+                    return Err(refuse(StatusCode::CONFLICT, e.to_string()))
+                }
+                Err(e) => return Err(internal(e)),
+            };
+            let model = model_json(&resolved);
+            let host = model["host"].as_str().unwrap_or_default().to_string();
+            let facts_text = facts.render();
+            let facts_json = json!({
+                "authored_by": "code",
+                "symbol": symbol_json(&facts.symbol),
+                "source": facts.source,
+                "source_truncated": facts.source_truncated,
+                "callers": links_json(facts.callers.clone()),
+                "callees": links_json(facts.callees.clone()),
+                "importers": links_json(facts.importers.clone()),
+                "impact": impact_json(facts.impact.clone()),
+                "text": facts_text,
+            });
+            let answer = |reading: Value, cached: bool, created_at: i64| {
+                json!({
+                    "facts": facts_json,
+                    "reading": {
+                        "authored_by": "model",
+                        "fields": reading,
+                        "created_at": created_at,
+                    },
+                    "model": model,
+                    "cached": cached,
+                })
+            };
+            if let Some(hit) = index
+                .cached_reading(&root, &id, &facts, &resolved.model)
+                .map_err(internal)?
+            {
+                // Stored by this route after it passed `parse_reading`, so a
+                // row that no longer parses is treated as absent.
+                if let Ok(reading) = serde_json::from_str::<Value>(&hit.reading_model_authored) {
+                    return Ok(answer(reading, true, hit.created_at));
+                }
+            }
+            let url = zorp_agent::join_url(&resolved.base_url, resolved.provider.path_suffix());
+            let client = zorp_agent::HttpModel {
+                url,
+                api_key: resolved.api_key.clone(),
+                model: resolved.model.clone(),
+                provider: resolved.provider,
+                max_tokens: Some(crate::code_explain::MAX_TOKENS),
+            }
+            .with_default_reasoning_mode(None);
+            let reply = zorp_agent::Model::complete(
+                &client,
+                &crate::code_explain::prompt(&facts_text),
+                &[],
+            )
+            .map_err(|e| {
+                refuse(
+                    StatusCode::BAD_GATEWAY,
+                    format!("the model call failed: {e}"),
+                )
+            })?;
+            let reading = crate::code_explain::parse_reading(&reply.content)
+                .map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
+            let created_at = index
+                .store_reading(
+                    &root,
+                    &id,
+                    &facts,
+                    &resolved.model,
+                    &host,
+                    &reading.to_string(),
+                )
+                .map_err(internal)?;
+            Ok(answer(reading, false, created_at))
+        })
+        .await;
+        match joined {
+            Ok(Ok(v)) => axum::Json(v).into_response(),
+            Ok(Err(r)) => r,
+            Err(e) => internal(e),
+        }
     }
 }
 

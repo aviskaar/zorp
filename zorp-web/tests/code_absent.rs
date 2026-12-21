@@ -45,6 +45,14 @@ async fn code_routes_answer_501_without_the_feature() {
         ("GET", format!("/api/code/symbols/{id}/callees")),
         ("GET", format!("/api/code/symbols/{id}/importers")),
         ("GET", format!("/api/code/symbols/{id}/impact")),
+        ("GET", format!("/api/code/symbols/{id}/diagrams")),
+        ("GET", "/api/code/diagrams".to_string()),
+        ("GET", "/api/code/diagrams/1".to_string()),
+        ("GET", "/api/code/search?q=retries".to_string()),
+        ("POST", "/api/code/search/index".to_string()),
+        ("GET", "/api/code/search/status".to_string()),
+        ("POST", "/api/code/explain".to_string()),
+        ("GET", "/api/code/explain/target".to_string()),
     ] {
         let (status, body) = call(method, format!("http://{addr}{path}")).await;
         assert_eq!(status, 501, "{method} {path} answered {status}: {body}");

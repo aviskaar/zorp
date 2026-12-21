@@ -1,0 +1,16 @@
+# Every call from one function in this repository to another, read off the
+# source by hand. `Queue()` constructs the class, labelled as a call to it.
+# `q.pop()` in drain has an untyped parameter as its receiver; the call is
+# real, and whether code can know it is what this measures.
+jobs/queue.py Queue.push -> jobs/store.py save
+jobs/queue.py Queue.push -> jobs/queue.py Queue._log
+jobs/queue.py Queue.pop -> jobs/store.py load
+jobs/queue.py Queue.pop -> jobs/util.py trace
+jobs/queue.py Queue._log -> jobs/util.py trace
+jobs/queue.py drain -> jobs/queue.py Queue.pop
+jobs/store.py save -> jobs/util.py trace
+jobs/store.py save -> jobs/store.py _write
+jobs/store.py load -> jobs/store.py _read
+jobs/main.py run -> jobs/queue.py Queue
+jobs/main.py run -> jobs/queue.py Queue.push
+jobs/main.py run -> jobs/queue.py drain

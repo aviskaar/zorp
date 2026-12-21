@@ -121,6 +121,7 @@ async fn fixture() -> Fixture {
     std::env::set_var("ZORP_STATE_DB", dir.path().join("sessions.db"));
     std::env::set_var("ZORP_RECALL_DB", dir.path().join("recall.db"));
     std::env::set_var("ZORP_CODE_DB", dir.path().join("code.db"));
+    std::env::set_var("ZORP_CODE_SEARCH_DB", dir.path().join("code-search.db"));
     std::env::set_var("ZORP_HISTORY_FILE", dir.path().join("history"));
     std::env::set_var("ZORP_TRUST_FILE", dir.path().join("trust"));
     std::env::set_var("ZORP_CONFIG", dir.path().join("zorp.toml"));
@@ -154,7 +155,7 @@ async fn the_data_listing_names_every_file_and_the_variable_that_moves_it() {
 
     let body = get(fx.url("/api/data")).await;
     let files = body["files"].as_array().unwrap();
-    assert_eq!(files.len(), 6, "{body}");
+    assert_eq!(files.len(), 7, "{body}");
 
     let index = files.iter().find(|f| f["label"] == "search index").unwrap();
     assert_eq!(index["exists"], true);

@@ -1,0 +1,24 @@
+[package]
+name        = "zorp-code-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Semantic search over zorp's code index, embedded on this machine only."
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Reads units from zorp-code-intel and embeds them through zorp-recall's
+# loopback-only embedder. Neither of those depends on this, and both keep
+# the rule they had: zorp-code-intel talks to no model and zorp-recall
+# reads no store. See ADR 0154 and #369.
+[dependencies]
+zorp-code-intel = { path = "../zorp-code-intel" }
+zorp-recall     = { path = "../zorp-recall" }
+rusqlite        = { workspace = true }
+
+[dev-dependencies]
+tempfile   = { workspace = true }
+serde_json = { workspace = true }
+sha2       = { workspace = true }

@@ -19,6 +19,8 @@ const LIB_RS: &str = "mod shapes;\nuse shapes::Circle;\n\npub fn helper() -> f64
 const SHAPES_RS: &str =
     "pub struct Circle {\n    pub r: f64,\n}\n\nimpl Circle {\n    pub fn area(&self) -> f64 {\n        self.r\n    }\n}\n";
 
+const ARCH_MD: &str = "# Design\n\n```mermaid\nflowchart LR\n    s[Shapes] -->|draws| c[Circle]\n    c --> db[(Database)]\n```\n";
+
 struct Fixture {
     dir: tempfile::TempDir,
     addr: SocketAddr,
@@ -50,6 +52,8 @@ async fn fixture_with_db(db: Option<&str>) -> Fixture {
     std::fs::write(root.join("src/lib.rs"), LIB_RS).unwrap();
     std::fs::write(root.join("src/shapes.rs"), SHAPES_RS).unwrap();
     std::fs::write(root.join("secret.env"), "TOKEN=hunter2\n").unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/arch.md"), ARCH_MD).unwrap();
     std::fs::write(dir.path().join("outside.rs"), "fn outside() {}\n").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.path().join("outside.rs"), root.join("src/escape.rs")).unwrap();
@@ -59,6 +63,11 @@ async fn fixture_with_db(db: Option<&str>) -> Fixture {
         None => dir.path().join("state/code.db"),
     };
     std::env::set_var("ZORP_CODE_DB", &db);
+    std::env::set_var(
+        "ZORP_CODE_SEARCH_DB",
+        dir.path().join("state/code-search.db"),
+    );
+    std::env::remove_var("ZORP_EMBED_URL");
     let addr = spawn(Some(&root)).await;
     Fixture { dir, addr }
 }
@@ -324,7 +333,14 @@ async fn a_malformed_symbol_id_is_refused_before_anything_reads_it() {
         "123",
         "0123456789abcdef0123456789abcdeg",
     ] {
-        for tail in ["", "/callers", "/callees", "/importers", "/impact"] {
+        for tail in [
+            "",
+            "/callers",
+            "/callees",
+            "/importers",
+            "/impact",
+            "/diagrams",
+        ] {
             let (status, body) =
                 call("GET", f.url(&format!("/api/code/symbols/{bad}{tail}"))).await;
             assert_eq!(status, 400, "{bad}{tail}: {body}");
@@ -355,6 +371,12 @@ async fn with_no_workspace_every_route_says_so() {
         ("GET", format!("/api/code/symbols/{id}/callees")),
         ("GET", format!("/api/code/symbols/{id}/importers")),
         ("GET", format!("/api/code/symbols/{id}/impact")),
+        ("GET", format!("/api/code/symbols/{id}/diagrams")),
+        ("GET", "/api/code/diagrams".to_string()),
+        ("GET", "/api/code/diagrams/1".to_string()),
+        ("GET", "/api/code/search?q=retries".to_string()),
+        ("POST", "/api/code/search/index".to_string()),
+        ("GET", "/api/code/search/status".to_string()),
     ] {
         let (status, body) = call(method, format!("http://{addr}{path}")).await;
         assert_eq!(status, 409, "{method} {path}: {body}");
@@ -418,4 +440,224 @@ async fn capabilities_report_code_on() {
     let f = fixture().await;
     let caps = json("GET", f.url("/api/capabilities")).await;
     assert_eq!(caps["code"]["available"], true, "{caps}");
+}
+
+#[tokio::test]
+async fn diagrams_are_listed_linked_and_say_what_the_code_backs() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    let before = tree_hash(&f.root());
+    index(&f).await;
+
+    let list = json("GET", f.url("/api/code/diagrams")).await;
+    let rows = list["diagrams"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    let d = &rows[0];
+    assert_eq!(d["path"], "docs/arch.md");
+    assert_eq!(d["format"], "mermaid");
+    assert_eq!(d["start_line"], 4);
+    let id = d["id"].as_i64().unwrap();
+
+    let one = json("GET", f.url(&format!("/api/code/diagrams/{id}"))).await;
+    let comps = one["components"].as_array().unwrap();
+    let circle = comps.iter().find(|c| c["key"] == "c").unwrap();
+    assert_eq!(circle["label"], "Circle");
+    let link = &circle["links"][0];
+    assert_eq!(link["target_kind"], "symbol");
+    assert_eq!(link["target_name"], "Circle");
+    assert_eq!(link["target_path"], "src/shapes.rs");
+    assert_eq!(link["strength"], "exact");
+    // Every link is a name match, and the payload says so.
+    assert_eq!(link["inferred"], true);
+    assert!(link["evidence"].as_str().unwrap().contains("Circle"));
+    let shapes = comps.iter().find(|c| c["key"] == "s").unwrap();
+    // The file, and not the one-line `mod shapes;` that names it.
+    let links = shapes["links"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "{shapes}");
+    assert_eq!(links[0]["target_kind"], "file");
+    assert_eq!(links[0]["target_path"], "src/shapes.rs");
+    let db = comps.iter().find(|c| c["key"] == "db").unwrap();
+    assert!(db["links"].as_array().unwrap().is_empty());
+
+    let arrows = one["arrows"].as_array().unwrap();
+    let draws = arrows.iter().find(|a| a["label"] == "draws").unwrap();
+    assert_eq!(draws["support"], "none", "{draws}");
+    assert_eq!(draws["forward"]["resolved"], 0);
+    let to_db = arrows.iter().find(|a| a["to"] == "db").unwrap();
+    assert_eq!(to_db["support"], "unlinked");
+
+    let circle_id = symbol_id(&f, "Circle", "src/shapes.rs").await;
+    let mentions = json(
+        "GET",
+        f.url(&format!("/api/code/symbols/{circle_id}/diagrams")),
+    )
+    .await;
+    let m = mentions["rows"].as_array().unwrap();
+    assert!(
+        m.iter()
+            .any(|r| r["component_key"] == "c" && r["diagram"]["id"] == id),
+        "{mentions}"
+    );
+    assert!(m.iter().all(|r| r["link"]["inferred"] == true));
+
+    // The box can be opened where it is written.
+    let source = json("GET", f.url("/api/code/file?path=docs/arch.md")).await;
+    assert_eq!(source["text"], ARCH_MD);
+    assert_eq!(source["language"], "diagram");
+    assert_eq!(source["stale"], false);
+
+    for (bad, want) in [
+        ("abc", 400),
+        ("..%2Fetc", 400),
+        ("-1", 404),
+        ("999999", 404),
+    ] {
+        let (status, body) = call("GET", f.url(&format!("/api/code/diagrams/{bad}"))).await;
+        assert_eq!(status, want, "{bad}: {body}");
+    }
+    assert_eq!(before, tree_hash(&f.root()));
+}
+
+// ------------------------------------------------------------ semantic search (#369)
+
+/// An Ollama on loopback that embeds by hashing words, and counts requests.
+fn fake_ollama() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let body = loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break String::new();
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    while buf.len() < i + 4 + len {
+                        let n = stream.read(&mut chunk).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    break String::from_utf8_lossy(&buf[i + 4..]).to_string();
+                }
+            };
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let prompt = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["prompt"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let mut v = vec![0.0f32; 32];
+            for w in prompt
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.len() > 2)
+            {
+                let h = Sha256::digest(w.to_lowercase().as_bytes());
+                v[h[0] as usize % 32] += 1.0;
+            }
+            let out = serde_json::json!({"embedding": v}).to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                    out.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (base, count)
+}
+
+/// Press Build and wait for it to finish.
+async fn build_semantic(f: &Fixture) -> Value {
+    let (status, body) = call("POST", f.url("/api/code/search/index")).await;
+    assert_eq!(status, 202, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let s = json("GET", f.url("/api/code/search/status")).await;
+        if s["running"] == false && !s["last"].is_null() {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "the build never finished: {s}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn semantic_search_is_built_by_a_person_and_answers_with_places() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    let (base, requests) = fake_ollama();
+    std::env::set_var("ZORP_EMBED_URL", &base);
+    std::env::set_var("ZORP_EMBED_MODEL", "test-embed");
+    let before = tree_hash(&f.root());
+
+    // Nothing to search before a person builds it, and nothing made.
+    index(&f).await;
+    let (status, body) = call("GET", f.url("/api/code/search?q=area")).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(!f.dir.path().join("state/code-search.db").exists());
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let status = build_semantic(&f).await;
+    assert_eq!(status["last"]["error"], Value::Null, "{status}");
+    let embedded = status["last"]["report"]["embedded"].as_u64().unwrap();
+    assert!(embedded > 0, "{status}");
+    assert_eq!(status["index"]["embedder"], "ollama/test-embed");
+    assert_eq!(status["index"]["units"].as_u64().unwrap(), embedded);
+
+    // A second press with nothing changed sends nothing.
+    let sent = requests.load(std::sync::atomic::Ordering::SeqCst);
+    let again = build_semantic(&f).await;
+    assert_eq!(again["last"]["report"]["embedded"], 0, "{again}");
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), sent);
+
+    let found = json("GET", f.url("/api/code/search?q=circle%20area&limit=2")).await;
+    assert!(
+        found["note"]
+            .as_str()
+            .unwrap()
+            .contains("not facts about what calls what"),
+        "{found}"
+    );
+    let rows = found["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{found}");
+    for r in rows {
+        assert!(r["path"].as_str().unwrap().starts_with("src/"), "{r}");
+        assert!(r["start_line"].as_u64().unwrap() >= 1);
+        assert!(r.get("callers").is_none() && r.get("edge").is_none(), "{r}");
+    }
+    let (status, _) = call("GET", f.url("/api/code/search?q=")).await;
+    assert_eq!(status, 400);
+
+    assert_eq!(before, tree_hash(&f.root()));
+    std::env::remove_var("ZORP_EMBED_URL");
+    std::env::remove_var("ZORP_EMBED_MODEL");
+}
+
+#[tokio::test]
+async fn an_embedder_off_this_machine_is_refused_before_anything_is_made() {
+    let _env = ENV.lock().await;
+    let f = fixture().await;
+    index(&f).await;
+    std::env::set_var("ZORP_EMBED_URL", "http://example.com:11434");
+    let (status, body) = call("POST", f.url("/api/code/search/index")).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(!f.dir.path().join("state/code-search.db").exists());
+    let (status, body) = call("GET", f.url("/api/code/search?q=area")).await;
+    assert_eq!(status, 409, "{body}");
+    std::env::remove_var("ZORP_EMBED_URL");
 }
