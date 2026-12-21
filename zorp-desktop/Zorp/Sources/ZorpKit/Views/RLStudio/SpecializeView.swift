@@ -446,7 +446,7 @@ struct SpecializePane: View {
                                     .background(Circle().fill(theme.ok.opacity(0.18)))
                             } else {
                                 Text("\(index + 1)").font(.zorp(10, weight: .semibold))
-                                    .foregroundStyle(isShown ? theme.primary : theme.faint)
+                                    .foregroundStyle(isShown ? theme.primary : theme.dim)
                                     .frame(width: 18, height: 18)
                                     .background(Circle().fill(isShown ? theme.onPrimary : .clear))
                                     .overlay(Circle().strokeBorder(isShown ? .clear : theme.border))
@@ -454,7 +454,7 @@ struct SpecializePane: View {
                         }
                         Text(step.title)
                             .font(.zorp(12.5, weight: isShown ? .semibold : .regular, relativeTo: .caption))
-                            .foregroundStyle(isShown ? theme.onPrimary : step.done || index == active ? theme.muted : theme.faint)
+                            .foregroundStyle(isShown ? theme.onPrimary : step.done || index == active ? theme.muted : theme.dim)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)

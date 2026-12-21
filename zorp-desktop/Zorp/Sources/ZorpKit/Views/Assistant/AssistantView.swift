@@ -13,9 +13,6 @@ enum AssistantSection: String, CaseIterable {
 /// thread itself under them on Today.
 public struct AssistantView: View {
     @Bindable var app: AppState
-    @Environment(\.openSettings) private var openSettings
-    @Environment(\.zorpTheme) private var theme
-    @State private var section: AssistantSection = .today
     private var model: AssistantModel { app.assistant }
 
     public init(app: AppState) {
@@ -23,45 +20,12 @@ public struct AssistantView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            ModeSidebar(app: app) {
-                VStack(spacing: 2) {
-                    SidebarHeader("Assistant")
-                    ForEach(AssistantSection.allCases, id: \.self) { s in
-                        SidebarRow(s.title, selected: section == s, action: { section = s }) {
-                            if let count = count(s), count > 0 {
-                                Text("\(count)").font(.zorp(11))
-                                    .foregroundStyle(s == .today ? theme.accent : theme.faint)
-                            }
-                        }
-                    }
-                }
+        AssistantMain(app: app, section: $app.assistantSection)
+            .onAppear {
+                model.isVisible = true
+                AssistantModel.requestPermission()
             }
-            AssistantMain(app: app, section: $section)
-        }
-        .background(theme.bg)
-        .navigationTitle("Assistant")
-        .navigationSubtitle(LocalModel.subtitle(app.settings))
-        .toolbar {
-            ToolbarItem(placement: .principal) { ModeSwitcher(app: app) }
-            ToolbarItem(placement: .primaryAction) {
-                ModelMenu(app: app) { openSettings() }
-            }
-        }
-        .onAppear {
-            model.isVisible = true
-            AssistantModel.requestPermission()
-        }
-        .onDisappear { model.isVisible = false }
-    }
-
-    private func count(_ s: AssistantSection) -> Int? {
-        let state = model.state
-        switch s {
-        case .today, .tasks: return state?.tasks.filter { !$0.done }.count
-        case .scheduled: return state?.jobs.count
-        case .recent: return nil
-        }
+            .onDisappear { model.isVisible = false }
     }
 }
 
@@ -85,10 +49,10 @@ struct AssistantMain: View {
     @Bindable var app: AppState
     @Binding var section: AssistantSection
     @Environment(\.zorpTheme) private var theme
-    @State private var ask = ""
+    /// Text "Schedule a job" puts in the ask bar.
+    @State private var prefill = ""
     @State private var earlier = false
     @State private var cancelling: AssistantJob?
-    @FocusState private var askFocused: Bool
     private var model: AssistantModel { app.assistant }
     private var thread: SessionViewModel { model.thread }
     private var state: AssistantState? { model.state }
@@ -151,8 +115,7 @@ struct AssistantMain: View {
             }
             Spacer(minLength: 0)
             Button {
-                ask = "Every weekday at 9:00, "
-                askFocused = true
+                prefill = "Every weekday at 9:00, "
             } label: {
                 Label("Schedule a job", systemImage: "clock")
             }
@@ -171,52 +134,15 @@ struct AssistantMain: View {
         }
     }
 
+    /// The real composer, drawn as the design's ask bar: voice, memory,
+    /// the review panel and Investigate, approvals both ways, the
+    /// connection and the context meter all stay.
     private var askBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "sparkle")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(theme.soft)
-            TextField("Ask the assistant", text: $ask,
-                      prompt: Text(thread.isRunning ? "Queue a follow-up…"
-                                   : "Ask the assistant to keep a to-do list, watch a PR, or run something daily")
-                        .foregroundStyle(theme.faint))
-                .textFieldStyle(.plain)
-                .font(.zorp(14))
-                .foregroundStyle(theme.text)
-                .focused($askFocused)
-                .onSubmit(send)
-            if thread.isRunning {
-                Button {
-                    Task { await thread.stop() }
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(theme.danger)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(theme.danger.opacity(0.14)))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.escape, modifiers: [])
-                .help("Stop (Esc)")
-                .accessibilityLabel("Stop")
-            }
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(theme.onPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(theme.primary))
-            }
-            .buttonStyle(.plain)
-            .help(thread.isRunning ? "Queue (Return)" : "Send (Return)")
-            .accessibilityLabel("Send")
+        ComposerView(app: app, session: thread, style: .askBar,
+                     placeholder: "Ask the assistant to keep a to-do list, watch a PR, or run something daily",
+                     prefill: $prefill) {
+            section = .today
         }
-        .padding(.leading, 20)
-        .padding(.trailing, 7)
-        .frame(height: 52)
-        .background(Capsule().fill(theme.surface))
-        .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
-        .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.08), radius: 15, y: 10)
     }
 
     /// The thread's own approval switch: scheduled jobs run on this thread,
@@ -230,16 +156,8 @@ struct AssistantMain: View {
         .help("Stands approvals down for the Assistant thread. Untick to be asked again.")
     }
 
-    private func send() {
-        let text = ask.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        ask = ""
-        section = .today
-        Task { await thread.send(text) }
-    }
-
     @ViewBuilder private var notices: some View {
-        if model.error != nil || state?.workspace == false || !thread.queue.isEmpty || thread.autoApprove {
+        if model.error != nil || state?.workspace == false || thread.autoApprove {
             VStack(alignment: .leading, spacing: 6) {
                 if let error = model.error {
                     Label(error, systemImage: "exclamationmark.circle")
@@ -251,10 +169,6 @@ struct AssistantMain: View {
                 }
                 if thread.autoApprove {
                     approvals
-                }
-                if !thread.queue.isEmpty {
-                    Label("\(thread.queue.count) queued: sent when this turn ends.", systemImage: "tray")
-                        .foregroundStyle(theme.muted)
                 }
             }
             .font(.zorp(12))
@@ -283,7 +197,7 @@ struct AssistantMain: View {
             Text(title).font(.zorp(14, weight: .semibold, relativeTo: .headline)).foregroundStyle(theme.text)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if let detail { Text(detail).font(.zorp(12)).foregroundStyle(theme.faint) }
+            if let detail { Text(detail).font(.zorp(12)).foregroundStyle(theme.dim) }
         }
     }
 
@@ -313,7 +227,7 @@ struct AssistantMain: View {
                     Text(task.text)
                         .font(.zorp(13))
                         .strikethrough(task.done)
-                        .foregroundStyle(task.done ? theme.faint : theme.text)
+                        .foregroundStyle(task.done ? theme.dim : theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
@@ -360,12 +274,12 @@ struct AssistantMain: View {
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(theme.inset))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.rule))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.hairline))
             }
             if let limit, jobs.count > limit { seeAll(.scheduled, jobs.count - limit) }
             if limit == nil {
                 Text("Jobs run while Zorp is open. A job that needs approval waits for you and is declined after five minutes.")
-                    .font(.zorp(12)).foregroundStyle(theme.faint)
+                    .font(.zorp(12)).foregroundStyle(theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -405,14 +319,14 @@ struct AssistantMain: View {
                         Text(ping.text).font(.zorp(13)).foregroundStyle(theme.text)
                             .lineLimit(limit == nil ? nil : 3)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(Self.time(ping.at)).font(.zorpMono(11)).foregroundStyle(theme.faint)
+                        Text(Self.time(ping.at)).font(.zorpMono(11)).foregroundStyle(theme.dim)
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 10)
                 .padding(.horizontal, 4)
                 .overlay(alignment: .bottom) {
-                    if index < shown.count - 1 { Rectangle().fill(theme.rule).frame(height: 1) }
+                    if index < shown.count - 1 { Rectangle().fill(theme.hairline).frame(height: 1) }
                 }
             }
         }

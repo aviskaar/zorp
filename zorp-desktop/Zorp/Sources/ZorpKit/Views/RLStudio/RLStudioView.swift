@@ -51,8 +51,6 @@ struct ModeSwitcher: View {
 public struct RLStudioView: View {
     @Bindable var app: AppState
     @Environment(\.zorpTheme) private var theme
-    @AppStorage("rlstudio.specialize.session") private var sessionId = ""
-    @State private var runs: [SpecSummary] = []
     private var model: DevModeModel { app.studio }
 
     public init(app: AppState) {
@@ -60,90 +58,31 @@ public struct RLStudioView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            ModeSidebar(app: app) { sections }
-            Group {
-                if let unavailable = model.unavailable {
-                    ContentUnavailableView("RL Studio is unavailable", systemImage: "brain",
-                                           description: Text(unavailable))
-                } else {
-                    pane
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.bg)
-            .safeAreaInset(edge: .bottom) {
-                if let message = model.message {
-                    HStack {
-                        if model.training { ProgressView().controlSize(.small) }
-                        Text(message).font(.zorp(13)).foregroundStyle(theme.text).textSelection(.enabled)
-                        Spacer()
-                        Button { model.message = nil } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Dismiss")
-                    }
-                    .padding(10)
-                    .background(theme.chrome)
-                }
+        Group {
+            if let unavailable = model.unavailable {
+                ContentUnavailableView("RL Studio is unavailable", systemImage: "brain",
+                                       description: Text(unavailable))
+            } else {
+                pane
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.bg)
-        .navigationTitle("RL Studio")
-        .navigationSubtitle(app.studioSection.title)
-        .toolbar {
-            ToolbarItem(placement: .principal) { ModeSwitcher(app: app) }
+        .safeAreaInset(edge: .bottom) {
+            if let message = model.message {
+                HStack {
+                    if model.training { ProgressView().controlSize(.small) }
+                    Text(message).font(.zorp(13)).foregroundStyle(theme.text).textSelection(.enabled)
+                    Spacer()
+                    Button { model.message = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Dismiss")
+                }
+                .padding(10)
+                .background(theme.chrome)
+            }
         }
         .task { await model.load() }
-        .task(id: sessionId) { runs = (try? await model.client.specList()) ?? runs }
-    }
-
-    /// Runs are Specialize sessions, models are checkpoints, and the rest
-    /// of the studio sits under them.
-    @ViewBuilder private var sections: some View {
-        VStack(spacing: 2) {
-            SidebarHeader("Runs")
-            ForEach(runs) { run in
-                let selected = app.studioSection == .specialize && sessionId == run.id
-                SidebarRow(run.goal, selected: selected, action: {
-                    sessionId = run.id
-                    app.studioSection = .specialize
-                }) {
-                    if selected, model.training {
-                        Circle().fill(theme.accent).frame(width: 7, height: 7)
-                    } else {
-                        Text(run.stage).font(.zorp(11)).foregroundStyle(run.stage == "evaluated" ? theme.ok : theme.faint)
-                    }
-                }
-            }
-            SidebarRow("New run", selected: app.studioSection == .specialize && sessionId.isEmpty, action: {
-                sessionId = ""
-                app.studioSection = .specialize
-            }) {
-                Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.faint)
-            }
-
-            SidebarHeader("Models").padding(.top, 6)
-            ForEach(model.checkpoints.reversed().prefix(3)) { c in
-                SidebarRow("\(c.runId) · \(c.isFineTune ? "tuned" : "pretrained")", action: {
-                    app.studioSection = .models
-                })
-            }
-            SidebarRow(model.checkpoints.isEmpty ? "No models yet" : "All models",
-                       selected: app.studioSection == .models, action: { app.studioSection = .models }) {
-                if !model.checkpoints.isEmpty {
-                    Text("\(model.checkpoints.count)").font(.zorp(11)).foregroundStyle(theme.faint)
-                }
-            }
-
-            SidebarHeader("Studio").padding(.top, 6)
-            ForEach([StudioSection.start, .feedback, .finetune, .pretrain, .tokenizer, .architecture], id: \.self) { s in
-                SidebarRow(s.title, selected: app.studioSection == s, action: { app.studioSection = s }) {
-                    if s == .feedback, model.newExamples > 0 {
-                        Text("\(model.newExamples)").font(.zorp(11)).foregroundStyle(theme.accent)
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder private var pane: some View {
@@ -622,13 +561,13 @@ struct LossCard: View {
             AxisMarks(values: xMarks) { value in
                 // The last label hangs left of the end so the plot keeps it.
                 AxisValueLabel(anchor: value.as(Int.self) == xMarks.last && xMarks.count > 2 ? .topTrailing : .top,
-                               collisionResolution: .disabled).font(.zorpMono(10)).foregroundStyle(theme.faint)
+                               collisionResolution: .disabled).font(.zorpMono(10)).foregroundStyle(theme.dim)
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(theme.rule)
-                AxisValueLabel().font(.zorpMono(10)).foregroundStyle(theme.faint)
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(theme.hairline)
+                AxisValueLabel().font(.zorpMono(10)).foregroundStyle(theme.dim)
             }
         }
         .accessibilityLabel("Loss by step")
@@ -686,13 +625,13 @@ struct RunDetailsCard: View {
                 }
                 .padding(.vertical, 9)
                 .overlay(alignment: .bottom) {
-                    if index < rows.count - 1 { Rectangle().fill(theme.rule).frame(height: 1) }
+                    if index < rows.count - 1 { Rectangle().fill(theme.hairline).frame(height: 1) }
                 }
             }
             if let progress {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(theme.rule)
+                        Capsule().fill(theme.hairline)
                         Capsule().fill(theme.soft).frame(width: g.size.width * progress)
                     }
                 }
@@ -720,7 +659,7 @@ struct SamplesCard: View {
             HStack {
                 Text("Samples (model output)").font(.zorp(14, weight: .semibold)).foregroundStyle(theme.text)
                 Spacer()
-                if let latest { Text("step \(latest.formatted())").font(.zorpMono(11)).foregroundStyle(theme.faint) }
+                if let latest { Text("step \(latest.formatted())").font(.zorpMono(11)).foregroundStyle(theme.dim) }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: max(1, min(shown.count, 3))),
                       alignment: .leading, spacing: 10) {

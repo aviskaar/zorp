@@ -62,6 +62,8 @@ public final class AppState: SessionHost {
     }
     /// The Assistant tab's thread, tasks, jobs and pings (ADR 0159).
     public let assistant: AssistantModel
+    /// The Assistant section the sidebar has picked.
+    var assistantSection: AssistantSection = .today
     /// The RL Studio pane on screen, so chat can open it at Fine-tune.
     public var studioSection: StudioSection = .start
     /// RL Studio's state, shared with chat for feedback and the round banner.
