@@ -1,0 +1,10 @@
+# Every call from one function in this repository to another, read off the
+# source by hand. A call inside an arrow function passed as a callback is
+# labelled as a call from the function that holds it. `new Table()` is a
+# call to the class.
+lib/format.js row -> lib/format.js pad
+lib/cli.js Table.render -> lib/format.js row
+lib/cli.js Table.render -> lib/cli.js Table.footer
+lib/cli.js Table.footer -> lib/format.js pad
+lib/cli.js main -> lib/cli.js Table
+lib/cli.js main -> lib/cli.js Table.render

@@ -235,7 +235,7 @@ resulting artifact, deliver it in the right form.
   inherited harness code as they're added. Use new crates or clearly
   named modules, not the inherited ones.
 - `zorp-code-intel/` is Code Intelligence (#358, ADR 0154): tree-sitter
-  parses Rust and Python into files, symbols and raw call and import edges
+  parses Rust, Python, TypeScript and JavaScript into files, symbols and raw call and import edges
   in one SQLite file, `code.db` beside the session store (`ZORP_CODE_DB`,
   listed in `state.rs`). Like `zorp-search` it depends on no workspace
   member. Four things are not negotiable. It reads and nothing else: no
@@ -250,7 +250,13 @@ resulting artifact, deliver it in the right form.
   (`name_only`, `trait_object`, `dynamic`, `external`, `macro`) and a CHECK
   constraint on `edges` refuses a row that claims both, so nothing can read
   one back as resolved. An impact path through an unresolved hop is
-  `possible`, never `certain`. And no
+  `possible`, never `certain`. TypeScript and JavaScript (#370) are one family to
+  the resolver: ESM and CommonJS imports, default and namespace imports,
+  and `export * from` barrels are followed to the definition. A package
+  import is `external`, a relative import of a file the index did not read
+  is `name_only`, `obj[name]()` is `dynamic`, and a method called on a
+  parameter typed as an interface is `trait_object`. `tsconfig` path
+  aliases are not read, so an import through one reads as `external`. And no
   model tool starts, refreshes or deletes an index;
   `no_tool_starts_a_code_index` in `agent.rs` says so. `zorp-web` exposes
   it behind a non-default `code` feature at `/api/code/*`, registered in
@@ -278,9 +284,59 @@ resulting artifact, deliver it in the right form.
   per line, the open file's symbols, and a side panel whose unresolved rows
   say so in words. Every string lands through `textContent`, the Explain
   button names the model and host before it is pressed, and the reading is
-  labelled as model text. The Mac app's mirror of these routes is #366. Run `cargo test -p zorp-code-intel`
+  labelled as model text. The Mac app's mirror of these routes is #366.
+  Diagrams (#367) are read in the same refresh: `.mmd` and `.mermaid`
+  files, PlantUML files, and `mermaid` or `plantuml` fences in Markdown,
+  parsed in code (Mermaid through `merman-core`, already in the tree through
+  `merman`, and PlantUML's component and sequence subset by hand) into
+  tables of their own, and a diagram file whose hash did not change is not
+  parsed again. A box is linked to a type, inline module, file, directory or
+  crate by name, in code, with its strength (`exact`, `normalized`,
+  `partial`) and an evidence sentence stored. A link is always inferred: no
+  column can mark one verified, and every row the routes return carries
+  `inferred: true`. Equal matches are narrowed to the ones nearest the
+  diagram, and the evidence says how many it set aside. What the graph says
+  about an arrow is computed apart from the links, from edges that leave
+  code only the first box covers for code only the second covers, and reads
+  `found`, `possible`, `none` or `unlinked`. An arrow with no code path is
+  the diagram's claim alone and says so. `GET /api/code/diagrams`,
+  `GET /api/code/diagrams/:id` (an integer row id that is never reused) and
+  `GET /api/code/symbols/:id/diagrams` serve it, `GET /api/code/file` also
+  serves a diagram file the index read, and the symbol panel's "In
+  diagrams" section draws every row as the weaker claim.
+  Semantic search (#369) is its own crate, `zorp-code-search`, so
+  `zorp-code-intel` still depends on no workspace member and talks to no
+  model. It embeds units the code index already found, a symbol's lines
+  (capped at 60 lines and 3,000 characters) and each Markdown section, read
+  back through the index's own checked paths, into `code-search.db` beside
+  `code.db` (`ZORP_CODE_SEARCH_DB`), listed in `state.rs` and cleared with
+  it. The embedder is `zorp-recall`'s `OllamaEmbedder` (`ZORP_EMBED_URL`,
+  `ZORP_EMBED_MODEL`): loopback only, redirects and proxy off, no cloud
+  fallback, and a connection-counting canary in
+  `zorp-code-search/tests/search.rs`. A refresh embeds only units whose
+  hash changed, moves line numbers without embedding, keeps the units of a
+  file that changed since the code index read it, and starts over when the
+  embedder changes. A person builds it with its own button in the Code
+  view (`POST /api/code/search/index`), and `GET /api/code/search` and the
+  model's `code_search` tool answer with places, each row a path, lines and
+  a similarity, under a note saying they are places to look and not facts
+  about what calls what. `code_search` opens the file and never creates it,
+  and no tool builds it.
+  The model can read the index too, through four tools behind
+  `zorp-agent`'s `code` feature (`zorp-agent/src/code_tools.rs`, #363):
+  `code_symbols`, `code_callers`, `code_callees` and `code_impact`. They
+  open `code.db` and never create it, so with no index they say a person
+  starts one. They answer only about the workspace the agent runs in, cap
+  every list at 50 rows and impact at depth 3, print every link with its
+  file, line and resolution, and print an unresolved one as "possibly".
+  They never read the cached readings, and a test reads their source to
+  say so. They are local reads, allowed without asking, and panel and
+  ensemble reviewers get them. Run `cargo test -p zorp-code-intel`,
+  `cargo test -p zorp-agent --features code`
   and `cargo test -p zorp-web --features code` whenever it changes, and read
-  `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first.
+  `docs/superpowers/specs/2026-12-03-code-intelligence-design.md` first. Its
+  accuracy and speed are measured by `evals/code_intel/run.sh` (#371) and
+  recorded in ADR 0154; it gates nothing, like `bench`.
 - `zorp-search/` is zorp's own web search capability: a
   `SearchProvider` trait with two providers, Tavily and a self-hosted
   SearXNG. It depends on no other workspace member and knows nothing

@@ -72,6 +72,10 @@ import {
   explainSymbol,
   getCodeFile,
   getCodeFiles,
+  getCodeDiagramMentions,
+  getCodeSearchStatus,
+  searchCode,
+  startCodeSearchIndex,
   getCodeImpact,
   getCodeIndexStatus,
   getCodeLinks,
@@ -1499,8 +1503,12 @@ const codeApi: CodeApi = {
   getCodeSymbols,
   getCodeLinks,
   getCodeImpact,
+  getCodeDiagramMentions,
   getExplainTarget,
   explainSymbol,
+  startCodeSearchIndex,
+  getCodeSearchStatus,
+  searchCode,
 };
 
 function showCodeView(): void {

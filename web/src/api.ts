@@ -2801,6 +2801,47 @@ export async function getCodeImpact(id: string): Promise<CodeImpact> {
   return request<CodeImpact>("GET", `/api/code/symbols/${segment(id)}/impact`);
 }
 
+/** A diagram in the workspace, as `GET /api/code/diagrams` lists it (#367). */
+export interface CodeDiagramSummary {
+  id: number;
+  path: string;
+  start_line: number;
+  format: "mermaid" | "plantuml";
+  kind: string;
+  components: number;
+  arrows: number;
+  linked: number;
+}
+
+/**
+ * A box in a diagram matched to a code name by its words. `inferred` is
+ * always true: a name match is never a checked dependency.
+ */
+export interface CodeDiagramLink {
+  target_kind: "symbol" | "file" | "directory" | "crate";
+  target: string;
+  target_path: string;
+  target_name: string;
+  strength: "exact" | "normalized" | "partial";
+  matched: string;
+  evidence: string;
+  inferred: true;
+}
+
+export interface CodeDiagramMentions {
+  rows: {
+    diagram: CodeDiagramSummary;
+    component_key: string;
+    component_label: string;
+    line: number;
+    link: CodeDiagramLink;
+  }[];
+}
+
+export async function getCodeDiagramMentions(id: string): Promise<CodeDiagramMentions> {
+  return request<CodeDiagramMentions>("GET", `/api/code/symbols/${segment(id)}/diagrams`);
+}
+
 export async function getExplainTarget(): Promise<ExplainTarget> {
   const body = await request<{ model: ExplainTarget }>("GET", "/api/code/explain/target");
   return body.model;
@@ -2808,4 +2849,44 @@ export async function getExplainTarget(): Promise<ExplainTarget> {
 
 export async function explainSymbol(symbol: string): Promise<Explanation> {
   return request<Explanation>("POST", "/api/code/explain", { symbol });
+}
+
+/**
+ * One place semantic search found (#369). A similarity between embeddings,
+ * computed on this machine: somewhere to look, never a fact about structure.
+ */
+export interface CodeSearchHit {
+  kind: "symbol" | "doc";
+  path: string;
+  start_line: number;
+  end_line: number;
+  title: string;
+  symbol_id: string | null;
+  score: number;
+}
+
+export interface CodeSearchResult {
+  note: string;
+  rows: CodeSearchHit[];
+}
+
+export interface CodeSearchStatus {
+  workspace: string;
+  running: boolean;
+  progress: { done: number; total: number };
+  last: { finished_at: number; report: Record<string, number> | null; error: string | null } | null;
+  index: { units: number; embedder: string; refreshed_at: number } | null;
+  error: string | null;
+}
+
+export async function startCodeSearchIndex(): Promise<void> {
+  await request<unknown>("POST", "/api/code/search/index");
+}
+
+export async function getCodeSearchStatus(): Promise<CodeSearchStatus> {
+  return request<CodeSearchStatus>("GET", "/api/code/search/status");
+}
+
+export async function searchCode(query: string): Promise<CodeSearchResult> {
+  return request<CodeSearchResult>("GET", `/api/code/search?q=${encodeURIComponent(query)}`);
 }
