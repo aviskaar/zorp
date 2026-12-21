@@ -24,31 +24,44 @@ public struct ConversationView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 16) {
-                            ForEach(TimelineItem.rows(session.items)) { row in
-                                switch row {
-                                case .single(let item):
-                                    TimelineRow(item: item, session: session) { ordinal in
-                                        Task { await app.branch(from: session, at: ordinal) }
+                        let rows = TimelineItem.rows(session.items)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                                let user = Self.isUser(row)
+                                // A turn opens at a person's message or at the model's
+                                // first row after one; it carries the avatar.
+                                let opensTurn = index == 0 || user || Self.isUser(rows[index - 1])
+                                Group {
+                                    if user {
+                                        rowView(row)
+                                    } else {
+                                        HStack(alignment: .top, spacing: 12) {
+                                            if opensTurn {
+                                                ZorpAvatar()
+                                            } else {
+                                                Color.clear.frame(width: 28, height: 1)
+                                            }
+                                            rowView(row)
+                                        }
                                     }
-                                    .id(item.id)
-                                case .activity(let lines):
-                                    ActivityGroupRow(lines: lines, session: session)
-                                        .id(row.id)
                                 }
+                                .padding(.top, index == 0 ? 0 : opensTurn ? 22 : 10)
                             }
                             if session.isThinking {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
                                     Text("Thinking…").font(.zorp(13)).foregroundStyle(theme.muted)
                                 }
+                                .padding(.leading, 40)
+                                .padding(.top, 10)
                                 .id("thinking")
                             }
                             Color.clear.frame(height: 1).id("bottom")
                         }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 18)
-                        .frame(maxWidth: 820)
+                        .padding(.horizontal, 32)
+                        .padding(.top, 32)
+                        .padding(.bottom, 16)
+                        .frame(maxWidth: 784)
                         .frame(maxWidth: .infinity)
                     }
                     .onChange(of: session.items) {
@@ -70,21 +83,55 @@ public struct ConversationView: View {
             return .systemAction
         })
     }
+
+    private static func isUser(_ row: TimelineRowModel) -> Bool {
+        if case .single(let item) = row, case .user = item.kind { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: TimelineRowModel) -> some View {
+        switch row {
+        case .single(let item):
+            TimelineRow(item: item, session: session) { ordinal in
+                Task { await app.branch(from: session, at: ordinal) }
+            }
+            .id(item.id)
+        case .activity(let lines):
+            ActivityGroupRow(lines: lines, session: session)
+                .id(row.id)
+        }
+    }
+}
+
+/// The model's mark at the head of its turn: a lowercase z on the primary colour.
+struct ZorpAvatar: View {
+    @Environment(\.zorpTheme) private var theme
+
+    var body: some View {
+        Text("z")
+            .font(.zorp(13, weight: .semibold))
+            .foregroundStyle(theme.onPrimary)
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(theme.primary))
+            .accessibilityHidden(true)
+    }
 }
 
 struct BannerView: View {
     let text: String
     let onClose: () -> Void
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(theme.warning)
             Text(text).font(.callout).textSelection(.enabled)
             Spacer()
             Button(action: onClose) { Image(systemName: "xmark") }.buttonStyle(.borderless)
         }
         .padding(10)
-        .background(Color.orange.opacity(0.1))
+        .background(theme.warning.opacity(0.1))
     }
 }
 
@@ -126,17 +173,10 @@ struct ContextMeter: View {
     @Environment(\.zorpTheme) private var theme
 
     var body: some View {
-        HStack(spacing: 6) {
-            ProgressView(value: fraction)
-                .frame(width: 50)
-                .tint(fraction > 0.85 ? theme.danger : fraction > 0.6 ? .orange : theme.primary)
-            Text("\(Int(fraction * 100))%").font(.zorp(11, weight: .medium)).monospacedDigit().foregroundStyle(theme.muted)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(theme.bg.opacity(0.5)))
-        .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
-        .help("\(used) of \(limit) tokens in the context window")
+        Text("\(Int(fraction * 100))% context")
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(fraction > 0.85 ? theme.danger : fraction > 0.6 ? theme.warning : theme.dim)
+            .help("\(used) of \(limit) tokens in the context window")
     }
 }
 

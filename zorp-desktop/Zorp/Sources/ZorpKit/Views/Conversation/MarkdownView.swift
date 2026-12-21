@@ -244,6 +244,17 @@ public struct MarkdownView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Code spans in mono, accent on an accent-tinted ground.
+    private func styled(_ text: AttributedString) -> AttributedString {
+        var text = text
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            text[run.range].font = .system(size: 12.5, design: .monospaced)
+            text[run.range].foregroundColor = theme.accent
+            text[run.range].backgroundColor = theme.accent.opacity(theme.isDark ? 0.14 : 0.12)
+        }
+        return text
+    }
+
     @ViewBuilder
     private func view(for block: MarkdownBlock) -> some View {
         switch block {
@@ -253,13 +264,13 @@ public struct MarkdownView: View {
                              relativeTo: level == 1 ? .title2 : level == 2 ? .title3 : .headline))
                 .padding(.top, 4)
         case .paragraph(let text):
-            Text(inline(text, files: files)).lineSpacing(4)
+            Text(styled(inline(text, files: files))).lineSpacing(3)
         case .bullet(let items):
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("•").foregroundStyle(theme.muted)
-                        Text(inline(item, files: files))
+                        Text(styled(inline(item, files: files)))
                     }
                 }
             }
@@ -268,7 +279,7 @@ public struct MarkdownView: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(start + offset).").foregroundStyle(theme.muted).monospacedDigit()
-                        Text(inline(item, files: files))
+                        Text(styled(inline(item, files: files)))
                     }
                 }
             }

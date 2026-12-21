@@ -16,12 +16,12 @@ struct PanelRow: View {
                 if let verdicts = run.verdicts, let requested = run.lensesRequested {
                     Text("\(verdicts) of \(requested) reviewers answered")
                         .font(.caption)
-                        .foregroundStyle(run.complete == true ? Color.secondary : Color.orange)
+                        .foregroundStyle(run.complete == true ? theme.muted : theme.warning)
                 }
             }
             if run.complete == false {
                 Text("Partial panel. Agreement between fewer reviewers is a weaker claim than the count suggests.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(theme.warning)
             }
             ForEach(Array(run.reviewers.enumerated()), id: \.offset) { _, reviewer in
                 ReviewerRow(reviewer: reviewer)
@@ -34,11 +34,11 @@ struct PanelRow: View {
                         SeverityBadge(severity: agreement.highest)
                         Text(agreement.locus).font(.system(.callout, design: .monospaced))
                         Spacer()
-                        Text(agreement.lenses.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                        Text(agreement.lenses.joined(separator: ", ")).font(.caption).foregroundStyle(theme.muted)
                     }
                 }
             } else if run.isDone {
-                Text("No locus was raised by more than one lens.").font(.caption).foregroundStyle(.secondary)
+                Text("No locus was raised by more than one lens.").font(.caption).foregroundStyle(theme.muted)
             }
         }
         .padding(14)
@@ -65,7 +65,7 @@ struct ReviewerRow: View {
                     Text(reviewer.lens).bold()
                     if reviewer.state == .finished {
                         Text("\(reviewer.findings.count) finding\(reviewer.findings.count == 1 ? "" : "s")")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.muted)
                     }
                     if let why = reviewer.why {
                         Text(why).foregroundStyle(theme.danger).lineLimit(1)
@@ -84,7 +84,7 @@ struct ReviewerRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         SeverityBadge(severity: finding.severity)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(finding.locus).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(finding.locus).font(.system(.caption, design: .monospaced)).foregroundStyle(theme.muted)
                             Text(finding.claim).font(.callout).textSelection(.enabled)
                         }
                     }
@@ -107,8 +107,8 @@ struct SeverityBadge: View {
     private var color: Color {
         switch severity {
         case "blocking": return theme.danger
-        case "concern": return .orange
-        default: return .secondary
+        case "concern": return theme.warning
+        default: return theme.muted
         }
     }
 
@@ -133,7 +133,7 @@ struct InvestigateRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: "bolt.fill").foregroundStyle(.yellow)
+                Image(systemName: "bolt.fill").foregroundStyle(theme.warning)
                 Text("Investigation").font(.zorp(14, weight: .semibold, relativeTo: .headline))
                 if let attempt = run.attempt, let of = run.of {
                     ProgressView(value: Double(attempt), total: Double(max(of, 1)))
@@ -149,7 +149,7 @@ struct InvestigateRow: View {
                 }
             }
             if let question = run.question {
-                Text(question).font(.callout).foregroundStyle(.secondary)
+                Text(question).font(.callout).foregroundStyle(theme.muted)
             }
             HStack(spacing: 6) {
                 if !run.finished { ProgressView().controlSize(.mini) }
@@ -157,7 +157,7 @@ struct InvestigateRow: View {
             }
             if run.needsPrereg {
                 Text("Nothing committed a metric and a kill threshold for this question. Run it again with a pre-registration.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(theme.warning)
             }
             if let ledger = run.ledger, !ledger.experiments.isEmpty {
                 LedgerTable(ledger: ledger)
@@ -187,24 +187,24 @@ struct LedgerTable: View {
             Text(ledger.forecasting
                 ? "Forecasting is on: each attempt recorded an expectation before it ran."
                 : "Forecasting is off for this server, so no attempt recorded an expectation. Set ZORP_FORECAST to turn it on.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(theme.muted)
             ForEach(ledger.experiments) { experiment in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text(experiment.status).font(.caption).bold()
                         Spacer()
-                        Text(String(experiment.id.prefix(8))).font(.caption2).foregroundStyle(.tertiary)
+                        Text(String(experiment.id.prefix(8))).font(.caption2).foregroundStyle(theme.dim)
                     }
                     ForEach(experiment.metrics, id: \.key) { metric in
                         Text("\(metric.key) = \(metric.value)").font(.system(.caption, design: .monospaced))
                     }
                     ForEach(experiment.expectations, id: \.metricKey) { e in
                         Text("expected \(e.metricKey) in [\(fmt(e.intervalLow)), \(fmt(e.intervalHigh))] at \(Int(e.confidence * 100))%")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(theme.muted)
                     }
                     if !experiment.conditions.isEmpty {
                         Text(experiment.conditions.map { "\($0.key)=\($0.value)" }.joined(separator: "  "))
-                            .font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
+                            .font(.caption2).foregroundStyle(theme.dim).lineLimit(2)
                     }
                 }
                 .padding(8)

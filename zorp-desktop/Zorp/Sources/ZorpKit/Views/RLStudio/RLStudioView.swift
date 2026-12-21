@@ -9,9 +9,9 @@ struct ModeSwitcher: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            segment("Chat", systemImage: "bubble.left.and.bubble.right", mode: .chat)
-            segment(assistantTitle, systemImage: "person.crop.circle.badge.clock", mode: .assistant)
-            segment("RL Studio", systemImage: "brain", mode: .studio)
+            segment("Chat", mode: .chat)
+            segment(assistantTitle, mode: .assistant)
+            segment("RL Studio", mode: .studio)
         }
         .padding(3)
         .background(Capsule().fill(theme.surface))
@@ -22,18 +22,18 @@ struct ModeSwitcher: View {
         .help("Chat (⌘1), the Assistant (⌘2), or train your own model in RL Studio (⌘3)")
     }
 
-    private func segment(_ title: String, systemImage: String, mode: AppState.Mode) -> some View {
+    private func segment(_ title: String, mode: AppState.Mode) -> some View {
         let selected = app.mode == mode
         return Button {
             app.mode = mode
         } label: {
-            Label(title, systemImage: systemImage)
-                .labelStyle(.titleAndIcon)
+            Text(title)
                 .font(.zorp(13, weight: .medium))
-                .foregroundStyle(selected ? theme.onPrimary : theme.muted)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(selected ? theme.primary : Color.clear))
+                .foregroundStyle(selected ? theme.text : theme.muted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(selected ? theme.raised : Color.clear))
+                .overlay(Capsule().strokeBorder(selected ? theme.raisedRing : Color.clear, lineWidth: 1))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
