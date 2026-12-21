@@ -689,11 +689,12 @@ struct ConnectionsSettingsView: View {
                     .settingsField(mono: true)
             }
             SettingsRow("Default", detail: "Used by new conversations", labelWidth: nil) {
-                Toggle("Default for new conversations", isOn: Binding(
+                // The row already names it; the switch draws no label of its own.
+                Toggle(isOn: Binding(
                     get: { defaultId == id },
-                    set: { defaultId = $0 ? id : nil }))
-                    .labelsHidden()
+                    set: { defaultId = $0 ? id : nil })) { EmptyView() }
                     .toggleStyle(SettingsSwitchStyle())
+                    .accessibilityLabel("Default for new conversations")
             }
         }
         SettingsSectionLabel("Bring your own key")
