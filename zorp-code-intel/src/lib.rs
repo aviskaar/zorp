@@ -1,11 +1,12 @@
 //! A read-only code index: tree-sitter symbols and raw edges in SQLite.
 //!
-//! This crate walks a directory, parses Rust and Python with tree-sitter,
-//! and stores what it found: files, symbols and the raw call and import
-//! edges, as written, then resolves those edges into a call and import
-//! graph: callers, callees, importers and impact. Everything is decided in
-//! code; no model is involved. An edge the source does not settle stays
-//! `unresolved` with its reason, and is never reported as resolved.
+//! This crate walks a directory, parses Rust, Python, TypeScript and
+//! JavaScript with tree-sitter, and stores what it found: files, symbols
+//! and the raw call and import edges, as written, then resolves those
+//! edges into a call and import graph: callers, callees, importers and
+//! impact. Everything is decided in code; no model is involved. An edge
+//! the source does not settle stays `unresolved` with its reason, and is
+//! never reported as resolved.
 //!
 //! Three rules hold the whole thing up (ADR 0154):
 //!
@@ -24,10 +25,14 @@
 //! agents, tools or HTTP. Its caller chooses where the index file lives and
 //! has already checked the root.
 
+mod diagram;
+mod diagrams;
 mod extract;
 mod facts;
+mod link;
 mod resolve;
 mod schema;
+mod units;
 mod walk;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -35,8 +40,15 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub use diagram::{Format as DiagramFormat, MAX_DIAGRAM_BYTES};
+pub use diagrams::{
+    ArrowSupport, CodeEvidence, Diagram, DiagramArrow, DiagramComponent, DiagramLink,
+    DiagramMention, DiagramSummary,
+};
 pub use extract::Language;
 pub use facts::{CachedReading, Facts, FACT_IMPACT_DEPTH, FACT_LINKS, FACT_SOURCE_LINES};
+pub use link::{Strength as LinkStrength, TargetKind as LinkTarget};
+pub use units::{Unit, UnitKind, Units, MAX_UNIT_CHARS, MAX_UNIT_LINES};
 
 /// Files over this size are skipped and recorded, never parsed.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -242,6 +254,8 @@ pub struct Status {
     pub raw_edges: usize,
     pub edges: usize,
     pub problems: usize,
+    /// Mermaid and PlantUML diagrams read from the root (#367).
+    pub diagrams: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -711,6 +725,8 @@ impl Index {
                 report.removed += 1;
             }
         }
+        let diagrams_changed =
+            diagrams::refresh(&tx, root_id, &walked.diagrams, &mut walk_problems)?;
         for p in &walk_problems {
             tx.execute(
                 "INSERT INTO problems (root_id, path, kind, detail) VALUES (?1, ?2, ?3, ?4)",
@@ -749,6 +765,9 @@ impl Index {
             // file can change what a name in another resolves to.
             resolve::resolve(&tx, root_id, &manifests)?;
             report.resolved = true;
+        }
+        if diagrams_changed || report.resolved {
+            diagrams::relink(&tx, root_id)?;
         }
 
         let now = std::time::SystemTime::now()
@@ -793,6 +812,7 @@ impl Index {
             raw_edges: count("raw_edges")?,
             edges: count("edges")?,
             problems: count("problems")?,
+            diagrams: count("diagrams")?,
         }))
     }
 

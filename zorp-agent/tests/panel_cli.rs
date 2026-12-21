@@ -24,17 +24,26 @@ fn bin() -> &'static str {
 fn a_reviewer_has_exactly_the_read_only_allow_list() {
     let tools = zorp_agent::reviewer_tools();
 
-    assert_eq!(
-        tools,
-        vec![
-            "read_file".to_string(),
-            "list_files".to_string(),
-            "search_text".to_string(),
-            "git_diff".to_string(),
-            "git_status".to_string(),
-        ],
-        "the reviewer allow list changed"
+    #[allow(unused_mut)]
+    let mut want = vec![
+        "read_file".to_string(),
+        "list_files".to_string(),
+        "search_text".to_string(),
+        "git_diff".to_string(),
+        "git_status".to_string(),
+    ];
+    // The code index tools read `code.db` and nothing else (#363).
+    #[cfg(feature = "code")]
+    want.extend(
+        [
+            "code_symbols",
+            "code_callers",
+            "code_callees",
+            "code_impact",
+        ]
+        .map(String::from),
     );
+    assert_eq!(tools, want, "the reviewer allow list changed");
     for forbidden in ["write_file", "apply_patch", "run_command", "spawn_subagent"] {
         assert!(
             !tools.iter().any(|t| t == forbidden),

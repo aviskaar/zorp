@@ -20,7 +20,7 @@
 //! - `external`: not defined in this repository, such as the standard library.
 //! - `macro`: a macro invocation. Its expansion is not read.
 
-use crate::extract::Language;
+use crate::extract::{decode_js_import, JsBinding, Language};
 use crate::{Error, RawEdgeKind, Reason, SymbolKind};
 use rusqlite::{params, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -62,7 +62,23 @@ struct FileCtx {
 struct Imports {
     aliases: HashMap<String, Vec<String>>,
     globs: Vec<Vec<String>>,
+    /// TypeScript and JavaScript only: what a module exports under a name
+    /// it did not define, through `export { a } from`, `export { a }` of an
+    /// import, or `export default name`.
+    exports: HashMap<String, Vec<String>>,
+    /// `export * from` in a TypeScript or JavaScript module.
+    export_globs: Vec<Vec<String>>,
 }
+
+/// The first segment of a TypeScript or JavaScript path when an import names
+/// a package rather than a file in this repository.
+const JS_EXTERNAL: &str = "\u{0}external";
+/// The first segment when a relative import names no file the index read,
+/// such as a stylesheet or a JSON file.
+const JS_MISSING: &str = "\u{0}missing";
+/// Extensions a TypeScript or JavaScript specifier may leave off, in the
+/// order a bundler tries them.
+const JS_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
 enum Lookup {
     Found(Vec<usize>),
@@ -107,6 +123,9 @@ struct Graph {
     crate_names: HashMap<String, String>,
     imports: HashMap<String, Imports>,
     top_packages: HashSet<String>,
+    /// A TypeScript or JavaScript module key, the path without its
+    /// extension, to the file it is.
+    js_modules: HashMap<String, String>,
 }
 
 pub fn resolve(
@@ -253,8 +272,21 @@ impl Graph {
                     }
                     ctx
                 }
+                Language::TypeScript | Language::JavaScript => js_file(path),
             };
             file_ctx.insert(path.clone(), ctx);
+        }
+        let mut js_modules = HashMap::new();
+        let mut js_paths: Vec<&String> = files
+            .iter()
+            .filter(|(_, l)| l.is_js())
+            .map(|(p, _)| p)
+            .collect();
+        // `a.ts` beside `a.js` is usually the source of a build output; the
+        // first extension in `JS_EXTENSIONS` order wins the key.
+        js_paths.sort_by_key(|p| (js_extension_rank(p), (*p).clone()));
+        for p in js_paths {
+            js_modules.entry(js_key(p)).or_insert_with(|| p.clone());
         }
         let crate_names = manifests
             .iter()
@@ -273,6 +305,7 @@ impl Graph {
             crate_names,
             imports: HashMap::new(),
             top_packages,
+            js_modules,
             syms: Vec::new(),
         };
         for (i, s) in syms.iter().enumerate() {
@@ -283,7 +316,11 @@ impl Graph {
             if s.kind == SymbolKind::Trait {
                 g.traits.insert((f.krate.clone(), s.name.clone()));
             }
-            if !matches!(s.kind, SymbolKind::Import | SymbolKind::Impl) {
+            // A method in an object literal has no class to be found under,
+            // and filing it under its bare name would shadow a function.
+            let loose_js_method =
+                s.lang.is_js() && s.kind == SymbolKind::Method && s.container.is_none();
+            if !matches!(s.kind, SymbolKind::Import | SymbolKind::Impl) && !loose_js_method {
                 let mut full = f.modpath.clone();
                 if !s.is_file_module() {
                     full.extend(split_path(&s.qname, s.lang));
@@ -296,19 +333,19 @@ impl Graph {
                 | SymbolKind::Enum
                 | SymbolKind::Class => {
                     g.callables
-                        .entry((s.lang, s.name.clone()))
+                        .entry((s.lang.family(), s.name.clone()))
                         .or_default()
                         .push(i);
                 }
                 SymbolKind::Method => {
                     g.method_names
-                        .entry((s.lang, s.name.clone()))
+                        .entry((s.lang.family(), s.name.clone()))
                         .or_default()
                         .push(i);
                     if let Some(c) = &s.container {
                         let scope = match s.lang {
                             Language::Rust => f.krate.clone(),
-                            Language::Python => s.path.clone(),
+                            _ => s.path.clone(),
                         };
                         g.methods
                             .entry((scope, c.clone(), s.name.clone()))
@@ -366,8 +403,102 @@ impl Graph {
                 }
             }
         }
+        for (from, kind, target, _, path, _, _) in raw {
+            if *kind != RawEdgeKind::Import {
+                continue;
+            }
+            let Some(&i) = g.by_id.get(from) else {
+                continue;
+            };
+            if !syms[i].lang.is_js() {
+                continue;
+            }
+            let (spec, bindings) = decode_js_import(target);
+            let module = g.js_module(path, &spec);
+            let own = vec![format!("/{}", js_key(path))];
+            let imports = g.imports.entry(path.clone()).or_default();
+            let with = |base: &[String], name: &str| {
+                let mut p = base.to_vec();
+                p.push(name.to_string());
+                p
+            };
+            for b in bindings {
+                match b {
+                    JsBinding::Side => {}
+                    JsBinding::Default { local } => {
+                        imports.aliases.insert(local, with(&module, "default"));
+                    }
+                    JsBinding::Namespace { local } => {
+                        imports.aliases.insert(local, module.clone());
+                    }
+                    JsBinding::Named { local, imported } => {
+                        imports.aliases.insert(local, with(&module, &imported));
+                    }
+                    JsBinding::ReExport { exported, imported } => {
+                        imports.exports.insert(exported, with(&module, &imported));
+                    }
+                    JsBinding::ReExportAll => imports.export_globs.push(module.clone()),
+                    JsBinding::ReExportNamespace { exported } => {
+                        imports.exports.insert(exported, module.clone());
+                    }
+                    // Settled below, once every import in the file is known.
+                    JsBinding::ExportLocal { exported, local } => {
+                        imports
+                            .exports
+                            .insert(exported, with(&own, &format!("\u{0}{local}")));
+                    }
+                    JsBinding::ExportDefault { local } => {
+                        imports
+                            .exports
+                            .insert("default".to_string(), with(&own, &format!("\u{0}{local}")));
+                    }
+                }
+            }
+        }
+        // `export { a }` and `export default a` name something in scope in
+        // that file: an import if it is one, else its own definition.
+        for imports in g.imports.values_mut() {
+            let aliases = imports.aliases.clone();
+            for target in imports.exports.values_mut() {
+                let Some(local) = target.last().and_then(|l| l.strip_prefix('\u{0}')) else {
+                    continue;
+                };
+                let local = local.to_string();
+                *target = match aliases.get(&local) {
+                    Some(a) => a.clone(),
+                    None => {
+                        let mut t = target[..target.len() - 1].to_vec();
+                        t.push(local);
+                        t
+                    }
+                };
+            }
+        }
         g.syms = syms;
         g
+    }
+
+    /// The module a TypeScript or JavaScript specifier names, as the first
+    /// segment of a path: a module key, or a marker for a package or a file
+    /// the index did not read.
+    fn js_module(&self, from: &str, spec: &str) -> Vec<String> {
+        if spec.is_empty() {
+            return vec![format!("/{}", js_key(from))];
+        }
+        if !(spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == "..") {
+            return vec![JS_EXTERNAL.to_string()];
+        }
+        let Some(joined) = normalize_join(parent(from), spec) else {
+            return vec![JS_MISSING.to_string()];
+        };
+        let bare = js_key(&joined);
+        for key in [bare.clone(), joined.clone(), format!("{joined}/index")] {
+            let key = key.trim_start_matches('/').to_string();
+            if self.js_modules.contains_key(&key) {
+                return vec![format!("/{key}")];
+            }
+        }
+        vec![JS_MISSING.to_string()]
     }
 
     /// The scopes a name used inside symbol `i` is looked up in, innermost
@@ -452,7 +583,7 @@ impl Graph {
     fn member(&self, t: &Sym, name: &str) -> Option<Vec<usize>> {
         let scope = match t.lang {
             Language::Rust => self.files.get(&t.path)?.krate.clone(),
-            Language::Python => t.path.clone(),
+            _ => t.path.clone(),
         };
         self.methods
             .get(&(scope, t.name.clone(), name.to_string()))
@@ -496,7 +627,84 @@ impl Graph {
         match ctx.lang {
             Language::Rust => self.resolve_rust(ctx, segs, depth),
             Language::Python => self.resolve_python(ctx, segs, depth),
+            Language::TypeScript | Language::JavaScript => self.resolve_js(ctx, segs, depth),
         }
+    }
+
+    fn resolve_js(&self, ctx: &Ctx<'_>, segs: &[String], depth: usize) -> Lookup {
+        if depth > ALIAS_DEPTH {
+            return Lookup::Missing;
+        }
+        let first = segs[0].as_str();
+        if first == JS_EXTERNAL {
+            return Lookup::External;
+        }
+        if first == JS_MISSING {
+            return Lookup::Missing;
+        }
+        if let Some(key) = first.strip_prefix('/') {
+            return self.js_member(ctx, key, &segs[1..], depth);
+        }
+        if segs.len() == 1 {
+            return self.lookup_name(ctx, first, depth);
+        }
+        if let Some(path) = self
+            .imports
+            .get(ctx.file)
+            .and_then(|i| i.aliases.get(first))
+        {
+            let mut p = path.clone();
+            p.extend(segs[1..].iter().cloned());
+            return self.resolve_js(ctx, &p, depth + 1);
+        }
+        for scope in &ctx.scopes {
+            let mut p = scope.clone();
+            p.extend(segs.iter().cloned());
+            if let Lookup::Found(c) = self.absolute("js", &p) {
+                return Lookup::Found(c);
+            }
+        }
+        Lookup::Missing
+    }
+
+    /// `rest` inside the module `key`: defined there, or exported from it
+    /// under a name it took from somewhere else.
+    fn js_member(&self, ctx: &Ctx<'_>, key: &str, rest: &[String], depth: usize) -> Lookup {
+        if depth > ALIAS_DEPTH {
+            return Lookup::Missing;
+        }
+        let mut p = vec![format!("/{key}")];
+        p.extend(rest.iter().cloned());
+        if rest.is_empty() {
+            return match self.at("js", &p) {
+                Some(c) => Lookup::Found(c),
+                None => Lookup::Missing,
+            };
+        }
+        if let Lookup::Found(c) = self.absolute("js", &p) {
+            return Lookup::Found(c);
+        }
+        let Some(file) = self.js_modules.get(key) else {
+            return Lookup::Missing;
+        };
+        let Some(imports) = self.imports.get(file) else {
+            return Lookup::Missing;
+        };
+        if let Some(target) = imports.exports.get(&rest[0]) {
+            let mut t = target.clone();
+            t.extend(rest[1..].iter().cloned());
+            return self.resolve_js(ctx, &t, depth + 1);
+        }
+        if rest[0] != "default" {
+            for glob in &imports.export_globs {
+                let mut t = glob.clone();
+                t.extend(rest.iter().cloned());
+                if let Lookup::Found(c) = self.resolve_js(ctx, &t, depth + 1) {
+                    return Lookup::Found(c);
+                }
+            }
+        }
+        Lookup::Missing
     }
 
     fn resolve_rust(&self, ctx: &Ctx<'_>, segs: &[String], depth: usize) -> Lookup {
@@ -601,6 +809,7 @@ impl Graph {
     fn edge(&self, ctx: &Ctx<'_>, kind: RawEdgeKind, target: &str, written: &str) -> Resolved {
         match kind {
             RawEdgeKind::Macro => vec![(None, Some(Reason::Macro))],
+            RawEdgeKind::Import if ctx.lang.is_js() => self.js_import(ctx, target),
             RawEdgeKind::Import => self.import(ctx, target, written),
             RawEdgeKind::Call => self.call(ctx, target, written),
             RawEdgeKind::MethodCall => self.method_call(ctx, target, written),
@@ -622,6 +831,9 @@ impl Graph {
         let segs = match ctx.lang {
             Language::Rust => split_path(&strip_generics(written), Language::Rust),
             Language::Python => split_path(written, Language::Python),
+            Language::TypeScript | Language::JavaScript => {
+                split_path(&js_written(written), ctx.lang)
+            }
         };
         if segs.len() == 1 && ctx.param_type(&segs[0]).is_some() {
             return vec![(None, Some(Reason::Dynamic))];
@@ -632,7 +844,7 @@ impl Graph {
             Lookup::Missing => {
                 let cands = self
                     .callables
-                    .get(&(ctx.lang, target.to_string()))
+                    .get(&(ctx.lang.family(), target.to_string()))
                     .cloned()
                     .unwrap_or_default();
                 if cands.is_empty() {
@@ -648,7 +860,7 @@ impl Graph {
     fn unknown_receiver(&self, lang: Language, target: &str) -> Resolved {
         let cands = self
             .method_names
-            .get(&(lang, target.to_string()))
+            .get(&(lang.family(), target.to_string()))
             .cloned()
             .unwrap_or_default();
         if lang == Language::Rust && self.trait_methods.contains(target) {
@@ -661,6 +873,20 @@ impl Graph {
     }
 
     fn on_type(&self, ctx: &Ctx<'_>, types: Vec<usize>, target: &str) -> Resolved {
+        // A TypeScript interface: whatever implements it answers the call.
+        if ctx.lang.is_js()
+            && types
+                .iter()
+                .all(|&t| self.syms[t].kind == SymbolKind::Trait)
+            && !types.is_empty()
+        {
+            let cands = self
+                .method_names
+                .get(&(ctx.lang.family(), target.to_string()))
+                .cloned()
+                .unwrap_or_default();
+            return unresolved(cands, Reason::TraitObject);
+        }
         for t in types {
             let t = &self.syms[t];
             if matches!(
@@ -676,6 +902,9 @@ impl Graph {
     }
 
     fn method_call(&self, ctx: &Ctx<'_>, target: &str, written: &str) -> Resolved {
+        if ctx.lang.is_js() {
+            return self.js_method_call(ctx, target, &js_written(written));
+        }
         let receiver = written
             .rsplit_once('.')
             .map(|(r, _)| r.trim())
@@ -693,7 +922,7 @@ impl Graph {
             }
             let scope = match ctx.lang {
                 Language::Rust => ctx.krate.to_string(),
-                Language::Python => ctx.file.to_string(),
+                _ => ctx.file.to_string(),
             };
             return match self
                 .methods
@@ -730,7 +959,7 @@ impl Graph {
                 }
                 self.unknown_receiver(ctx.lang, target)
             }
-            Language::Python => {
+            _ => {
                 // `C(...).m()`: calling a class makes an instance of it.
                 if receiver.ends_with(')') {
                     if let Some((head, _)) = receiver.split_once('(') {
@@ -761,6 +990,67 @@ impl Graph {
         }
     }
 
+    fn js_method_call(&self, ctx: &Ctx<'_>, target: &str, written: &str) -> Resolved {
+        let receiver = written
+            .rsplit_once('.')
+            .map(|(r, _)| r.trim())
+            .unwrap_or("");
+        if receiver == "this" {
+            return match ctx.container.and_then(|c| {
+                self.methods
+                    .get(&(ctx.file.to_string(), c.to_string(), target.to_string()))
+            }) {
+                Some(m) => self.found(m.clone()),
+                None => self.unknown_receiver(ctx.lang, target),
+            };
+        }
+        if let Some(ty) = ctx.param_type(receiver) {
+            return match ty.and_then(js_type_head) {
+                Some(head) => self.typed(ctx, &head, target),
+                None => self.unknown_receiver(ctx.lang, target),
+            };
+        }
+        // `new C(...).m()`: constructing a class says the value's type.
+        if let Some(rest) = receiver.strip_prefix("new ") {
+            if receiver.ends_with(')') {
+                if let Some((head, _)) = rest.split_once('(') {
+                    if is_path(head.trim()) {
+                        return self.typed(ctx, head.trim(), target);
+                    }
+                }
+            }
+            return self.unknown_receiver(ctx.lang, target);
+        }
+        if !is_path(receiver) {
+            return self.unknown_receiver(ctx.lang, target);
+        }
+        let mut segs = split_path(receiver, ctx.lang);
+        segs.push(target.to_string());
+        match self.resolve_path(ctx, &segs, 0) {
+            Lookup::Found(c) => self.found(c),
+            Lookup::External => vec![(None, Some(Reason::External))],
+            Lookup::Missing => self.unknown_receiver(ctx.lang, target),
+        }
+    }
+
+    /// A TypeScript or JavaScript import statement, pointed at the file it
+    /// names. An export that names no module makes no row.
+    fn js_import(&self, ctx: &Ctx<'_>, target: &str) -> Resolved {
+        let (spec, _) = decode_js_import(target);
+        if spec.is_empty() {
+            return Vec::new();
+        }
+        let module = self.js_module(ctx.file, &spec);
+        match module[0].as_str() {
+            JS_EXTERNAL => vec![(None, Some(Reason::External))],
+            JS_MISSING => vec![(None, Some(Reason::NameOnly))],
+            _ => match self.at("js", &module) {
+                Some(c) => self.found(c),
+                None => vec![(None, Some(Reason::NameOnly))],
+            },
+        }
+    }
+
     /// A method on a value whose type the source names as `ty`.
     fn typed(&self, ctx: &Ctx<'_>, ty: &str, target: &str) -> Resolved {
         if ty == "Self" {
@@ -785,6 +1075,7 @@ impl Graph {
         let mut any_external = false;
         let paths: Vec<Vec<String>> = match ctx.lang {
             Language::Rust => use_tree(written).into_iter().map(|(_, p, _)| p).collect(),
+            Language::TypeScript | Language::JavaScript => return self.js_import(ctx, target),
             Language::Python => {
                 let f = &self.files[ctx.file];
                 let is_init = ctx.file.ends_with("__init__.py");
@@ -1051,7 +1342,7 @@ fn split_top(s: &str, sep: char) -> Vec<&str> {
 fn split_path(s: &str, lang: Language) -> Vec<String> {
     let sep = match lang {
         Language::Rust => "::",
-        Language::Python => ".",
+        _ => ".",
     };
     s.split(sep)
         .map(str::trim)
@@ -1073,6 +1364,77 @@ fn strip_generics(s: &str) -> String {
         }
     }
     out.replace("::::", "::")
+}
+
+/// Which file of a TypeScript or JavaScript module key a file is: its path
+/// without the extension.
+fn js_key(path: &str) -> String {
+    for ext in JS_EXTENSIONS {
+        if let Some(stem) = path.strip_suffix(ext) {
+            return stem.to_string();
+        }
+    }
+    path.to_string()
+}
+
+fn js_extension_rank(path: &str) -> usize {
+    JS_EXTENSIONS
+        .iter()
+        .position(|e| path.ends_with(e))
+        .unwrap_or(JS_EXTENSIONS.len())
+}
+
+fn js_file(path: &str) -> FileCtx {
+    FileCtx {
+        krate: "js".to_string(),
+        modpath: vec![format!("/{}", js_key(path))],
+    }
+}
+
+/// `dir` joined with a relative specifier, `.` and `..` folded. `None`
+/// when it climbs above the root.
+fn normalize_join(dir: &str, spec: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for seg in spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// A call as written, with optional chaining and type arguments read as a
+/// plain path: `a?.b<T>` is `a.b`.
+fn js_written(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in s.replace("?.", ".").chars() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The class or interface a TypeScript parameter type names, or `None` for
+/// a type that is not one named thing: a union, an array, an object type.
+fn js_type_head(ty: &str) -> Option<String> {
+    let t = ty.trim();
+    let end = t.find('<').unwrap_or(t.len());
+    let head = t[..end].trim();
+    (is_path(head)
+        && head
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_'))
+    .then(|| head.to_string())
 }
 
 fn is_path(s: &str) -> bool {
@@ -1164,6 +1526,24 @@ fn params_of(signature: &str, lang: Language) -> Vec<(String, Option<String>)> {
                     Some((n, t)) => (n, Some(t.trim().to_string())),
                     None => (p, None),
                 }
+            }
+            Language::TypeScript | Language::JavaScript => {
+                let p = split_top(p, '=')[0];
+                let (n, t) = match split_top(p, ':').as_slice() {
+                    [n, t, ..] => (*n, Some(t.trim().to_string())),
+                    _ => (p, None),
+                };
+                let mut n = n.trim().trim_start_matches("...").trim_end_matches('?');
+                for modifier in [
+                    "public ",
+                    "private ",
+                    "protected ",
+                    "readonly ",
+                    "override ",
+                ] {
+                    n = n.trim_start_matches(modifier).trim();
+                }
+                (n, t)
             }
         };
         let name = name

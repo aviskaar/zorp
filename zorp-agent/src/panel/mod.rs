@@ -127,13 +127,18 @@ pub fn default_lenses() -> Vec<Lens> {
 /// output is an opinion, and an opinion that can edit the thing it is
 /// reviewing is not a review.
 pub fn reviewer_tools() -> Vec<String> {
-    vec![
+    #[allow(unused_mut)]
+    let mut tools = vec![
         "read_file".to_string(),
         "list_files".to_string(),
         "search_text".to_string(),
         "git_diff".to_string(),
         "git_status".to_string(),
-    ]
+    ];
+    // The code index tools only read, so a reviewer may have them (#363).
+    #[cfg(feature = "code")]
+    tools.extend(crate::code_tools::NAMES.iter().map(|n| n.to_string()));
+    tools
 }
 
 /// What the panel is looking at.
