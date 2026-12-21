@@ -226,6 +226,7 @@ public struct MarkdownView: View {
     public let text: String
     private let blocks: [MarkdownBlock]
     @Environment(\.workspaceFiles) private var files
+    @Environment(\.zorpTheme) private var theme
 
     public init(_ text: String) {
         self.text = text
@@ -238,6 +239,7 @@ public struct MarkdownView: View {
                 view(for: block)
             }
         }
+        .font(.zorp(14))
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -247,15 +249,16 @@ public struct MarkdownView: View {
         switch block {
         case .heading(let level, let text):
             Text(inline(text, files: files))
-                .font(level == 1 ? .title2 : level == 2 ? .title3 : .headline)
+                .font(.zorp(level == 1 ? 20 : level == 2 ? 17 : 15, weight: .semibold,
+                             relativeTo: level == 1 ? .title2 : level == 2 ? .title3 : .headline))
                 .padding(.top, 4)
         case .paragraph(let text):
-            Text(inline(text, files: files)).lineSpacing(3)
+            Text(inline(text, files: files)).lineSpacing(4)
         case .bullet(let items):
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•").foregroundStyle(.secondary)
+                        Text("•").foregroundStyle(theme.muted)
                         Text(inline(item, files: files))
                     }
                 }
@@ -264,15 +267,15 @@ public struct MarkdownView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(start + offset).").foregroundStyle(.secondary).monospacedDigit()
+                        Text("\(start + offset).").foregroundStyle(theme.muted).monospacedDigit()
                         Text(inline(item, files: files))
                     }
                 }
             }
         case .quote(let text):
             HStack(spacing: 10) {
-                Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 3)
-                Text(inline(text, files: files)).foregroundStyle(.secondary)
+                Rectangle().fill(theme.primary.opacity(0.5)).frame(width: 3)
+                Text(inline(text, files: files)).foregroundStyle(theme.muted)
             }
         case .code(let language, let text):
             CodeBlockView(language: language, text: text)
@@ -288,11 +291,12 @@ struct CodeBlockView: View {
     let language: String?
     let text: String
     @State private var copied = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language ?? "code").font(.caption2).foregroundStyle(.secondary)
+                Text(language ?? "code").font(.caption2).foregroundStyle(theme.muted)
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
@@ -310,14 +314,14 @@ struct CodeBlockView: View {
             Divider()
             ScrollView(.horizontal) {
                 Text(text)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(.system(size: 11.5, design: .monospaced))
                     .padding(10)
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.6))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+        .background(theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
     }
 }
 
@@ -325,6 +329,7 @@ struct TableBlockView: View {
     let header: [String]
     let rows: [[String]]
     @Environment(\.workspaceFiles) private var files
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -345,7 +350,8 @@ struct TableBlockView: View {
             }
             .padding(10)
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.4))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
     }
 }

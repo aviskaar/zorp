@@ -6,6 +6,7 @@ struct TimelineRow: View {
     let item: TimelineItem
     let session: SessionViewModel
     let onBranch: (Int) -> Void
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         switch item.kind {
@@ -22,7 +23,7 @@ struct TimelineRow: View {
                 Text("Verify: \(command)").font(.system(.callout, design: .monospaced))
             } icon: {
                 Image(systemName: passed ? "checkmark.seal.fill" : "xmark.seal.fill")
-                    .foregroundStyle(passed ? Color.green : Color.red)
+                    .foregroundStyle(passed ? theme.ok : theme.danger)
             }
         case .notice(let text):
             NoteRow(systemImage: "info.circle", text: text, isError: false)
@@ -42,7 +43,7 @@ struct TimelineRow: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Summarizing \(messages) earlier messages to make room…")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(theme.muted)
             }
         case .compaction(let messages, let before, let after, let summary, let ok, let reason):
             CompactionRow(messages: messages, before: before, after: after, summary: summary, ok: ok, reason: reason)
@@ -58,16 +59,19 @@ struct TimelineRow: View {
 
 struct UserMessageRow: View {
     let text: String
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HStack {
             Spacer(minLength: 60)
             Text(text)
+                .font(.zorp(14))
+                .foregroundStyle(theme.text)
                 .textSelection(.enabled)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(Color.accentColor.opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
         }
     }
 }
@@ -79,10 +83,12 @@ struct AssistantMessageRow<Feedback: View>: View {
     let onBranch: (Int) -> Void
     @ViewBuilder var feedback: () -> Feedback
     @State private var copied = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             MarkdownView(text)
+                .foregroundStyle(theme.text)
             if streaming {
                 ProgressView().controlSize(.small)
             } else {
@@ -107,8 +113,8 @@ struct AssistantMessageRow<Feedback: View>: View {
                     feedback()
                 }
                 .buttonStyle(.borderless)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.zorp(11))
+                .foregroundStyle(theme.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,12 +127,13 @@ struct ToolRow: View {
     let summary: String?
     let state: ActivityLine.State
     @State private var expanded = false
+    @Environment(\.zorpTheme) private var theme
 
     private var color: Color {
         switch state {
         case .running: return .orange
-        case .ok: return .green
-        case .failed: return .red
+        case .ok: return theme.ok
+        case .failed: return theme.danger
         }
     }
 
@@ -153,6 +160,9 @@ struct ToolRow: View {
                     }
                     Spacer()
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.surface.opacity(0.6)))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -166,13 +176,13 @@ struct ToolRow: View {
                         Text(summary).font(.caption)
                     }
                 }
-                .padding(8)
+                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.6))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(theme.muted)
     }
 }
 
@@ -180,6 +190,7 @@ struct NoteRow: View {
     let systemImage: String
     let text: String
     let isError: Bool
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         Label {
@@ -188,7 +199,7 @@ struct NoteRow: View {
             Image(systemName: systemImage)
         }
         .font(.callout)
-        .foregroundStyle(isError ? Color.red : Color.secondary)
+        .foregroundStyle(isError ? theme.danger : theme.muted)
     }
 }
 
@@ -199,6 +210,7 @@ struct ApprovalCard: View {
     let arguments: String
     let decision: Bool?
     let onDecision: (Bool) -> Void
+    @Environment(\.zorpTheme) private var theme
 
     private var heading: String {
         switch decision {
@@ -219,9 +231,9 @@ struct ApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: symbol).foregroundStyle(decision == nil ? Color.orange : Color.secondary)
-                Text(heading).font(.headline)
-                Text(tool).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+                Image(systemName: symbol).foregroundStyle(decision == nil ? theme.primary : theme.muted)
+                Text(heading).font(.zorp(14, weight: .semibold, relativeTo: .headline)).foregroundStyle(theme.text)
+                Text(tool).font(.system(.callout, design: .monospaced)).foregroundStyle(theme.muted)
                 Spacer()
             }
             if decision == nil {
@@ -232,22 +244,26 @@ struct ApprovalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 220)
-                .padding(8)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.7))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                HStack {
+                .padding(10)
+                .foregroundStyle(theme.text)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.bg))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+                HStack(spacing: 8) {
                     Spacer()
                     Button("Deny") { onDecision(false) }
+                        .buttonStyle(ZorpPillButtonStyle())
                     Button("Allow") { onDecision(true) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                         .keyboardShortcut(.return, modifiers: [.command])
                 }
             }
         }
-        .padding(12)
-        .background(Color.orange.opacity(decision == nil ? 0.08 : 0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(decision == nil ? 0.4 : 0.15)))
+        .padding(14)
+        .zorpCard()
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(theme.primary.opacity(decision == nil ? 0.55 : 0.2), lineWidth: 1)
+        )
     }
 }
 
@@ -256,31 +272,36 @@ struct CheckpointCard: View {
     let prompt: String
     let decision: Bool?
     let onDecision: (Bool) -> Void
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: "flag.checkered")
+                Image(systemName: "flag.checkered").foregroundStyle(theme.primary)
                 Text("Research checkpoint: \(kind)").font(.headline)
                 Spacer()
                 if let decision {
-                    Text(decision ? "Approved" : "Rejected").foregroundStyle(.secondary)
+                    Text(decision ? "Approved" : "Rejected").foregroundStyle(theme.muted)
                 }
             }
             Text(prompt).textSelection(.enabled)
             if decision == nil {
                 Text("Rejecting kills the track and is written into its record.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack {
+                    .font(.caption).foregroundStyle(theme.muted)
+                HStack(spacing: 8) {
                     Spacer()
                     Button("Reject", role: .destructive) { onDecision(false) }
-                    Button("Approve") { onDecision(true) }.buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPillButtonStyle())
+                    Button("Approve") { onDecision(true) }.buttonStyle(ZorpPrimaryButtonStyle())
                 }
             }
         }
-        .padding(12)
-        .background(Color.blue.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .zorpCard()
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(theme.primary.opacity(decision == nil ? 0.55 : 0.2), lineWidth: 1)
+        )
     }
 }
 
@@ -292,6 +313,7 @@ struct CompactionRow: View {
     let ok: Bool
     let reason: String?
     @State private var expanded = false
+    @Environment(\.zorpTheme) private var theme
 
     private var label: String {
         guard ok else { return "Could not summarize: \(reason ?? "unknown reason")" }
@@ -302,25 +324,24 @@ struct CompactionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
+                Rectangle().fill(theme.border).frame(height: 1)
                 Button {
                     expanded.toggle()
                 } label: {
                     Text(label).font(.caption)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
+                .foregroundStyle(theme.muted)
+                Rectangle().fill(theme.border).frame(height: 1)
             }
             if expanded, let summary {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Model-written summary. It stands in for the older messages when the model is asked; the messages themselves are kept.")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(theme.muted)
                     Text(summary).font(.callout).textSelection(.enabled)
                 }
-                .padding(8)
-                .background(Color.secondary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .padding(10)
+                .zorpCard()
             }
         }
     }
@@ -330,6 +351,7 @@ struct MemoryRow: View {
     let citations: [MemoryCitation]
     let unavailable: String?
     @State private var expanded = false
+    @Environment(\.zorpTheme) private var theme
 
     private var label: String {
         if let unavailable { return unavailable }
@@ -344,17 +366,16 @@ struct MemoryRow: View {
                 Label(label, systemImage: "brain").font(.caption)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(theme.muted)
             if expanded {
                 ForEach(Array(citations.enumerated()), id: \.offset) { _, citation in
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(citation.title) · \(citation.author == "assistant" ? "model output" : "you") · \(citation.when)")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.caption2).foregroundStyle(theme.muted)
                         Text(citation.text).font(.callout).textSelection(.enabled)
                     }
-                    .padding(8)
-                    .background(Color.secondary.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .padding(10)
+                    .zorpCard()
                 }
             }
         }
@@ -368,6 +389,7 @@ struct ActivityGroupRow: View {
     let lines: [TimelineItem]
     let session: SessionViewModel
     @State private var expanded = false
+    @Environment(\.zorpTheme) private var theme
 
     private var calls: Int { lines.filter(\.isCall).count }
 
@@ -407,7 +429,7 @@ struct ActivityGroupRow: View {
                         ProgressView().controlSize(.mini)
                     } else {
                         Image(systemName: "wrench.and.screwdriver")
-                            .foregroundStyle(failed > 0 ? Color.red : Color.secondary)
+                            .foregroundStyle(failed > 0 ? theme.danger : theme.muted)
                     }
                     // A phrase can be the model's own words: verbatim, never
                     // read as markdown.
@@ -415,7 +437,10 @@ struct ActivityGroupRow: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2)
                     Spacer()
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.surface.opacity(0.6)))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -428,7 +453,7 @@ struct ActivityGroupRow: View {
                 }
                 .padding(.leading, 14)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(Color.secondary.opacity(0.2)).frame(width: 1)
+                    Rectangle().fill(theme.border).frame(width: 1)
                 }
             }
         }

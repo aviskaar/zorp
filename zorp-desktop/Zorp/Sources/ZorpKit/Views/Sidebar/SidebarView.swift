@@ -9,6 +9,7 @@ public struct SidebarView: View {
     @State private var fileAfterNaming: String?
     @State private var hits: [RecallHit] = []
     @State private var searchNote: String?
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState) {
         self.app = app
@@ -20,96 +21,114 @@ public struct SidebarView: View {
         return app.sessions.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
 
+    /// Conversations in no project, or in one that no longer exists.
+    private var unfiled: [SessionSummary] {
+        visible.filter { row in
+            row.projectId == nil || !app.projects.contains { $0.id == row.projectId }
+        }
+    }
+
+    /// Unfiled conversations touched since midnight. A session that has not
+    /// been stored yet has no date and is today's by definition.
+    private func isToday(_ session: SessionSummary) -> Bool {
+        guard let updated = session.updated else { return true }
+        return Calendar.current.isDateInToday(Date(timeIntervalSince1970: Double(updated) / 1000))
+    }
+
     public var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
+            Button {
+                app.newChat()
+            } label: {
+                Label("New chat", systemImage: "square.and.pencil")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+            }
+            .buttonStyle(ZorpPrimaryButtonStyle())
+            .help("New chat (⌘N)")
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
+            searchField
+                .padding(.horizontal, 12)
+
             List(selection: $app.selectedSessionId) {
                 if !hits.isEmpty || searchNote != nil {
-                    Section("Found in conversations") {
+                    Section {
                         if let searchNote {
-                            Text(searchNote).font(.caption).foregroundStyle(.secondary)
+                            Text(searchNote).font(.zorp(11)).foregroundStyle(theme.muted)
                         }
                         // Several hits can come from one conversation, so they are
                         // keyed by position rather than by conversation id.
                         ForEach(Array(hits.enumerated()), id: \.offset) { _, hit in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(hit.title).lineLimit(1)
+                                Text(hit.title).font(.zorp(13)).foregroundStyle(theme.text).lineLimit(1)
                                 Text("\(hit.role == "assistant" ? "Model: " : "You: ")\(hit.snippet)")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    .font(.zorp(11)).foregroundStyle(theme.muted).lineLimit(2)
                             }
                             .tag(hit.id)
-                        }
-                    }
-                }
-                ForEach(app.projects) { project in
-                    let rows = visible.filter { $0.projectId == project.id }
-                    Section {
-                        ForEach(rows) { row($0) }
-                        if rows.isEmpty {
-                            Text("No conversations").font(.caption).foregroundStyle(.tertiary)
+                            .listRowBackground(selection(hit.id))
                         }
                     } header: {
-                        HStack {
-                            Label(project.name, systemImage: "folder")
-                            Spacer()
-                        }
-                        .contextMenu {
-                            Button("Delete Project", role: .destructive) {
-                                Task { await app.deleteProject(project.id) }
-                            }
-                            .help("Its conversations are kept and moved out of it.")
-                        }
+                        header("Found in conversations")
                     }
                 }
-                Section(app.projects.isEmpty ? "Conversations" : "Not in a project") {
-                    let rows = visible.filter { row in
-                        row.projectId == nil || !app.projects.contains { $0.id == row.projectId }
+                if !app.projects.isEmpty {
+                    Section {
+                        ForEach(app.projects) { project in
+                            let rows = visible.filter { $0.projectId == project.id }
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder")
+                                Text(project.name).lineLimit(1)
+                                Spacer()
+                            }
+                            .font(.zorp(12, weight: .medium))
+                            .foregroundStyle(theme.muted)
+                            .selectionDisabled()
+                            .contextMenu {
+                                Button("Delete Project", role: .destructive) {
+                                    Task { await app.deleteProject(project.id) }
+                                }
+                                .help("Its conversations are kept and moved out of it.")
+                            }
+                            ForEach(rows) { row($0) }
+                            if rows.isEmpty {
+                                Text("No conversations").font(.zorp(11)).foregroundStyle(theme.muted.opacity(0.7))
+                                    .selectionDisabled()
+                            }
+                        }
+                    } header: {
+                        header("Projects")
                     }
-                    ForEach(rows) { row($0) }
-                    if app.sessions.isEmpty {
-                        Text("No conversations yet").font(.caption).foregroundStyle(.tertiary)
+                }
+                let today = unfiled.filter(isToday)
+                let earlier = unfiled.filter { !isToday($0) }
+                if !today.isEmpty || earlier.isEmpty {
+                    Section {
+                        ForEach(today) { row($0) }
+                        if app.sessions.isEmpty {
+                            Text("No conversations yet").font(.zorp(11)).foregroundStyle(theme.muted.opacity(0.7))
+                        }
+                    } header: {
+                        header("Today")
+                    }
+                }
+                if !earlier.isEmpty {
+                    Section {
+                        ForEach(earlier) { row($0) }
+                    } header: {
+                        header("Earlier")
                     }
                 }
             }
             .listStyle(.sidebar)
-            .searchable(text: $search, placement: .sidebar,
-                        prompt: app.recall?.available == true ? "Search (Return searches text)" : "Search titles")
-            .onSubmit(of: .search) { Task { await searchText() } }
-            .onChange(of: search) {
-                if search.isEmpty {
-                    hits = []
-                    searchNote = nil
-                }
-            }
+            .scrollContentBackground(.hidden)
 
-            Divider()
-            Button {
-                app.wantsWorkspacePicker = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.badge.gearshape")
-                    Text(app.workspace?.path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Choose a workspace…")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("The folder Zorp works in. Click to change it.")
+            workspaceCard
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
         }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    app.newChat()
-                } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
-                }
-                .help("New chat (⌘N)")
-            }
-        }
+        .background(theme.chrome)
         .alert("New Project", isPresented: $naming) {
             TextField("Name", text: $newProjectName)
             Button("Create") {
@@ -126,6 +145,74 @@ public struct SidebarView: View {
         } message: {
             Text("A project groups conversations and limits what their memory reads.")
         }
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.zorp(11, weight: .semibold))
+            .tracking(0.8)
+            .foregroundStyle(theme.muted)
+    }
+
+    /// The selected row's fill: a rounded, primary-tinted plate.
+    private func selection(_ id: String) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(app.selectedSessionId == id ? theme.primary.opacity(0.18) : Color.clear)
+            .padding(.horizontal, 8)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.muted)
+            TextField(app.recall?.available == true ? "Search (Return searches text)" : "Search titles", text: $search)
+                .textFieldStyle(.plain)
+                .font(.zorp(12))
+                .foregroundStyle(theme.text)
+                .onSubmit { Task { await searchText() } }
+            if !search.isEmpty {
+                Button {
+                    search = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(theme.muted)
+                }
+                .buttonStyle(.plain)
+                .help("Clear the search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(theme.surface))
+        .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+        .onChange(of: search) {
+            if search.isEmpty {
+                hits = []
+                searchNote = nil
+            }
+        }
+    }
+
+    private var workspaceCard: some View {
+        Button {
+            app.wantsWorkspacePicker = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "folder.badge.gearshape").foregroundStyle(theme.primary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Workspace").font(.zorp(11, weight: .semibold)).foregroundStyle(theme.muted)
+                    Text(app.workspace?.path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Choose a workspace…")
+                        .font(.zorp(12))
+                        .foregroundStyle(theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .zorpCard()
+        .help("The folder Zorp works in. Click to change it.")
     }
 
     /// Search what was said, not just titles, through the local index.
@@ -150,6 +237,8 @@ public struct SidebarView: View {
     private func row(_ session: SessionSummary) -> some View {
         HStack(spacing: 6) {
             Text(session.title.isEmpty ? "New chat" : session.title)
+                .font(.zorp(13))
+                .foregroundStyle(theme.text)
                 .lineLimit(1)
             Spacer()
             if session.status == "running", session.isStored {
@@ -157,6 +246,7 @@ public struct SidebarView: View {
             }
         }
         .tag(session.id)
+        .listRowBackground(selection(session.id))
         .contextMenu {
             Menu("Move to Project") {
                 ForEach(app.projects) { project in

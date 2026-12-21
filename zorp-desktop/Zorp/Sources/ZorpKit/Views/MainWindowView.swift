@@ -4,6 +4,7 @@ public struct MainWindowView: View {
     @Bindable var app: AppState
     @State private var showSkills = false
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState) {
         self.app = app
@@ -42,19 +43,29 @@ public struct MainWindowView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
         } detail: {
             ConversationView(app: app, session: app.current)
+                .background(theme.bg)
                 .navigationTitle(app.current.title)
                 .navigationSubtitle(app.workspace?.path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "")
         }
         .inspector(isPresented: $app.showFiles) {
             FilesPane(app: app)
+                .background(theme.chrome)
                 .inspectorColumnWidth(min: 260, ideal: 340, max: 600)
         }
         .toolbar {
-            ToolbarItem(placement: .navigation) { ModeSwitcher(app: app) }
-            ToolbarItemGroup(placement: .principal) {
+            ToolbarItem(placement: .principal) { ModeSwitcher(app: app) }
+                .zorpOwnBackground()
+            ToolbarItem(placement: .primaryAction) {
                 ModelMenu(app: app) { openSettings() }
-                AgentMenu(app: app)
             }
+            .zorpOwnBackground()
+            ToolbarItem(placement: .primaryAction) {
+                AgentMenu(app: app)
+                    .labelStyle(.titleAndIcon)
+                    .tint(theme.text)
+                    .zorpPill()
+            }
+            .zorpOwnBackground()
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showSkills.toggle()
@@ -90,6 +101,7 @@ public struct MainWindowView: View {
 struct ModelMenu: View {
     @Bindable var app: AppState
     let openSettings: () -> Void
+    @Environment(\.zorpTheme) private var theme
 
     private var current: String {
         guard let settings = app.settings else { return "No model" }
@@ -124,6 +136,41 @@ struct ModelMenu: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+        .tint(theme.text)
+        .zorpPill()
         .help("The model the next message is sent to")
+    }
+}
+
+/// A borderless menu or label drawn as a surface capsule with a border,
+/// the way pills sit in the title bar and the composer.
+private struct ZorpPillChrome: ViewModifier {
+    @Environment(\.zorpTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .font(.zorp(12, weight: .medium))
+            .foregroundStyle(theme.text)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(theme.surface))
+            .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+    }
+}
+
+extension View {
+    func zorpPill() -> some View { modifier(ZorpPillChrome()) }
+}
+
+extension ToolbarContent {
+    /// Items that draw their own capsule: on macOS 26 the toolbar would
+    /// otherwise put its glass capsule behind them, a pill in a pill.
+    @ToolbarContentBuilder
+    func zorpOwnBackground() -> some ToolbarContent {
+        if #available(macOS 26, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
     }
 }

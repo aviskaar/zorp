@@ -4,6 +4,7 @@ import SwiftUI
 public struct ConversationView: View {
     @Bindable var app: AppState
     var session: SessionViewModel
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState, session: SessionViewModel) {
         self.app = app
@@ -23,7 +24,7 @@ public struct ConversationView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 16) {
                             ForEach(TimelineItem.rows(session.items)) { row in
                                 switch row {
                                 case .single(let item):
@@ -39,7 +40,7 @@ public struct ConversationView: View {
                             if session.isThinking {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
-                                    Text("Thinking…").font(.callout).foregroundStyle(.secondary)
+                                    Text("Thinking…").font(.zorp(13)).foregroundStyle(theme.muted)
                                 }
                                 .id("thinking")
                             }
@@ -56,9 +57,10 @@ public struct ConversationView: View {
                     .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
-            Divider()
             ComposerView(app: app, session: session)
         }
+        .foregroundStyle(theme.text)
+        .background(theme.bg)
         .environment(\.workspaceFiles, app.knownFiles)
         .environment(\.openURL, OpenURLAction { url in
             if let path = FileLink.path(of: url) {
@@ -88,26 +90,27 @@ struct BannerView: View {
 
 struct EmptyConversationView: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(.secondary)
-            Text("What should Zorp work on?").font(.title2)
+            Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(theme.primary)
+            Text("What should Zorp work on?").font(.zorp(24, weight: .semibold, relativeTo: .title2)).foregroundStyle(theme.text)
             if app.workspace?.configured != true {
                 Text("Choose a workspace folder first. Zorp reads and writes files there, and nowhere else by default.")
                     .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.muted)
                     .frame(maxWidth: 420)
                 Button("Choose Workspace…") { app.wantsWorkspacePicker = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(ZorpPrimaryButtonStyle())
             } else if app.settings?.configured != true {
                 Text("No model is set up yet. Pick a provider and a model to start.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.muted)
                 Button("Set Up a Model…") { app.wantsSettings = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(ZorpPrimaryButtonStyle())
             } else if let path = app.workspace?.path {
-                Text("Working in \(path)").font(.callout).foregroundStyle(.secondary)
+                Text("Working in \(path)").font(.zorp(13)).foregroundStyle(theme.muted)
             }
             Spacer()
         }
@@ -120,14 +123,19 @@ struct ContextMeter: View {
     let fraction: Double
     let used: Int64
     let limit: Int64
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HStack(spacing: 6) {
             ProgressView(value: fraction)
-                .frame(width: 70)
-                .tint(fraction > 0.85 ? .red : fraction > 0.6 ? .orange : .accentColor)
-            Text("\(Int(fraction * 100))%").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: 50)
+                .tint(fraction > 0.85 ? theme.danger : fraction > 0.6 ? .orange : theme.primary)
+            Text("\(Int(fraction * 100))%").font(.zorp(11, weight: .medium)).monospacedDigit().foregroundStyle(theme.muted)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(theme.bg.opacity(0.5)))
+        .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
         .help("\(used) of \(limit) tokens in the context window")
     }
 }
@@ -136,19 +144,19 @@ struct ContextMeter: View {
 /// person starts every round (ADR 0157).
 struct RoundSuggestion: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "brain").foregroundStyle(.tint)
+            Image(systemName: "brain").foregroundStyle(theme.primary)
             Text("You've rated \(app.studio.newExamples) answers since the last round. Fine-tune a model on them in RL Studio.")
                 .font(.callout)
             Spacer()
             Button("Fine-tune…") { app.openStudio(.finetune) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(ZorpPrimaryButtonStyle())
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.tint.opacity(0.08))
+        .background(theme.primary.opacity(0.08))
     }
 }

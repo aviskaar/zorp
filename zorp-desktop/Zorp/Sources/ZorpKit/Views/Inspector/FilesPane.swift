@@ -11,6 +11,7 @@ public struct FilesPane: View {
     @State private var selected: String?
     @State private var preview: Data?
     @State private var previewError: String?
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState) {
         self.app = app
@@ -37,39 +38,52 @@ public struct FilesPane: View {
             List(selection: $selected) {
                 if listing.isEmpty {
                     Text(app.workspace?.configured == true ? "No files yet" : "No workspace chosen")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.muted)
                 }
                 ForEach(groups) { group in
-                    Section(group.folder.isEmpty ? "Workspace" : group.folder) {
+                    Section {
                         ForEach(group.files) { file in
                             HStack {
-                                Image(systemName: Self.symbol(for: file.path))
+                                Image(systemName: Self.symbol(for: file.path)).foregroundStyle(theme.muted)
                                 Text((file.path as NSString).lastPathComponent).lineLimit(1)
+                                    .font(.zorp(12)).foregroundStyle(theme.text)
                                 Spacer()
                                 Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
-                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .font(.caption2).foregroundStyle(theme.muted)
                             }
                             .tag(file.path)
                             .help(file.path)
+                            .listRowBackground(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(selected == file.path ? theme.primary.opacity(0.18) : Color.clear)
+                                    .padding(.horizontal, 8)
+                            )
                         }
+                    } header: {
+                        Text(group.folder.isEmpty ? "Workspace" : group.folder)
+                            .font(.zorp(11, weight: .semibold))
+                            .foregroundStyle(theme.muted)
                     }
                 }
                 if truncated {
-                    Text("The list was capped by the server.").font(.caption).foregroundStyle(.secondary)
+                    Text("The list was capped by the server.").font(.caption).foregroundStyle(theme.muted)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(theme.chrome)
             .frame(minHeight: 140)
 
             Group {
                 if let selected, let preview {
                     FilePreview(path: selected, data: preview)
                 } else if let previewError {
-                    Text(previewError).foregroundStyle(.secondary).padding()
+                    Text(previewError).foregroundStyle(theme.muted).padding()
                 } else {
-                    Text("Pick a file to preview").foregroundStyle(.secondary)
+                    Text("Pick a file to preview").font(.zorp(13)).foregroundStyle(theme.muted)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.surface)
         }
         .toolbar {
             ToolbarItemGroup {
@@ -133,6 +147,7 @@ public struct FilesPane: View {
 struct FilePreview: View {
     let path: String
     let data: Data
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         let ext = (path as NSString).pathExtension.lowercased()
@@ -153,15 +168,49 @@ struct FilePreview: View {
             ScrollView {
                 MarkdownView(String(decoding: data, as: UTF8.self)).padding()
             }
+        case "diff", "patch":
+            ScrollView([.horizontal, .vertical]) {
+                Text(Self.tintedDiff(String(decoding: data.prefix(2_000_000), as: UTF8.self), theme: theme))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(theme.text)
+                    .fixedSize()
+                    .textSelection(.enabled)
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         default:
             ScrollView([.horizontal, .vertical]) {
                 Text(String(decoding: data.prefix(2_000_000), as: UTF8.self))
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(theme.text)
+                    .fixedSize()
                     .textSelection(.enabled)
                     .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+extension FilePreview {
+    /// A unified diff with added lines tinted `ok` and removed lines tinted
+    /// `danger`. One attributed string, not a view per line.
+    static func tintedDiff(_ text: String, theme: ZorpTheme) -> AttributedString {
+        var out = AttributedString()
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var run = AttributedString(String(line) + "\n")
+            if line.hasPrefix("+"), !line.hasPrefix("+++") {
+                run.foregroundColor = theme.ok
+                run.backgroundColor = theme.ok.opacity(0.12)
+            } else if line.hasPrefix("-"), !line.hasPrefix("---") {
+                run.foregroundColor = theme.danger
+                run.backgroundColor = theme.danger.opacity(0.12)
+            } else if line.hasPrefix("@@") {
+                run.foregroundColor = theme.muted
+            }
+            out += run
+        }
+        return out
     }
 }
 

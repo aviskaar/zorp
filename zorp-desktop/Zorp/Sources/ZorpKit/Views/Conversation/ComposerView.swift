@@ -9,6 +9,7 @@ struct ComposerView: View {
     @State private var showPanel = false
     @State private var showInvestigate = false
     @FocusState private var focused: Bool
+    @Environment(\.zorpTheme) private var theme
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -16,30 +17,48 @@ struct ComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !session.queue.isEmpty { queueList }
             voiceStatus
-            HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
                 editor
-                if session.isRunning {
-                    Button {
-                        Task { await session.stop() }
-                    } label: {
-                        Image(systemName: "stop.circle.fill").font(.system(size: 26)).foregroundStyle(.red)
+                HStack(alignment: .center, spacing: 10) {
+                    controls
+                    if session.isRunning {
+                        Button {
+                            Task { await session.stop() }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(theme.danger)
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(theme.danger.opacity(0.15)))
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.escape, modifiers: [])
+                        .help("Stop (Esc)")
+                        .accessibilityLabel("Stop")
+                    }
+                    Button(action: submit) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(trimmed.isEmpty ? theme.muted : theme.onPrimary)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(trimmed.isEmpty ? theme.border : theme.primary))
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .help("Stop (Esc)")
+                    .disabled(trimmed.isEmpty)
+                    .help(session.isRunning ? "Queue (Return)" : "Send (Return)")
+                    .accessibilityLabel(session.isRunning ? "Queue" : "Send")
                 }
-                Button(action: submit) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(trimmed.isEmpty ? Color.secondary : Color.accentColor)
-                .disabled(trimmed.isEmpty)
-                .help(session.isRunning ? "Queue (Return)" : "Send (Return)")
             }
-            controls
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
         }
-        .padding(12)
-        .frame(maxWidth: 820)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 840)
         .frame(maxWidth: .infinity)
         .onAppear { focused = true }
         .sheet(isPresented: $showPanel) {
@@ -56,13 +75,15 @@ struct ComposerView: View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty {
                 Text(session.isRunning ? "Queue a follow-up…" : "Message Zorp")
-                    .foregroundStyle(.tertiary)
+                    .font(.zorp(14))
+                    .foregroundStyle(theme.muted)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 8)
                     .allowsHitTesting(false)
             }
             TextEditor(text: $text)
-                .font(.body)
+                .font(.zorp(14))
+                .foregroundStyle(theme.text)
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 36, maxHeight: 160)
                 .fixedSize(horizontal: false, vertical: true)
@@ -73,18 +94,14 @@ struct ComposerView: View {
                     return .handled
                 }
         }
-        .padding(6)
-        .background(Color(nsColor: .textBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
     }
 
     private var queueList: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(session.queue.enumerated()), id: \.offset) { index, queued in
                 HStack {
-                    Image(systemName: "clock").foregroundStyle(.secondary)
-                    Text(queued).lineLimit(1).foregroundStyle(.secondary)
+                    Image(systemName: "clock").foregroundStyle(theme.muted)
+                    Text(queued).lineLimit(1).foregroundStyle(theme.muted)
                     Spacer()
                     Button {
                         session.queue.remove(at: index)
@@ -110,7 +127,7 @@ struct ComposerView: View {
         case .listening:
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Circle().fill(Color.red).frame(width: 8, height: 8)
+                    Circle().fill(theme.danger).frame(width: 8, height: 8)
                     Text("Listening").font(.caption)
                     if let started = voice.startedAt {
                         Text(started, style: .timer).font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -135,19 +152,19 @@ struct ComposerView: View {
             }
         case .idle:
             if let error = voice.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(theme.danger)
             }
         }
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             if app.voice != nil {
                 Button {
                     Task { await toggleVoice() }
                 } label: {
                     Image(systemName: voice.isListening ? "stop.circle.fill" : "mic")
-                        .foregroundStyle(voice.isListening ? Color.red : Color.secondary)
+                        .foregroundStyle(voice.isListening ? theme.danger : theme.muted)
                 }
                 .buttonStyle(.borderless)
                 .disabled(voice.phase == .transcribing || isPreparing)
@@ -160,7 +177,7 @@ struct ComposerView: View {
             Button {
                 showInvestigate = true
             } label: {
-                Image(systemName: "bolt.fill").foregroundStyle(app.investigate?.available == true ? Color.yellow : Color.secondary)
+                Image(systemName: "bolt.fill").foregroundStyle(app.investigate?.available == true ? Color.yellow : theme.muted)
             }
             .buttonStyle(.borderless)
             .disabled(session.isRunning || app.investigate?.available != true)
@@ -177,29 +194,32 @@ struct ComposerView: View {
             .help("Ask a review panel to read something")
             if app.recall?.memory == true {
                 Toggle(isOn: $useMemory) {
-                    Label("Memory", systemImage: "brain").font(.caption)
+                    Label("Memory", systemImage: "brain")
                 }
-                .toggleStyle(.button)
-                .controlSize(.small)
+                .toggleStyle(ZorpPillToggleStyle())
                 .help("Quote earlier conversations into this message. Applies to the next message only.")
             }
             Toggle(isOn: Binding(
                 get: { session.autoApprove },
                 set: { on in Task { await session.setAutoApprove(on) } })
             ) {
-                Text("Allow tool calls without asking").font(.caption)
+                Text("Allow tool calls without asking")
             }
-            .toggleStyle(.checkbox)
+            .toggleStyle(ZorpPillToggleStyle(showsCheck: true))
             .help("Stands approvals down for this conversation only. A new chat asks again.")
             Spacer()
             if let fraction = session.contextFraction {
                 ContextMeter(fraction: fraction, used: session.usedTokens, limit: session.limitTokens ?? 0)
             } else if session.usedTokens > 0 {
                 Text("\(session.usedTokens) tokens")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.zorp(11, weight: .medium)).foregroundStyle(theme.muted).monospacedDigit()
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(theme.bg.opacity(0.5)))
+                    .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
             }
         }
-        .foregroundStyle(.secondary)
+        .font(.zorp(12))
+        .foregroundStyle(theme.muted)
     }
 
     private var isPreparing: Bool {
@@ -230,12 +250,13 @@ struct ComposerView: View {
 
 struct LevelMeter: View {
     let level: Float
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(0..<10, id: \.self) { index in
                 RoundedRectangle(cornerRadius: 1)
-                    .fill(Float(index) / 10 < level ? Color.accentColor : Color.secondary.opacity(0.25))
+                    .fill(Float(index) / 10 < level ? theme.primary : theme.muted.opacity(0.25))
                     .frame(width: 3, height: CGFloat(5 + index))
             }
         }
@@ -299,6 +320,7 @@ struct ConnectionPicker: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+        .zorpPill()
         .disabled(session.isRunning)
         .help("Where this conversation runs. Takes effect on the next message.")
         .task(id: connections.map(\.id)) {
@@ -308,5 +330,35 @@ struct ConnectionPicker: View {
                 }
             }
         }
+    }
+}
+
+/// A toggle drawn as a capsule chip: surface when off, primary-tinted when on.
+struct ZorpPillToggleStyle: ToggleStyle {
+    var showsCheck = false
+    @Environment(\.zorpTheme) private var theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                if showsCheck {
+                    Image(systemName: configuration.isOn ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(configuration.isOn ? theme.primary : theme.muted)
+                }
+                configuration.label
+            }
+            .font(.zorp(11, weight: .medium))
+            .foregroundStyle(configuration.isOn ? theme.text : theme.muted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(configuration.isOn ? theme.primary.opacity(0.18) : theme.bg.opacity(0.5)))
+            .overlay(Capsule().strokeBorder(configuration.isOn ? theme.primary.opacity(0.5) : theme.border, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }
