@@ -25,41 +25,58 @@ struct SpecializePane: View {
     private func approved(_ what: String) -> Bool { session?.approvals.contains(what) ?? false }
     private var running: Bool { session?.running != nil || (view?.trainingRunning ?? false) && session?.runId != nil && view?.final == nil }
 
+    /// The step whose page is on screen when the person picked one from
+    /// the stepper; nil follows the step that is next.
+    @State private var picked: Int?
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
+            VStack(alignment: .leading, spacing: 22) {
+                StudioHeader(eyebrow: "RL Studio · Fine-tune", title: title) {
+                    RunActions(app: app, runId: session?.runId)
+                    if session != nil {
+                        Button("New run") {
+                            sessionId = ""; view = nil; draft = nil; problems = []; blocked = []; picked = nil
+                        }
+                        .buttonStyle(ZorpLargePillStyle())
+                    }
+                }
                 stepper
                 if sessionId.isEmpty {
+                    intro
                     start
                 } else if session == nil {
                     ProgressView().controlSize(.small)
                 } else {
                     if let error = session?.error {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(theme.danger)
+                            .font(.zorp(13))
                             .textSelection(.enabled)
                     }
                     if !blocked.isEmpty {
                         Label("Not yet: " + blocked.joined(separator: "; "), systemImage: "lock")
-                            .foregroundStyle(.orange)
+                            .font(.zorp(13))
+                            .foregroundStyle(theme.warning)
                     }
-                    dataCard
-                    planCard
-                    splitCard
-                    baselineCard
-                    trainCard
-                    resultCard
+                    page
                 }
             }
-            .padding()
-            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.top, 28)
+            .padding(.horizontal, 32)
+            .padding(.bottom, 32)
         }
         .task {
             baseModels = (try? await client.specBaseModels()) ?? []
             sessions = (try? await client.specList()) ?? []
-            if !sessionId.isEmpty { await refresh() }
         }
         .task(id: sessionId) {
+            picked = nil
+            if sessionId.isEmpty {
+                view = nil
+            } else if view?.session?.id != sessionId {
+                view = nil; draft = nil
+                await refresh()
+            }
             // Poll while a step runs in the background, then stop.
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
@@ -68,18 +85,57 @@ struct SpecializePane: View {
         }
     }
 
+    private var title: String {
+        guard let session else { return "New run" }
+        return session.runId ?? session.goal
+    }
+
     // MARK: Sections
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("Give Zorp a dataset and say what the model should do. It checks the data, proposes a plan, splits the rows so nothing leaks into the test set, scores the base model, trains, and keeps the tuned model only if it scores higher.")
-                .font(.callout).foregroundStyle(theme.muted)
-            Spacer()
-            if session != nil {
-                Button("New") { sessionId = ""; view = nil; draft = nil; problems = []; blocked = [] }
-                    .buttonStyle(ZorpPillButtonStyle())
+    private var intro: some View {
+        Text("Give Zorp a dataset and say what the model should do. It checks the data, proposes a plan, splits the rows so nothing leaks into the test set, scores the base model, trains, and keeps the tuned model only if it scores higher.")
+            .font(.zorp(13)).foregroundStyle(theme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The page for the step on screen.
+    @ViewBuilder private var page: some View {
+        switch picked ?? activeStep ?? 5 {
+        case 0:
+            card("Your data and goal", done: true) {
+                LabeledContent("Goal") { Text(session?.goal ?? "").foregroundStyle(theme.text) }
+                LabeledContent("Data file") {
+                    Text(session?.dataPath ?? "").font(.zorpMono(12)).foregroundStyle(theme.text).textSelection(.enabled)
+                }
             }
+        case 1: dataCard
+        case 2: planCard; splitCard
+        case 3:
+            if session?.runId == nil {
+                baselineCard
+                trainCard
+            } else {
+                RunView(app: app, details: runDetails, total: view?.training?.iters, showLive: false)
+            }
+        default:
+            baselineCard
+            resultCard
         }
+    }
+
+    private var runDetails: [(String, String)] {
+        var rows: [(String, String)] = []
+        if let plan = view?.plan { rows.append(("Base model", plan.baseModel)) }
+        if let train = view?.split?.rows["train"] { rows.append(("Ready to train on", "\(train.formatted()) rows")) }
+        if let plan = view?.plan {
+            rows.append(("Target column", plan.targetColumn))
+            rows.append(("Metric", metricName(plan.metric)))
+        }
+        if let t = view?.training {
+            rows.append(("Learning rate", Self.rate(t.learningRate)))
+            rows.append(("Batch size", "\(t.batchSize)"))
+        }
+        return rows
     }
 
     private var start: some View {
@@ -107,13 +163,12 @@ struct SpecializePane: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .zorpCard()
+        .font(.zorp(13))
+        .zorpPanel(padding: 20)
     }
 
     private var dataCard: some View {
-        card("1 · Data", done: approved("data")) {
+        card("Data", done: approved("data")) {
             if let eda = view?.eda {
                 Text("\(eda.rows) rows · \(eda.duplicateRows) exact duplicates · \(session?.dataPath ?? "")")
                     .font(.callout).textSelection(.enabled)
@@ -143,7 +198,7 @@ struct SpecializePane: View {
     }
 
     private var planCard: some View {
-        card("2 · Plan", done: approved("plan")) {
+        card("Plan", done: approved("plan")) {
             if let note = session?.agentNote {
                 Text(note).font(.callout).padding(8)
                     .background(theme.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -218,7 +273,7 @@ struct SpecializePane: View {
                     .buttonStyle(ZorpPrimaryButtonStyle())
             }
             if view?.plan != nil && view?.plan != draftWithLabels {
-                Text("Unsaved changes").font(.caption).foregroundStyle(.orange)
+                Text("Unsaved changes").font(.caption).foregroundStyle(theme.warning)
             }
         }
     }
@@ -231,7 +286,7 @@ struct SpecializePane: View {
     }
 
     private var splitCard: some View {
-        card("3 · Split", done: view?.split != nil) {
+        card("Split", done: view?.split != nil) {
             if let split = view?.split {
                 Text(["train", "val", "test"].map { "\($0): \(split.rows[$0] ?? 0) rows, \(split.groups[$0] ?? 0) groups" }.joined(separator: " · "))
                     .font(.callout)
@@ -244,7 +299,7 @@ struct SpecializePane: View {
                     Text("Dropped \(split.droppedDuplicatesOrEmpty ?? 0) duplicate or empty rows and \(split.droppedConflictingTexts ?? 0) texts with two different labels.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(split.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
+                ForEach(split.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(theme.warning) }
             }
             if view?.baseline == nil {
                 stepButton(view?.split == nil ? "Split the data" : "Split again", "split", enabledAt: "split")
@@ -253,7 +308,7 @@ struct SpecializePane: View {
     }
 
     private var baselineCard: some View {
-        card("4 · Base model", done: view?.baseline != nil) {
+        card("Base model", done: view?.baseline != nil) {
             if let b = view?.baseline {
                 Text("\(metricName(b.metric)) \(fmt(b.value)) on \(b.rows) test rows")
                     .font(.title3)
@@ -270,7 +325,7 @@ struct SpecializePane: View {
     }
 
     private var trainCard: some View {
-        card("5 · Train", done: session?.runId != nil && !(view?.trainingRunning ?? false)) {
+        card("Train", done: session?.runId != nil && !(view?.trainingRunning ?? false)) {
             if let t = view?.training, view?.baseline != nil, session?.runId == nil {
                 Text("LoRA on \(view?.plan?.baseModel ?? ""): \(t.iters) steps, batch \(t.batchSize), learning rate \(String(format: "%g", t.learningRate)). The checkpoint with the lowest validation loss is kept.")
                     .font(.callout)
@@ -305,7 +360,7 @@ struct SpecializePane: View {
     }
 
     private var resultCard: some View {
-        card("6 · Result", done: view?.final != nil) {
+        card("Result", done: view?.final != nil) {
             if let f = view?.final {
                 Text("\(metricName(f.metric)): base \(fmt(f.base)) → tuned \(fmt(f.tuned))").font(.title3)
                 if f.kept == "tuned" {
@@ -315,7 +370,7 @@ struct SpecializePane: View {
                         .buttonStyle(ZorpPrimaryButtonStyle())
                 } else {
                     Label("Tuning did not beat the base model, so the base model is kept.", systemImage: "arrow.uturn.backward")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.warning)
                 }
             } else if session?.running == "final" {
                 HStack { ProgressView().controlSize(.small); Text("Scoring the tuned model on the same test rows…") }
@@ -328,45 +383,85 @@ struct SpecializePane: View {
     // MARK: Pieces
 
     private func card(_ title: String, done: Bool, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: done ? "checkmark.circle.fill" : "circle")
-                .font(.zorp(14, weight: .semibold, relativeTo: .headline))
-                .foregroundStyle(done ? theme.ok : theme.text)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.zorp(14, weight: .semibold, relativeTo: .headline))
+                    .foregroundStyle(theme.text)
+                if done {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(theme.ok)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(theme.ok.opacity(0.18)))
+                        .accessibilityLabel("Done")
+                }
+            }
             content()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .zorpCard()
+        .font(.zorp(13))
+        .zorpPanel(padding: 20)
     }
 
-    /// The six steps as pills: done ones tinted, the next one filled.
-    /// Display only; each step's own card holds its button.
+    /// The run's six steps. A step is done when the server's files say so;
+    /// Use in Chat is never "done" because chat can move on.
     private var steps: [(title: String, done: Bool)] {
-        [("Data", approved("data")),
-         ("Plan", approved("plan")),
-         ("Split", view?.split != nil),
-         ("Base model", view?.baseline != nil),
+        [("Start here", session != nil),
+         ("Check the data", approved("data")),
+         ("Plan", approved("plan") && view?.split != nil),
          ("Train", session?.runId != nil && !(view?.trainingRunning ?? false)),
-         ("Result", view?.final != nil)]
+         ("Score", view?.final != nil),
+         ("Use in Chat", false)]
     }
 
+    private var activeStep: Int? { steps.firstIndex { !$0.done } }
+
+    /// The steps as a page-wide row of pills: done ones ticked, the next one
+    /// filled. A step already reached opens its page.
     private var stepper: some View {
         let steps = self.steps
-        let active = session == nil ? 0 : steps.firstIndex { !$0.done }
-        return HStack(spacing: 6) {
+        let active = activeStep ?? 5
+        let shown = picked ?? active
+        return HStack(spacing: 4) {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                let isActive = index == active
-                Text("\(index + 1) · \(step.title)")
-                    .font(.zorp(12, weight: isActive ? .semibold : .medium, relativeTo: .caption))
-                    .foregroundStyle(isActive ? theme.onPrimary : step.done ? theme.primary : theme.muted)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(isActive ? theme.primary
-                                               : step.done ? theme.primary.opacity(0.18) : theme.surface))
-                    .overlay(Capsule().strokeBorder(isActive || step.done ? .clear : theme.border))
-                    .accessibilityLabel("Step \(index + 1), \(step.title), \(step.done ? "done" : isActive ? "current" : "not started")")
+                let isShown = index == shown
+                Button {
+                    picked = index == active ? nil : index
+                } label: {
+                    HStack(spacing: 8) {
+                        Group {
+                            if step.done && !isShown {
+                                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(theme.ok)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(theme.ok.opacity(0.18)))
+                            } else {
+                                Text("\(index + 1)").font(.zorp(10, weight: .semibold))
+                                    .foregroundStyle(isShown ? theme.primary : theme.dim)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(isShown ? theme.onPrimary : .clear))
+                                    .overlay(Circle().strokeBorder(isShown ? .clear : theme.border))
+                            }
+                        }
+                        Text(step.title)
+                            .font(.zorp(12.5, weight: isShown ? .semibold : .regular, relativeTo: .caption))
+                            .foregroundStyle(isShown ? theme.onPrimary : step.done || index == active ? theme.muted : theme.dim)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .background(Capsule().fill(isShown ? theme.primary : .clear))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(session == nil || index > active)
+                .accessibilityLabel("Step \(index + 1), \(step.title), \(step.done ? "done" : index == active ? "current" : "not started")")
+                .accessibilityAddTraits(isShown ? .isSelected : [])
             }
         }
+        .padding(4)
+        .background(Capsule().fill(theme.surface))
+        .overlay(Capsule().strokeBorder(theme.border.opacity(0.85)))
     }
 
     private func stepButton(_ title: String, _ step: String, enabledAt stage: String) -> some View {
@@ -377,6 +472,14 @@ struct SpecializePane: View {
             if busy == step { ProgressView().controlSize(.small) }
             if !gate.isEmpty { Text("Needs " + gate.joined(separator: ", ")).font(.caption).foregroundStyle(theme.muted) }
         }
+    }
+
+    /// A learning rate as people write one: 2e-4, not 0.0002.
+    static func rate(_ x: Double) -> String {
+        guard x > 0, x < 0.01 else { return String(format: "%g", x) }
+        let exponent = Int(floor(log10(x)))
+        let mantissa = x / pow(10, Double(exponent))
+        return String(format: "%ge%d", (mantissa * 100).rounded() / 100, exponent)
     }
 
     private func fmt(_ x: Double) -> String { String(format: "%.3f", x) }

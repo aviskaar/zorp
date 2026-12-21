@@ -203,7 +203,7 @@ struct ArchitectureTab: View {
                     if recipe.hiddenSize % max(recipe.numAttentionHeads, 1) != 0
                         || recipe.numAttentionHeads % max(recipe.numKeyValueHeads, 1) != 0 {
                         Label("Hidden size must divide by the heads, and heads by the key/value heads.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(theme.warning)
                     }
                 }
                 Section("Parameters") {
@@ -274,6 +274,7 @@ struct PretrainSettings: Equatable {
 
 struct PretrainTab: View {
     @Bindable var model: DevModeModel
+    @Environment(\.zorpTheme) private var theme
     @State private var start = "fresh"
     @State private var from = ""
     @State private var seed = ""
@@ -314,12 +315,12 @@ struct PretrainTab: View {
                     }
                     if model.tokenizerDir.isEmpty || model.corpusPath.isEmpty {
                         Text("Without both a tokenizer and a corpus the run trains on synthetic tokens, says so, and cannot be chatted with.")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundStyle(theme.warning)
                     }
                     if let have = model.tokenizerVocab, let want = model.recipe?.vocabSize, have != want {
                         HStack {
                             Text("The tokenizer has \(have.formatted()) tokens; the recipe expects \(want.formatted()). \(have > want ? "Tokens past the recipe's vocabulary are dropped." : "Part of the embedding table is never used.")")
-                                .font(.caption).foregroundStyle(.orange)
+                                .font(.caption).foregroundStyle(theme.warning)
                             Button("Use \(have.formatted())") { model.recipe?.vocabSize = have }
                         }
                     }
