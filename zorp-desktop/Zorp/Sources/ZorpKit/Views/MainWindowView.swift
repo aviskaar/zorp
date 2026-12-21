@@ -66,7 +66,7 @@ public struct MainWindowView: View {
         .navigationTitle(app.current.title)
         .zorpHidesToolbarTitle()
         .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 1) }
-        .background(WindowChrome(token: [AnyHashable(app.showFiles), AnyHashable(app.mode)]))
+        .background(WindowChrome())
         .toolbarBackground(theme.chrome, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
         .toolbar {
@@ -106,7 +106,7 @@ public struct MainWindowView: View {
         }
         .onChange(of: app.filesGeneration) {
             // A turn that wrote files is worth a look; open the pane once.
-            if !app.showFiles, app.current.items.contains(where: { $0.isTool }) {
+            if app.mode == .chat, !app.showFiles, app.current.items.contains(where: { $0.isTool }) {
                 Task {
                     if let listing = try? await app.client.listArtifacts(), !listing.files.isEmpty {
                         app.showFiles = true
@@ -260,14 +260,30 @@ extension View {
 /// The design's title bar over system split columns. SwiftUI makes the
 /// sidebar full height and lays the bar out from its trailing edge, which
 /// would push the wordmark off the traffic lights and centre the mode pill
-/// on the conversation rather than the window. So the columns start under
-/// the bar, the bar is one section, and a flexible space keeps the model,
-/// Skills and Files at the trailing edge. `token` changes whenever SwiftUI
-/// may have rebuilt the bar, so this runs again.
+/// on the page rather than the window. So the columns start under the bar,
+/// the bar is one section, and a flexible space keeps the model, Skills
+/// and Files at the trailing edge. SwiftUI rebuilds the bar when the mode
+/// changes, so this runs again whenever an item comes or goes.
 private struct WindowChrome: NSViewRepresentable {
-    var token: AnyHashable
+    final class Coordinator {
+        var observers: [NSObjectProtocol] = []
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        for name in [NSToolbar.willAddItemNotification, NSToolbar.didRemoveItemNotification] {
+            context.coordinator.observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak view] note in
+                guard let window = view?.window, note.object as? NSToolbar === window.toolbar else { return }
+                DispatchQueue.main.async { Self.apply(to: window) }
+            })
+        }
+        return view
+    }
 
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async { Self.apply(to: view.window) }
