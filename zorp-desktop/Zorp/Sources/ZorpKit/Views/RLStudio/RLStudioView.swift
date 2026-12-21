@@ -89,7 +89,7 @@ public struct RLStudioView: View {
                     if selected, model.training {
                         Circle().fill(theme.accent).frame(width: 7, height: 7)
                     } else {
-                        Text(run.stage).font(.zorp(11)).foregroundStyle(run.stage == "evaluated" ? theme.ok : theme.dim)
+                        Text(run.stage).font(.zorp(11)).foregroundStyle(run.stage == "evaluated" ? theme.ok : theme.faint)
                     }
                 }
             }
@@ -97,7 +97,7 @@ public struct RLStudioView: View {
                 sessionId = ""
                 app.studioSection = .specialize
             }) {
-                Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.dim)
+                Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.faint)
             }
 
             SidebarHeader("Models").padding(.top, 6)
@@ -109,7 +109,7 @@ public struct RLStudioView: View {
             SidebarRow(model.checkpoints.isEmpty ? "No models yet" : "All models",
                        selected: app.studioSection == .models, action: { app.studioSection = .models }) {
                 if !model.checkpoints.isEmpty {
-                    Text("\(model.checkpoints.count)").font(.zorp(11)).foregroundStyle(theme.dim)
+                    Text("\(model.checkpoints.count)").font(.zorp(11)).foregroundStyle(theme.faint)
                 }
             }
 
@@ -600,13 +600,13 @@ struct LossCard: View {
             AxisMarks(values: xMarks) { value in
                 // The last label hangs left of the end so the plot keeps it.
                 AxisValueLabel(anchor: value.as(Int.self) == xMarks.last && xMarks.count > 2 ? .topTrailing : .top,
-                               collisionResolution: .disabled).font(.zorpMono(10)).foregroundStyle(theme.dim)
+                               collisionResolution: .disabled).font(.zorpMono(10)).foregroundStyle(theme.faint)
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(theme.hairline)
-                AxisValueLabel().font(.zorpMono(10)).foregroundStyle(theme.dim)
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(theme.rule)
+                AxisValueLabel().font(.zorpMono(10)).foregroundStyle(theme.faint)
             }
         }
         .accessibilityLabel("Loss by step")
@@ -664,13 +664,13 @@ struct RunDetailsCard: View {
                 }
                 .padding(.vertical, 9)
                 .overlay(alignment: .bottom) {
-                    if index < rows.count - 1 { Rectangle().fill(theme.hairline).frame(height: 1) }
+                    if index < rows.count - 1 { Rectangle().fill(theme.rule).frame(height: 1) }
                 }
             }
             if let progress {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(theme.hairline)
+                        Capsule().fill(theme.rule)
                         Capsule().fill(theme.soft).frame(width: g.size.width * progress)
                     }
                 }
@@ -698,7 +698,7 @@ struct SamplesCard: View {
             HStack {
                 Text("Samples (model output)").font(.zorp(14, weight: .semibold)).foregroundStyle(theme.text)
                 Spacer()
-                if let latest { Text("step \(latest.formatted())").font(.zorpMono(11)).foregroundStyle(theme.dim) }
+                if let latest { Text("step \(latest.formatted())").font(.zorpMono(11)).foregroundStyle(theme.faint) }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: max(1, min(shown.count, 3))),
                       alignment: .leading, spacing: 10) {

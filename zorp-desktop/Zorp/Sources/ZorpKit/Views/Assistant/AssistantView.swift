@@ -31,7 +31,7 @@ public struct AssistantView: View {
                         SidebarRow(s.title, selected: section == s, action: { section = s }) {
                             if let count = count(s), count > 0 {
                                 Text("\(count)").font(.zorp(11))
-                                    .foregroundStyle(s == .today ? theme.accent : theme.dim)
+                                    .foregroundStyle(s == .today ? theme.accent : theme.faint)
                             }
                         }
                     }
@@ -179,7 +179,7 @@ struct AssistantMain: View {
             TextField("Ask the assistant", text: $ask,
                       prompt: Text(thread.isRunning ? "Queue a follow-up…"
                                    : "Ask the assistant to keep a to-do list, watch a PR, or run something daily")
-                        .foregroundStyle(theme.dim))
+                        .foregroundStyle(theme.faint))
                 .textFieldStyle(.plain)
                 .font(.zorp(14))
                 .foregroundStyle(theme.text)
@@ -283,7 +283,7 @@ struct AssistantMain: View {
             Text(title).font(.zorp(14, weight: .semibold, relativeTo: .headline)).foregroundStyle(theme.text)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if let detail { Text(detail).font(.zorp(12)).foregroundStyle(theme.dim) }
+            if let detail { Text(detail).font(.zorp(12)).foregroundStyle(theme.faint) }
         }
     }
 
@@ -313,7 +313,7 @@ struct AssistantMain: View {
                     Text(task.text)
                         .font(.zorp(13))
                         .strikethrough(task.done)
-                        .foregroundStyle(task.done ? theme.dim : theme.text)
+                        .foregroundStyle(task.done ? theme.faint : theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
@@ -360,12 +360,12 @@ struct AssistantMain: View {
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(theme.inset))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.hairline))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.rule))
             }
             if let limit, jobs.count > limit { seeAll(.scheduled, jobs.count - limit) }
             if limit == nil {
                 Text("Jobs run while Zorp is open. A job that needs approval waits for you and is declined after five minutes.")
-                    .font(.zorp(12)).foregroundStyle(theme.dim)
+                    .font(.zorp(12)).foregroundStyle(theme.faint)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -405,14 +405,14 @@ struct AssistantMain: View {
                         Text(ping.text).font(.zorp(13)).foregroundStyle(theme.text)
                             .lineLimit(limit == nil ? nil : 3)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(Self.time(ping.at)).font(.zorpMono(11)).foregroundStyle(theme.dim)
+                        Text(Self.time(ping.at)).font(.zorpMono(11)).foregroundStyle(theme.faint)
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 10)
                 .padding(.horizontal, 4)
                 .overlay(alignment: .bottom) {
-                    if index < shown.count - 1 { Rectangle().fill(theme.hairline).frame(height: 1) }
+                    if index < shown.count - 1 { Rectangle().fill(theme.rule).frame(height: 1) }
                 }
             }
         }

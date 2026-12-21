@@ -8,9 +8,9 @@ extension ZorpTheme {
     /// A row sunk into a panel: a few percent of the text colour over `surface`.
     var inset: Color { text.opacity(isDark ? 0.025 : 0.045) }
     /// The rule between rows inside a panel, lighter than a panel's border.
-    var hairline: Color { border.opacity(isDark ? 0.75 : 0.8) }
+    var rule: Color { border.opacity(isDark ? 0.75 : 0.8) }
     /// Counts, timestamps and section labels: one step quieter than `muted`.
-    var dim: Color { muted.opacity(0.82) }
+    var faint: Color { muted.opacity(0.82) }
     /// Sidebar rows that are not selected.
     var navText: Color { text.opacity(0.78) }
 }
@@ -168,7 +168,7 @@ struct SidebarHeader: View {
         Text(title.uppercased())
             .font(.zorp(11, weight: .semibold))
             .tracking(0.9)
-            .foregroundStyle(theme.dim)
+            .foregroundStyle(theme.faint)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,7 +213,7 @@ struct ModeSidebar<Sections: View>: View {
                                     app.mode = .chat
                                 }) {
                                     Text("\(app.sessions.filter { $0.projectId == project.id }.count)")
-                                        .font(.zorp(11)).foregroundStyle(theme.dim)
+                                        .font(.zorp(11)).foregroundStyle(theme.faint)
                                 }
                                 .help("Open Chat")
                             }
@@ -231,7 +231,7 @@ struct ModeSidebar<Sections: View>: View {
         .frame(width: 264)
         .frame(maxHeight: .infinity)
         .background(theme.chrome)
-        .overlay(alignment: .trailing) { Rectangle().fill(theme.hairline).frame(width: 1) }
+        .overlay(alignment: .trailing) { Rectangle().fill(theme.rule).frame(width: 1) }
     }
 
     private func letter(_ name: String) -> some View {
@@ -250,7 +250,7 @@ struct ModeSidebar<Sections: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Workspace").font(.zorp(12, weight: .medium)).foregroundStyle(theme.text)
                 Text(app.workspace?.path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Choose a workspace…")
-                    .font(.zorpMono(11)).foregroundStyle(theme.dim)
+                    .font(.zorpMono(11)).foregroundStyle(theme.faint)
                     .lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 0)
