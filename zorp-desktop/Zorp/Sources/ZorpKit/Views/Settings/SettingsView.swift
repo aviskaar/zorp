@@ -24,6 +24,7 @@ struct EndpointPreset: Identifiable, Hashable {
 /// The Settings window: the model and the workspace.
 public struct SettingsView: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState) {
         self.app = app
@@ -48,16 +49,65 @@ public struct SettingsView: View {
             DoctorSettingsView(app: app)
                 .tabItem { Label("Doctor", systemImage: "stethoscope") }
         }
-        .frame(width: 660, height: 580)
+        .frame(width: 960, height: 680)
+        .background(theme.bg)
     }
+}
+
+/// A settings pane: a grouped form on the theme's background, cards in
+/// surface with border separators, rounded fields.
+struct ZorpForm: ViewModifier {
+    @Environment(\.zorpTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(theme.bg)
+            .textFieldStyle(.roundedBorder)
+    }
+}
+
+/// One group of a settings pane, titled in Poppins.
+struct ZorpSection<Content: View>: View {
+    let title: String?
+    @ViewBuilder let content: Content
+    @Environment(\.zorpTheme) private var theme
+
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Section {
+            content
+                .listRowBackground(theme.surface)
+                .listRowSeparatorTint(theme.border)
+        } header: {
+            if let title {
+                Text(verbatim: title).font(.zorp(13, weight: .semibold)).foregroundStyle(theme.text)
+            }
+        }
+    }
+}
+
+extension View {
+    func zorpForm() -> some View { modifier(ZorpForm()) }
 }
 
 /// Picks one of the named themes. The app reads the same key and applies it.
 struct AppearanceSettingsView: View {
     @AppStorage("zorp.theme") private var themeID = ZorpTheme.default.id
+    @Environment(\.zorpTheme) private var current
 
     var body: some View {
         ScrollView {
+            Text("Theme")
+                .font(.zorp(13, weight: .semibold))
+                .foregroundStyle(current.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .top], 20)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 14)], spacing: 14) {
                 ForEach(ZorpTheme.all) { theme in
                     Button { themeID = theme.id } label: {
@@ -70,6 +120,7 @@ struct AppearanceSettingsView: View {
             }
             .padding(20)
         }
+        .background(current.bg)
     }
 }
 
@@ -94,8 +145,10 @@ private struct ThemeSwatch: View {
             .frame(height: 74)
             Text(theme.name)
                 .font(.zorp(12, weight: selected ? .semibold : .regular))
+                .foregroundStyle(current.text)
         }
         .padding(8)
+        .background(RoundedRectangle(cornerRadius: 14).fill(current.surface))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(selected ? current.primary : current.border, lineWidth: selected ? 2 : 1)
@@ -117,6 +170,7 @@ struct ModelSettingsView: View {
     @State private var statusIsError = false
     @State private var busy = false
     @State private var loaded = false
+    @Environment(\.zorpTheme) private var theme
 
     private var shownModels: [ModelDetail] {
         let query = filter.trimmingCharacters(in: .whitespaces)
@@ -129,7 +183,7 @@ struct ModelSettingsView: View {
 
     var body: some View {
         Form {
-            Section("Provider") {
+            ZorpSection("Provider") {
                 Picker("Start from", selection: Binding<EndpointPreset?>(
                     get: { EndpointPreset.all.first { $0.baseURL == baseURL && $0.provider == provider } },
                     set: { preset in
@@ -150,17 +204,17 @@ struct ModelSettingsView: View {
                 SecureField("API key", text: $apiKey, prompt: Text(app.settings?.hasAPIKey == true ? "Saved in your keychain" : "Not needed for a local model"))
                 if app.settings?.hasAPIKey == true {
                     HStack {
-                        Text(keySourceText).font(.caption).foregroundStyle(.secondary)
+                        Text(keySourceText).font(.caption).foregroundStyle(theme.muted)
                         Spacer()
                         if app.settings?.apiKeySource == .ui {
                             Button("Remove Key") { Task { await app.clearAPIKey() } }
-                                .controlSize(.small)
+                                .buttonStyle(ZorpPillButtonStyle())
                         }
                     }
                 }
             }
 
-            Section {
+            ZorpSection("Model") {
                 HStack {
                     TextField("Filter", text: $filter, prompt: Text("Filter models"))
                     Toggle("Free only", isOn: $freeOnly).toggleStyle(.checkbox)
@@ -169,56 +223,60 @@ struct ModelSettingsView: View {
                     } label: {
                         if app.isLoadingModels { ProgressView().controlSize(.small) } else { Text("Load Models") }
                     }
+                    .buttonStyle(ZorpPillButtonStyle())
                     .disabled(baseURL.isEmpty || app.isLoadingModels)
                 }
                 if let error = app.modelsError {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(theme.danger)
                 }
                 List(shownModels, selection: Binding<String?>(get: { model.isEmpty ? nil : model }, set: { model = $0 ?? model })) { detail in
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(detail.name ?? detail.id)
                             if detail.name != nil {
-                                Text(detail.id).font(.caption2).foregroundStyle(.secondary)
+                                Text(detail.id).font(.caption2).foregroundStyle(theme.muted)
                             }
                         }
                         Spacer()
                         if let context = detail.contextLength {
-                            Text("\(context / 1000)k").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            Text("\(context / 1000)k").font(.caption).foregroundStyle(theme.muted).monospacedDigit()
                         }
                         if detail.isFree {
-                            Text("free").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.green.opacity(0.15)).clipShape(Capsule())
+                            Text("free").font(.caption2).foregroundStyle(theme.ok)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(theme.ok.opacity(0.15)).clipShape(Capsule())
                         }
                     }
                     .tag(detail.id)
                 }
                 .frame(minHeight: 160)
+                .scrollContentBackground(.hidden)
+                .background(theme.bg, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border))
                 TextField("Model", text: $model, prompt: Text("Pick above, or type an id"))
                 TextField("Max tokens", text: $maxTokens, prompt: Text("Provider default"))
-            } header: {
-                Text("Model")
             }
 
-            Section {
+            ZorpSection {
                 HStack {
                     if let status {
                         Label(status, systemImage: statusIsError ? "xmark.octagon" : "checkmark.circle")
-                            .foregroundStyle(statusIsError ? Color.red : Color.green)
+                            .foregroundStyle(statusIsError ? theme.danger : theme.ok)
                             .font(.callout)
                             .lineLimit(3)
                     }
                     Spacer()
                     Button("Test Connection") { Task { await test() } }
+                        .buttonStyle(ZorpPillButtonStyle())
                         .disabled(busy || baseURL.isEmpty || model.isEmpty)
                     Button("Save") { Task { await save() } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                         .disabled(busy || baseURL.isEmpty || model.isEmpty)
                         .keyboardShortcut(.return, modifiers: [.command])
                 }
             }
         }
-        .formStyle(.grouped)
+        .zorpForm()
         .task {
             guard !loaded else { return }
             loaded = true
@@ -282,10 +340,11 @@ struct ModelSettingsView: View {
 
 struct WorkspaceSettingsView: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         Form {
-            Section("Workspace") {
+            ZorpSection("Workspace") {
                 LabeledContent("Folder") {
                     Text(app.workspace?.path ?? "None chosen").textSelection(.enabled)
                 }
@@ -294,7 +353,7 @@ struct WorkspaceSettingsView: View {
                 }
                 if let source = app.workspace?.source, source == "env" || source == "flag" {
                     Text("Set by \(source == "env" ? "ZORP_WORKSPACE" : "--workspace"), which wins over a folder chosen here.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(theme.muted)
                 }
                 HStack {
                     Spacer()
@@ -302,16 +361,18 @@ struct WorkspaceSettingsView: View {
                         Button("Show in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                         }
+                        .buttonStyle(ZorpPillButtonStyle())
                     }
                     Button("Choose…") { WorkspacePicker.run(app: app) }
+                        .buttonStyle(ZorpPrimaryButtonStyle())
                 }
             }
-            Section {
+            ZorpSection {
                 Text("Zorp runs commands and writes files inside this folder. It asks before running a command unless you allow tool calls for a conversation.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(theme.muted)
             }
         }
-        .formStyle(.grouped)
+        .zorpForm()
     }
 }
 
@@ -348,6 +409,7 @@ struct ConnectionsSettingsView: View {
     @State private var selected: String?
     @State private var status: String?
     @State private var busy = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HSplitView {
@@ -357,12 +419,13 @@ struct ConnectionsSettingsView: View {
                         HStack {
                             Text(verbatim: c.name)
                             if c.id == defaultId {
-                                Text("default").font(.caption2).foregroundStyle(.secondary)
+                                Text("default").font(.caption2).foregroundStyle(theme.muted)
                             }
                         }
                         .tag(c.id)
                     }
                 }
+                .scrollContentBackground(.hidden)
                 HStack {
                     Menu {
                         ForEach(EndpointPreset.all) { p in
@@ -381,15 +444,17 @@ struct ConnectionsSettingsView: View {
                 .padding(6)
             }
             .frame(minWidth: 180, maxWidth: 220)
+            .background(theme.chrome)
             Group {
                 if let index = list.firstIndex(where: { $0.id == selected }) {
                     editor(index)
                 } else {
                     Text("Add a connection with +. A new conversation uses the default; the picker under the composer switches one conversation to another.")
-                        .foregroundStyle(.secondary).padding()
+                        .foregroundStyle(theme.muted).padding()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .background(theme.bg)
         }
         .onAppear(perform: load)
     }
@@ -397,39 +462,44 @@ struct ConnectionsSettingsView: View {
     private func editor(_ index: Int) -> some View {
         let id = list[index].id
         return Form {
-            TextField("Name", text: Binding(
-                get: { list[index].label ?? "" },
-                set: { list[index].label = $0 }))
-            Picker("Provider", selection: Binding(
-                get: { list[index].provider ?? .openai },
-                set: { list[index].provider = $0 })) {
-                ForEach(ModelProvider.allCases) { Text($0.label).tag($0) }
+            ZorpSection("Connection") {
+                TextField("Name", text: Binding(
+                    get: { list[index].label ?? "" },
+                    set: { list[index].label = $0 }))
+                Picker("Provider", selection: Binding(
+                    get: { list[index].provider ?? .openai },
+                    set: { list[index].provider = $0 })) {
+                    ForEach(ModelProvider.allCases) { Text($0.label).tag($0) }
+                }
+                TextField("Base URL", text: $list[index].baseURL)
+                TextField("Model", text: Binding(
+                    get: { list[index].model ?? "" },
+                    set: { list[index].model = $0.isEmpty ? nil : $0 }))
             }
-            TextField("Base URL", text: $list[index].baseURL)
-            TextField("Model", text: Binding(
-                get: { list[index].model ?? "" },
-                set: { list[index].model = $0.isEmpty ? nil : $0 }))
-            Section("Bring your own key") {
+            ZorpSection("Bring your own key") {
                 SecureField(list[index].hasAPIKey ? "Your key (saved, type to replace)" : "Your key (optional)",
                             text: Binding(get: { keys[id] ?? "" }, set: { keys[id] = $0 }))
                 TextField("Or read it from an environment variable", text: Binding(
                     get: { list[index].apiKeyEnv ?? "" },
                     set: { list[index].apiKeyEnv = $0.isEmpty ? nil : $0.uppercased() }))
                 Text("Each connection uses only its own key, kept in the keychain or read from that variable. It never borrows the main model's key.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(theme.muted)
             }
-            Toggle("Default for new conversations", isOn: Binding(
-                get: { defaultId == id },
-                set: { defaultId = $0 ? id : nil }))
-            HStack {
-                if let status { Text(status).font(.caption).foregroundStyle(.red) }
-                Spacer()
-                Button("Save") { Task { await save() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(busy)
+            ZorpSection {
+                Toggle("Default for new conversations", isOn: Binding(
+                    get: { defaultId == id },
+                    set: { defaultId = $0 ? id : nil }))
+                HStack {
+                    if let status { Text(status).font(.caption).foregroundStyle(theme.danger) }
+                    Spacer()
+                    Button("Save") { Task { await save() } }
+                        .buttonStyle(ZorpPrimaryButtonStyle())
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(busy)
+                }
             }
         }
-        .formStyle(.grouped)
+        .zorpForm()
     }
 
     private func load() {

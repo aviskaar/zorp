@@ -10,43 +10,42 @@ struct OnboardingView: View {
     @State private var step: Step = .welcome
     @State private var forward = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.zorpTheme) private var theme
 
     enum Step: Int, CaseIterable {
         case welcome, workspace, model, done
     }
 
     var body: some View {
-        ZStack {
-            AuroraBackground(paused: reduceMotion)
-            VStack(spacing: 0) {
-                HStack {
-                    StepDots(step: step)
-                    Spacer()
+        VStack(spacing: 0) {
+            StepDots(step: step)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
                     if step != .done {
                         Button("Skip for Now") { finish() }
                             .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
+                            .font(.zorp(12))
+                            .foregroundStyle(theme.muted)
                     }
                 }
                 .padding(.horizontal, 28)
                 .padding(.top, 22)
 
-                ZStack {
-                    page
-                        .id(step)
-                        .transition(reduceMotion ? .opacity : .asymmetric(
-                            insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
-                            removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
+            ZStack {
+                page
+                    .id(step)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                        removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)))
             }
-            .frame(maxWidth: 640, maxHeight: 600)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.12)))
-            .shadow(color: .black.opacity(0.25), radius: 30, y: 12)
-            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         }
+        .frame(maxWidth: 640, maxHeight: 600)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.bg.ignoresSafeArea())
+        .textFieldStyle(.roundedBorder)
         .onAppear { step = .welcome }
     }
 
@@ -75,6 +74,7 @@ struct OnboardingView: View {
 private struct WelcomePage: View {
     let next: () -> Void
     @State private var shown = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(spacing: 22) {
@@ -83,10 +83,11 @@ private struct WelcomePage: View {
                 .frame(width: 150, height: 150)
             VStack(spacing: 8) {
                 Text("Welcome to Zorp")
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .font(.zorp(28, weight: .semibold, relativeTo: .largeTitle))
+                    .foregroundStyle(theme.text)
                 Text("Ask hard questions. Get answers backed by evidence, worked out in a folder you choose.")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
+                    .font(.zorp(15, relativeTo: .title3))
+                    .foregroundStyle(theme.muted)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 440)
             }
@@ -97,9 +98,9 @@ private struct WelcomePage: View {
                 Label("Get Started", systemImage: "arrow.right")
                     .labelStyle(TrailingIconLabelStyle())
                     .frame(minWidth: 160)
+                    .padding(.vertical, 3)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(ZorpPrimaryButtonStyle())
             .keyboardShortcut(.defaultAction)
             .opacity(shown ? 1 : 0)
             .padding(.bottom, 34)
@@ -114,6 +115,7 @@ private struct WorkspacePage: View {
     let back: () -> Void
     let next: () -> Void
     @State private var pulse = 0
+    @Environment(\.zorpTheme) private var theme
 
     private var configured: Bool { app.workspace?.configured == true }
 
@@ -128,15 +130,17 @@ private struct WorkspacePage: View {
             VStack(spacing: 14) {
                 if let path = app.workspace?.path, configured {
                     HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.ok)
                         Text(verbatim: (path as NSString).abbreviatingWithTildeInPath)
                             .font(.callout.monospaced())
+                            .foregroundStyle(theme.text)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Change…") { WorkspacePicker.run(app: app) }
+                            .buttonStyle(ZorpPillButtonStyle())
                     }
                     .padding(12)
-                    .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                    .zorpCard()
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
                 } else {
                     Button {
@@ -144,18 +148,18 @@ private struct WorkspacePage: View {
                     } label: {
                         Label("Choose a Folder…", systemImage: "folder")
                             .frame(minWidth: 200)
+                            .padding(.vertical, 3)
                     }
-                    .controlSize(.large)
+                    .buttonStyle(ZorpPillButtonStyle())
                 }
                 if let banner = app.banner {
-                    Text(verbatim: banner).font(.caption).foregroundStyle(.red)
+                    Text(verbatim: banner).font(.caption).foregroundStyle(theme.danger)
                 }
             }
             .animation(.spring(response: 0.45, dampingFraction: 0.8), value: configured)
         } footer: {
-            Button("Continue", action: next)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            Button(action: next) { Text("Continue").frame(minWidth: 120).padding(.vertical, 3) }
+                .buttonStyle(ZorpPrimaryButtonStyle())
                 .disabled(!configured)
                 .keyboardShortcut(.defaultAction)
         }
@@ -176,6 +180,7 @@ private struct ModelPage: View {
     @State private var status: String?
     @State private var failed = false
     @State private var busy = false
+    @Environment(\.zorpTheme) private var theme
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 10)]
 
@@ -213,10 +218,11 @@ private struct ModelPage: View {
                             } label: {
                                 if app.isLoadingModels { ProgressView().controlSize(.small) } else { Text("Load Models") }
                             }
+                            .buttonStyle(ZorpPillButtonStyle())
                             .disabled(app.isLoadingModels)
                         }
                         if let error = app.modelsError {
-                            Text(verbatim: error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                            Text(verbatim: error).font(.caption).foregroundStyle(theme.danger).lineLimit(2)
                         }
                         if !app.models.isEmpty {
                             List(shown.prefix(200), selection: Binding<String?>(get: { model.isEmpty ? nil : model }, set: { model = $0 ?? model })) { d in
@@ -224,13 +230,16 @@ private struct ModelPage: View {
                                     Text(verbatim: d.name ?? d.id).lineLimit(1)
                                     Spacer()
                                     if d.isFree {
-                                        Text("free").font(.caption2).foregroundStyle(.green)
+                                        Text("free").font(.caption2).foregroundStyle(theme.ok)
                                     }
                                 }
                                 .tag(d.id)
                             }
                             .frame(height: 110)
+                            .scrollContentBackground(.hidden)
+                            .background(theme.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border))
                         }
                         TextField("Model", text: $model, prompt: Text("Pick above, or type a model id"))
                     }
@@ -240,7 +249,7 @@ private struct ModelPage: View {
                     Label { Text(verbatim: status) } icon: {
                         Image(systemName: failed ? "xmark.octagon.fill" : "checkmark.circle.fill")
                     }
-                    .foregroundStyle(failed ? .red : .green)
+                    .foregroundStyle(failed ? theme.danger : theme.ok)
                     .font(.callout)
                     .lineLimit(2)
                     .transition(.opacity)
@@ -252,10 +261,9 @@ private struct ModelPage: View {
             Button {
                 Task { await connect() }
             } label: {
-                if busy { ProgressView().controlSize(.small).frame(minWidth: 120) } else { Text("Test and Save").frame(minWidth: 120) }
+                if busy { ProgressView().controlSize(.small).frame(minWidth: 120) } else { Text("Test and Save").frame(minWidth: 120).padding(.vertical, 3) }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(ZorpPrimaryButtonStyle())
             .disabled(busy || baseURL.isEmpty || model.trimmingCharacters(in: .whitespaces).isEmpty)
             .keyboardShortcut(.defaultAction)
         }
@@ -320,6 +328,7 @@ private struct DonePage: View {
     @Bindable var app: AppState
     let finish: () -> Void
     @State private var burst = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(spacing: 20) {
@@ -327,34 +336,35 @@ private struct DonePage: View {
             ZStack {
                 ForEach(0..<12, id: \.self) { i in
                     Circle()
-                        .fill(Color.accentColor.opacity(0.8))
+                        .fill(theme.primary.opacity(0.8))
                         .frame(width: 8, height: 8)
                         .offset(y: burst ? -88 : 0)
                         .rotationEffect(.degrees(Double(i) * 30))
                         .opacity(burst ? 0 : 1)
                 }
                 Circle()
-                    .fill(Color.accentColor.gradient)
+                    .fill(theme.primary)
                     .frame(width: 110, height: 110)
                     .scaleEffect(burst ? 1 : 0.4)
                 Image(systemName: "checkmark")
                     .font(.system(size: 48, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(theme.onPrimary)
                     .symbolEffect(.bounce, value: burst)
             }
             .frame(width: 200, height: 200)
             VStack(spacing: 8) {
                 Text("You're set")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .font(.zorp(28, weight: .semibold, relativeTo: .largeTitle))
+                    .foregroundStyle(theme.text)
                 Text(summary)
-                    .foregroundStyle(.secondary)
+                    .font(.zorp(14))
+                    .foregroundStyle(theme.muted)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
             }
             Spacer()
-            Button("Start a Conversation", action: finish)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            Button(action: finish) { Text("Start a Conversation").frame(minWidth: 160).padding(.vertical, 3) }
+                .buttonStyle(ZorpPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .padding(.bottom, 34)
         }
@@ -380,19 +390,23 @@ private struct PageScaffold<Content: View, Footer: View, Trigger: Equatable>: Vi
     let back: () -> Void
     @ViewBuilder let content: Content
     @ViewBuilder let footer: Footer
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(spacing: 18) {
             Image(systemName: symbol)
                 .font(.system(size: 44, weight: .medium))
-                .foregroundStyle(Color.accentColor.gradient)
+                .foregroundStyle(theme.primary)
                 .symbolEffect(.bounce, value: symbolTrigger)
                 .contentTransition(.symbolEffect(.replace))
                 .padding(.top, 18)
             VStack(spacing: 6) {
-                Text(title).font(.system(size: 26, weight: .bold, design: .rounded))
+                Text(title)
+                    .font(.zorp(28, weight: .semibold, relativeTo: .largeTitle))
+                    .foregroundStyle(theme.text)
                 Text(subtitle)
-                    .foregroundStyle(.secondary)
+                    .font(.zorp(14))
+                    .foregroundStyle(theme.muted)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 460)
             }
@@ -400,7 +414,7 @@ private struct PageScaffold<Content: View, Footer: View, Trigger: Equatable>: Vi
                 .frame(maxWidth: 520)
             Spacer(minLength: 0)
             HStack {
-                Button("Back", action: back).buttonStyle(.borderless)
+                Button("Back", action: back).buttonStyle(ZorpPillButtonStyle())
                 Spacer()
                 footer
             }
@@ -415,25 +429,28 @@ private struct PresetCard: View {
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: preset.needsKey ? "cloud" : "desktopcomputer")
-                    .foregroundStyle(selected ? Color.white : Color.accentColor)
+                    .foregroundStyle(theme.primary)
                 Text(preset.name).lineLimit(1)
                 Spacer(minLength: 0)
             }
+            .font(.zorp(13))
+            .foregroundStyle(theme.text)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .foregroundStyle(selected ? Color.white : Color.primary)
-            .background(selected ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(.background.opacity(hover ? 0.9 : 0.55)),
-                        in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(selected ? 0 : (hover ? 0.6 : 0.15))))
+            .zorpCard()
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(theme.primary.opacity(selected ? 1 : (hover ? 0.5 : 0)), lineWidth: 2))
             .scaleEffect(hover && !selected ? 1.03 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
     }
 }
@@ -441,14 +458,15 @@ private struct PresetCard: View {
 private struct StepDots: View {
     let step: OnboardingView.Step
     @Namespace private var ns
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(OnboardingView.Step.allCases, id: \.self) { s in
                 ZStack {
-                    Capsule().fill(Color.secondary.opacity(0.25)).frame(width: 8, height: 8)
+                    Capsule().fill(theme.border).frame(width: 8, height: 8)
                     if s == step {
-                        Capsule().fill(Color.accentColor)
+                        Capsule().fill(theme.primary)
                             .frame(width: 24, height: 8)
                             .matchedGeometryEffect(id: "dot", in: ns)
                     }
@@ -465,18 +483,19 @@ private struct StepDots: View {
 /// The app icon with two dots orbiting it, breathing slowly.
 private struct OrbitingIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             ZStack {
-                Circle().stroke(Color.accentColor.opacity(0.18), lineWidth: 1.5)
-                Circle().stroke(Color.accentColor.opacity(0.10), lineWidth: 1).scaleEffect(0.78)
+                Circle().stroke(theme.primary.opacity(0.18), lineWidth: 1.5)
+                Circle().stroke(theme.primary.opacity(0.10), lineWidth: 1).scaleEffect(0.78)
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .frame(width: 92, height: 92)
                     .scaleEffect(1 + 0.03 * sin(t * 1.6))
-                    .shadow(color: Color.accentColor.opacity(0.35), radius: 16)
+                    .shadow(color: theme.primary.opacity(0.35), radius: 16)
                 orbiter(t * 0.9, radius: 75, size: 9)
                 orbiter(-t * 1.4 + 2, radius: 58, size: 6)
             }
@@ -485,35 +504,9 @@ private struct OrbitingIcon: View {
 
     private func orbiter(_ angle: Double, radius: CGFloat, size: CGFloat) -> some View {
         Circle()
-            .fill(Color.accentColor)
+            .fill(theme.primary)
             .frame(width: size, height: size)
             .offset(x: cos(angle) * radius, y: sin(angle) * radius)
-    }
-}
-
-/// Soft colour fields drifting behind the card.
-private struct AuroraBackground: View {
-    let paused: Bool
-
-    var body: some View {
-        TimelineView(.animation(paused: paused)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate / 6
-            Canvas { gc, size in
-                gc.addFilter(.blur(radius: 70))
-                let blobs: [(Color, Double, Double)] = [
-                    (.accentColor, 0, 0.42), (.purple, 2.1, 0.36), (.teal, 4.2, 0.32),
-                ]
-                for (color, phase, scale) in blobs {
-                    let d = min(size.width, size.height) * scale * 2
-                    let x = size.width * (0.5 + 0.32 * cos(t + phase))
-                    let y = size.height * (0.5 + 0.28 * sin(t * 1.3 + phase))
-                    gc.fill(Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d)),
-                            with: .color(color.opacity(0.45)))
-                }
-            }
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .ignoresSafeArea()
     }
 }
 
