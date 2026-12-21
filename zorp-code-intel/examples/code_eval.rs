@@ -17,11 +17,22 @@
 //! scored as found: an unresolved candidate that happens to be right is
 //! reported as "possible", because that is all the index claims for it.
 //!
+//! A fixture may also hold a `diagrams.txt`, which labels what each box in
+//! its diagrams is in the code and what each arrow's support should be (the
+//! format is in `rust-shop/diagrams.txt`). Links are scored like calls, and
+//! arrows by whether the index reports the labelled support, with a column
+//! of its own for an arrow reported `found` that was not labelled so: that
+//! would be a diagram's claim shown as backed by code that does not back it.
+//!
 //! `perf` copies `<root>` into a temporary directory, so the tree it times
 //! is never the one a person is working in, and reports a full index, a
 //! refresh with nothing changed, a refresh after appending one line to
 //! `<edit-file>` (a path relative to the root), peak resident memory, and
 //! whether the copy is byte identical before and after indexing.
+//!
+//! `diagrams` indexes a copy of `<root>` and prints every diagram it found,
+//! what each box was linked to and what the graph says about each arrow, so
+//! the links on a real tree can be read by hand.
 //!
 //! Gates nothing, like `bench`: it prints a table and the numbers go in the
 //! ADR by hand.
@@ -38,11 +49,15 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("accuracy") if args.len() == 2 => accuracy(Path::new(&args[1])),
+        Some("diagrams") if args.len() == 2 => list_diagrams(Path::new(&args[1])),
         Some("perf") if args.len() >= 2 => {
             perf(Path::new(&args[1]), args.get(2).map(String::as_str))
         }
         _ => {
-            eprintln!("usage: code_eval accuracy <fixtures> | code_eval perf <root> [<edit-file>]");
+            eprintln!(
+                "usage: code_eval accuracy <fixtures> | code_eval perf <root> [<edit-file>] \
+                 | code_eval diagrams <root>"
+            );
             std::process::exit(2);
         }
     }
@@ -100,6 +115,7 @@ fn ratio(a: usize, b: usize) -> f64 {
 
 fn accuracy(fixtures: &Path) {
     let mut by_language: BTreeMap<String, Score> = BTreeMap::new();
+    let mut diagrams = DiagramScore::default();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(fixtures)
         .unwrap_or_else(|e| panic!("{}: {e}", fixtures.display()))
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -159,6 +175,11 @@ fn accuracy(fixtures: &Path) {
                 };
             }
         }
+        let diagram_misses = if dir.join("diagrams.txt").is_file() {
+            score_diagrams(&index, &dir, &mut diagrams)
+        } else {
+            Vec::new()
+        };
         // Indexing and every query above are the flow; none may write here.
         assert_eq!(
             tree_hash(&dir),
@@ -190,7 +211,7 @@ fn accuracy(fixtures: &Path) {
         score.unresolved += unresolved.len();
         score.possible += unresolved.iter().filter(|c| expected.contains(*c)).count();
         println!("{}", dir.display());
-        for m in misses {
+        for m in misses.into_iter().chain(diagram_misses) {
             println!("{m}");
         }
         let _ = std::fs::remove_dir_all(&state);
@@ -210,6 +231,197 @@ fn accuracy(fixtures: &Path) {
             s.possible
         );
     }
+    if diagrams.arrows + diagrams.link_tp + diagrams.link_fn > 0 {
+        let d = &diagrams;
+        println!();
+        println!("| diagram links right | wrong | missed | precision | recall | arrows agreeing | found when labelled found | found when not |");
+        println!("|---|---|---|---|---|---|---|---|");
+        println!(
+            "| {} | {} | {} | {:.2} | {:.2} | {} of {} | {} of {} | {} |",
+            d.link_tp,
+            d.link_fp,
+            d.link_fn,
+            ratio(d.link_tp, d.link_tp + d.link_fp),
+            ratio(d.link_tp, d.link_tp + d.link_fn),
+            d.arrows_agree,
+            d.arrows,
+            d.found_right,
+            d.found_labelled,
+            d.found_wrong,
+        );
+    }
+}
+
+/// Diagram links and arrows against `diagrams.txt` (#367).
+#[derive(Default)]
+struct DiagramScore {
+    link_tp: usize,
+    link_fp: usize,
+    link_fn: usize,
+    arrows: usize,
+    arrows_agree: usize,
+    /// Arrows labelled `found` that the index called `found`.
+    found_right: usize,
+    found_labelled: usize,
+    /// Arrows the index called `found` that were not labelled `found`. The
+    /// one number that would mean a diagram claim was shown as backed when
+    /// the code does not back it.
+    found_wrong: usize,
+}
+
+type DiagramLinkLabel = (String, String, String, String, String);
+
+fn score_diagrams(index: &Index, dir: &Path, score: &mut DiagramScore) -> Vec<String> {
+    let path = dir.join("diagrams.txt");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut links: BTreeSet<DiagramLinkLabel> = BTreeSet::new();
+    let mut arrows: BTreeMap<(String, String, String), String> = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let at = || format!("{}:{}", path.display(), n + 1);
+        match w.as_slice() {
+            ["link", file, key, kind, target, rest @ ..] if rest.len() <= 1 => {
+                links.insert((
+                    file.to_string(),
+                    key.to_string(),
+                    kind.to_string(),
+                    target.to_string(),
+                    rest.first().map(|s| s.to_string()).unwrap_or_default(),
+                ));
+            }
+            ["none", _, _] => {}
+            ["arrow", file, from, to, support] => {
+                arrows.insert(
+                    (file.to_string(), from.to_string(), to.to_string()),
+                    support.to_string(),
+                );
+            }
+            _ => panic!("{}: not a link, none or arrow line", at()),
+        }
+    }
+    let mut got_links: BTreeSet<DiagramLinkLabel> = BTreeSet::new();
+    let mut got_arrows: BTreeMap<(String, String, String), String> = BTreeMap::new();
+    for summary in index.diagrams(dir).unwrap() {
+        let d = index.diagram(dir, summary.id).unwrap().unwrap();
+        for c in &d.components {
+            for l in &c.links {
+                let kind = l.target_kind.as_str();
+                let name = if kind == "symbol" {
+                    l.target_name.clone()
+                } else {
+                    String::new()
+                };
+                let target = l.target_path.trim_end_matches('/').to_string();
+                got_links.insert((
+                    d.summary.path.clone(),
+                    c.key.clone(),
+                    kind.into(),
+                    target,
+                    name,
+                ));
+            }
+        }
+        for a in &d.arrows {
+            got_arrows.insert(
+                (d.summary.path.clone(), a.from.clone(), a.to.clone()),
+                a.support.as_str().to_string(),
+            );
+        }
+    }
+    let mut misses = Vec::new();
+    for l in &got_links {
+        if links.contains(l) {
+            score.link_tp += 1;
+        } else {
+            score.link_fp += 1;
+            misses.push(format!("  diagram link false positive: {l:?}"));
+        }
+    }
+    for l in &links {
+        if !got_links.contains(l) {
+            score.link_fn += 1;
+            misses.push(format!("  diagram link false negative: {l:?}"));
+        }
+    }
+    for (key, want) in &arrows {
+        let got = got_arrows.get(key).map(String::as_str).unwrap_or("missing");
+        score.arrows += 1;
+        if got == want {
+            score.arrows_agree += 1;
+        } else {
+            misses.push(format!(
+                "  arrow {key:?}: labelled {want}, index says {got}"
+            ));
+        }
+        if want == "found" {
+            score.found_labelled += 1;
+            if got == "found" {
+                score.found_right += 1;
+            }
+        } else if got == "found" {
+            score.found_wrong += 1;
+        }
+    }
+    misses
+}
+
+fn list_diagrams(root: &Path) {
+    let state = tempfile_dir();
+    let copy = state.join("tree");
+    copy_tree(root, &copy);
+    let mut index = Index::open(&state.join("code.db")).unwrap();
+    index.refresh(&copy, |_| {}).unwrap();
+    for summary in index.diagrams(&copy).unwrap() {
+        let d = index.diagram(&copy, summary.id).unwrap().unwrap();
+        println!(
+            "{}:{} {} {}",
+            d.summary.path,
+            d.summary.start_line,
+            d.summary.format.as_str(),
+            d.summary.kind
+        );
+        for c in &d.components {
+            let links: Vec<String> = c
+                .links
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{} {} {} ({})",
+                        l.target_kind.as_str(),
+                        l.target_name,
+                        l.target_path,
+                        l.strength.as_str()
+                    )
+                })
+                .collect();
+            println!(
+                "  box {:?} -> {}",
+                c.label,
+                if links.is_empty() {
+                    "nothing".into()
+                } else {
+                    links.join("; ")
+                }
+            );
+        }
+        for a in &d.arrows {
+            println!(
+                "  arrow {} -> {}: {} (resolved {}+{}, unresolved {}+{})",
+                a.from,
+                a.to,
+                a.support.as_str(),
+                a.forward.resolved,
+                a.backward.resolved,
+                a.forward.unresolved,
+                a.backward.unresolved
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&state);
 }
 
 fn perf(root: &Path, edit: Option<&str>) {
@@ -244,16 +456,17 @@ fn perf(root: &Path, edit: Option<&str>) {
         edit_s = Some(t.elapsed().as_secs_f64());
     }
     let status = index.status(&copy).unwrap().unwrap();
-    println!("| tree | files | symbols | edges | full index | unchanged | one-file edit | peak RSS | tree untouched |");
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("| tree | files | symbols | edges | diagrams | full index | unchanged | one-file edit | peak RSS | tree untouched |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
     println!(
-        "| {} | {} | {} | {} | {:.2} s | {:.3} s | {} | {} | {} |",
+        "| {} | {} | {} | {} | {} | {:.2} s | {:.3} s | {} | {} | {} |",
         root.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         status.files,
         status.symbols,
         status.edges,
+        status.diagrams,
         full_s,
         again_s,
         edit_s

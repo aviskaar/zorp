@@ -143,16 +143,23 @@ call.
 
 | language | resolved right | resolved wrong | missed | precision | recall | unresolved candidates | of which right |
 |---|---|---|---|---|---|---|---|
+| JavaScript | 5 | 0 | 1 | 1.00 | 0.83 | 1 | 1 |
 | Python | 10 | 0 | 2 | 1.00 | 0.83 | 2 | 2 |
 | Rust | 7 | 0 | 2 | 1.00 | 0.78 | 2 | 2 |
+| TypeScript | 6 | 0 | 2 | 1.00 | 0.75 | 6 | 2 |
 
-All four misses are one pattern: a method called on a local variable
-(`let c = Cart::new(); c.add(..)`, `q = Queue(); q.push(..)`). The resolver
+Six of the seven misses are one pattern: a method called on a local
+variable (`let c = Cart::new(); c.add(..)`, `q = Queue(); q.push(..)`,
+`const t = new Table(); t.render()`). The seventh is a method on the
+result of an optional call, `store.get(id)?.title()`. The resolver
 reads a parameter's written type but not a local's inferred one, so it
 reports the call as unresolved with the right method among the
 candidates. That is the honest answer for what it reads, and the place to
 improve recall next. The fixtures are small, so the precision says there
-was no wrong resolved edge in 17, not that there never is one.
+was no wrong resolved edge in 28, not that there never is one. The
+TypeScript row's six unresolved candidates include the two methods behind
+an interface call, `store.get(id)`, which is deliberately not labelled:
+the source does not say which implementation answers.
 
 Speed and memory, release build, one 4-core Linux container, indexing a
 copy of each tree:
@@ -162,6 +169,8 @@ copy of each tree:
 | zorp at e89a322 | 338 | 9,803 | 77,997 | 2.5 s | 0.02 s | 0.8 s | 60 MB |
 | tokio at d64421a | 816 | 16,998 | 72,718 | 2.7 s | 0.03 s | 0.8 s | 46 MB |
 | django at 5b0c26e | 2,941 | 59,224 | 284,686 | 10.0 s | 0.09 s | 4.0 s | 171 MB |
+| vite at c126c33 | 1,695 | 9,258 | 42,858 | 1.8 s | 0.03 s | 0.6 s | 36 MB |
+| zorp's `web/` | 94 | 1,536 | 11,640 | 0.5 s | 0.004 s | 0.2 s | 15 MB |
 
 A refresh re-parses only the files whose hash changed, which is why
 "nothing changed" is a few hundredths of a second. It then re-resolves
@@ -171,6 +180,57 @@ and on a tree the size of django it is four seconds. Resolving only the
 edges that could see the change is the optimisation to reach for if that
 number matters.
 
-Not yet measured: diagram correlation accuracy, which needs the diagram
-fixtures from #367, and the same tables for TypeScript and JavaScript,
-which arrive with #370.
+Diagram correlation (#367) is scored against `diagrams.txt` in the Rust
+and Python fixtures: what each box is in the code, one target per box, and
+what each arrow's support would be if every box were linked right.
+
+| diagram links right | wrong | missed | precision | recall | arrows agreeing | found when labelled found | found when not |
+|---|---|---|---|---|---|---|---|
+| 4 | 0 | 3 | 1.00 | 0.57 | 4 of 8 | 2 of 6 | 0 |
+
+The last column is the one that matters most: no arrow was reported as
+backed by code when it is not. The three misses are the linking rules
+doing what they say. A box named after a function (`Checkout`) finds
+nothing, because functions are not candidates; a box named `Main` finds
+nothing, because `main` is a stem too generic to link; and `Job Queue`
+does not reach `Queue`, because a partial match needs two words left on
+both sides. Every arrow the index could not judge is one with an end in
+those boxes, so it reads `unlinked`, never `none`.
+
+The tables above are small, so the same listing was read by hand on real
+trees (`code_eval diagrams <root>`). zorp's README diagram linked ten of
+its boxes to their crates exactly once a box's first line was tried before
+its whole label, and seven of its arrows between crates read `found` with
+resolved calls behind them. Its `Browser` box, whose first line is not a
+code name, fell back to its key `WEB` and linked to `web/` rather than
+`zorp-web`, so its arrows read `none`: true of what it linked, and a
+reminder that a link is a guess. vite's cyclic-import fixtures linked `dep1.js` to the
+six files of that name beside the diagram rather than the two elsewhere in
+the tree. Both are what made three rules: a label's first line is tried
+first, a file matches by its full name, and equal matches are narrowed to
+the ones nearest the diagram. Reading them also found that a call inside
+code two boxes share (a type and the crate it is in) was backing any arrow
+between them, so an edge now counts only when it leaves code only the
+first box covers for code only the second covers.
+
+Indexing the diagrams costs little: zorp has five and still indexes in
+3.2 s, vite has two at 1.8 s.
+
+## Later
+
+TypeScript and JavaScript (#370) joined Rust and Python under the same
+rules: grammars compiled in, nothing run, and an edge the source does not
+settle left unresolved with its reason. Their fixtures and the vite and
+`web/` rows in the tables above came with it.
+
+Diagrams (#367) joined in the same refresh, under the same rules: parsed
+in code with nothing run, links between boxes and code stored as inferred
+with their evidence, and what the call graph says about each arrow kept
+apart from the links and counted from resolved and unresolved edges.
+
+Semantic search (#369) is a crate of its own beside the index rather than
+inside it, so the index still talks to no model. It embeds the units the
+index already found through the same local, loopback-only embedder recall
+uses, re-embeds only what changed, and answers with places and a
+similarity, never with a link. Its accuracy on real trees has not been
+measured: it needs a local embedding model this work was not run with.

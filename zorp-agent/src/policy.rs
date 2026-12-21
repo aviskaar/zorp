@@ -200,7 +200,10 @@ impl Policy {
             | "code_symbols"
             | "code_callers"
             | "code_callees"
-            | "code_impact" => Decision::Allow,
+            | "code_impact"
+            // Reads `code-search.db` and sends the query to an embedder
+            // `zorp_recall` holds to a loopback address: nothing leaves.
+            | "code_search" => Decision::Allow,
             "write_file" | "apply_patch" | "take_note" => self.edit.clone(),
             "run_command"
             | "start_background_process"
@@ -930,6 +933,17 @@ mod tests {
         assert!(matches!(
             p.decide(&call("run_command", json!({"command":"cargo test"}))),
             Decision::Ask
+        ));
+    }
+
+    /// Searching code by meaning embeds the query on this machine, so it is
+    /// a read, not a networked tool (#369).
+    #[test]
+    fn code_search_is_allowed_like_a_read() {
+        let p = Policy::default();
+        assert!(matches!(
+            p.decide(&call("code_search", json!({"query": "retries"}))),
+            Decision::Allow
         ));
     }
 
