@@ -206,6 +206,39 @@ fn api_router(state: AppState) -> Router {
         .route("/api/settings/test", post(test_connection))
         .route("/api/workspace", get(get_workspace).put(put_workspace))
         .route("/api/workspace/browse", get(browse_workspace))
+        // Code Intelligence (#362, ADR 0154). Registered in every build and
+        // answering 501 without the `code` feature, except the delete, which
+        // clears a file an earlier build may have left whatever this one is.
+        .route(
+            "/api/code/index",
+            post(crate::code::start_index).delete(crate::code::delete_index),
+        )
+        .route("/api/code/index/status", get(crate::code::index_status))
+        .route("/api/code/files", get(crate::code::files))
+        .route("/api/code/file", get(crate::code::file))
+        .route("/api/code/symbols", get(crate::code::symbols))
+        .route("/api/code/symbols/:id", get(crate::code::symbol))
+        .route("/api/code/symbols/:id/callers", get(crate::code::callers))
+        .route("/api/code/symbols/:id/callees", get(crate::code::callees))
+        .route(
+            "/api/code/symbols/:id/importers",
+            get(crate::code::importers),
+        )
+        .route("/api/code/symbols/:id/impact", get(crate::code::impact))
+        .route(
+            "/api/code/symbols/:id/diagrams",
+            get(crate::code::symbol_diagrams),
+        )
+        .route("/api/code/search", get(crate::code::search))
+        .route(
+            "/api/code/search/index",
+            post(crate::code::start_search_index),
+        )
+        .route("/api/code/search/status", get(crate::code::search_status))
+        .route("/api/code/diagrams", get(crate::code::diagrams))
+        .route("/api/code/diagrams/:id", get(crate::code::diagram))
+        .route("/api/code/explain", post(crate::code::explain))
+        .route("/api/code/explain/target", get(crate::code::explain_target))
         .route("/api/artifacts", get(list_artifacts))
         .route("/api/artifacts/raw", get(read_artifact))
         // Custom emoji a person adds, as files in the config directory. The
@@ -318,6 +351,9 @@ async fn capabilities(State(state): State<AppState>) -> Json<serde_json::Value> 
         "rl_studio": {
             "available": cfg!(feature = "train"),
         },
+        // Code Intelligence: whether this build has the `code` feature, and
+        // the sentence the page shows when it does not.
+        "code": crate::code::capability(),
     }))
 }
 

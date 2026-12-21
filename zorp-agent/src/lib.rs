@@ -10,6 +10,8 @@ mod capsule;
 mod chat;
 #[cfg(feature = "research")]
 pub mod co_write;
+#[cfg(feature = "code")]
+pub mod code_tools;
 pub mod compaction;
 pub mod config;
 mod context;
