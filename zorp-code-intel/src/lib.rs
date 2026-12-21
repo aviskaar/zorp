@@ -1,11 +1,12 @@
 //! A read-only code index: tree-sitter symbols and raw edges in SQLite.
 //!
-//! This crate walks a directory, parses Rust and Python with tree-sitter,
-//! and stores what it found: files, symbols and the raw call and import
-//! edges, as written, then resolves those edges into a call and import
-//! graph: callers, callees, importers and impact. Everything is decided in
-//! code; no model is involved. An edge the source does not settle stays
-//! `unresolved` with its reason, and is never reported as resolved.
+//! This crate walks a directory, parses Rust, Python, TypeScript and
+//! JavaScript with tree-sitter, and stores what it found: files, symbols
+//! and the raw call and import edges, as written, then resolves those
+//! edges into a call and import graph: callers, callees, importers and
+//! impact. Everything is decided in code; no model is involved. An edge
+//! the source does not settle stays `unresolved` with its reason, and is
+//! never reported as resolved.
 //!
 //! Three rules hold the whole thing up (ADR 0154):
 //!
@@ -24,9 +25,14 @@
 //! agents, tools or HTTP. Its caller chooses where the index file lives and
 //! has already checked the root.
 
+mod diagram;
+mod diagrams;
 mod extract;
+mod facts;
+mod link;
 mod resolve;
 mod schema;
+mod units;
 mod walk;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,7 +40,15 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub use diagram::{Format as DiagramFormat, MAX_DIAGRAM_BYTES};
+pub use diagrams::{
+    ArrowSupport, CodeEvidence, Diagram, DiagramArrow, DiagramComponent, DiagramLink,
+    DiagramMention, DiagramSummary,
+};
 pub use extract::Language;
+pub use facts::{CachedReading, Facts, FACT_IMPACT_DEPTH, FACT_LINKS, FACT_SOURCE_LINES};
+pub use link::{Strength as LinkStrength, TargetKind as LinkTarget};
+pub use units::{Unit, UnitKind, Units, MAX_UNIT_CHARS, MAX_UNIT_LINES};
 
 /// Files over this size are skipped and recorded, never parsed.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -61,6 +75,11 @@ pub enum Error {
     },
     NotADirectory(PathBuf),
     BadSymbolId,
+    /// The file a symbol came from is not what was indexed: it changed,
+    /// moved, or no longer resolves under the root. Its line numbers no
+    /// longer match the graph's, so nothing is read from it until the next
+    /// refresh.
+    Stale(String),
 }
 
 impl std::fmt::Display for Error {
@@ -76,6 +95,10 @@ impl std::fmt::Display for Error {
             ),
             Error::NotADirectory(p) => write!(f, "{} is not a directory", p.display()),
             Error::BadSymbolId => write!(f, "not a symbol id"),
+            Error::Stale(p) => write!(
+                f,
+                "{p} changed since it was indexed; refresh the index to read it"
+            ),
         }
     }
 }
@@ -92,6 +115,41 @@ impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
         Error::Sqlite(e)
     }
+}
+
+/// Refuse an index file that is, or would be, inside `root`.
+///
+/// The file may not exist yet, and neither may its directory, so the
+/// nearest ancestor that does exist is what gets canonicalized. Run it
+/// before creating anything: creating the directory and then refusing
+/// would already have written into the tree.
+pub fn check_location(db: &Path, root: &Path) -> Result<(), Error> {
+    let root = root.canonicalize()?;
+    let db = if db.is_absolute() {
+        db.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(db)
+    };
+    let mut existing = db.as_path();
+    let resolved = loop {
+        match existing.canonicalize() {
+            Ok(p) => break p,
+            Err(_) => match existing.parent() {
+                Some(parent) => existing = parent,
+                None => return Ok(()),
+            },
+        }
+    };
+    if resolved.starts_with(&root) {
+        return Err(Error::IndexInsideRoot { index: db, root });
+    }
+    Ok(())
+}
+
+/// The content hash the index records for a file's text, so a caller can
+/// tell whether what it just read is what was indexed.
+pub fn content_hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 /// A symbol id: 32 lowercase hex characters. Anything else is refused
@@ -196,6 +254,8 @@ pub struct Status {
     pub raw_edges: usize,
     pub edges: usize,
     pub problems: usize,
+    /// Mermaid and PlantUML diagrams read from the root (#367).
+    pub diagrams: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,8 +523,17 @@ pub struct Index {
 
 impl Index {
     /// Open or create the index file.
+    ///
+    /// Callers that may be about to create it should run [`check_location`]
+    /// first: `refresh` refuses an index inside its root, but by then the
+    /// file this call created is already there.
     pub fn open(db: &Path) -> Result<Index, Error> {
         let conn = Connection::open(db)?;
+        // Readers (a status page, a query) see the last committed refresh
+        // while another one is being written, instead of `database is
+        // locked`.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         schema::migrate(&conn)?;
         Ok(Index {
             conn,
@@ -481,7 +550,7 @@ impl Index {
         Ok(canonical)
     }
 
-    fn root_id(&self, root: &Path) -> Result<Option<i64>, Error> {
+    pub(crate) fn root_id(&self, root: &Path) -> Result<Option<i64>, Error> {
         let root = Self::canonical_root(root)?;
         Ok(self
             .conn
@@ -493,22 +562,30 @@ impl Index {
             .optional()?)
     }
 
-    /// Refuse when the index file is inside `root`. The file may not exist
-    /// yet, so its directory is what gets canonicalized.
     fn refuse_index_inside(&self, root: &Path) -> Result<(), Error> {
-        let dir = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let dir = dir.canonicalize()?;
-        if dir.starts_with(root) {
-            return Err(Error::IndexInsideRoot {
-                index: self.path.clone(),
-                root: root.to_path_buf(),
-            });
-        }
-        Ok(())
+        check_location(&self.path, root)
+    }
+
+    /// One symbol, only if it belongs to `root`. The index holds every root
+    /// that was ever indexed, and an id from another workspace is not an
+    /// answer about this one.
+    pub fn symbol_in(&self, root: &Path, id: &SymbolId) -> Result<Option<SymbolRow>, Error> {
+        let Some(root_id) = self.root_id(root)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {SYMBOL_COLUMNS} FROM symbols WHERE id = ?1 AND root_id = ?2"),
+                params![id.as_str(), root_id],
+                symbol_row,
+            )
+            .optional()?)
+    }
+
+    /// One indexed file by its path relative to the root.
+    pub fn file(&self, root: &Path, path: &str) -> Result<Option<FileRow>, Error> {
+        Ok(self.files(root)?.into_iter().find(|f| f.path == path))
     }
 
     /// Walk `root` and bring its rows up to date: new and changed files are
@@ -648,6 +725,8 @@ impl Index {
                 report.removed += 1;
             }
         }
+        let diagrams_changed =
+            diagrams::refresh(&tx, root_id, &walked.diagrams, &mut walk_problems)?;
         for p in &walk_problems {
             tx.execute(
                 "INSERT INTO problems (root_id, path, kind, detail) VALUES (?1, ?2, ?3, ?4)",
@@ -686,6 +765,9 @@ impl Index {
             // file can change what a name in another resolves to.
             resolve::resolve(&tx, root_id, &manifests)?;
             report.resolved = true;
+        }
+        if diagrams_changed || report.resolved {
+            diagrams::relink(&tx, root_id)?;
         }
 
         let now = std::time::SystemTime::now()
@@ -730,6 +812,7 @@ impl Index {
             raw_edges: count("raw_edges")?,
             edges: count("edges")?,
             problems: count("problems")?,
+            diagrams: count("diagrams")?,
         }))
     }
 

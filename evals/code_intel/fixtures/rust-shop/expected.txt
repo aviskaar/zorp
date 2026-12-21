@@ -1,0 +1,12 @@
+# Every call from one function in this repository to another, read off the
+# source by hand. Calls into std (Vec::new, push, iter, map, sum) are not
+# symbols in the index and are not labelled.
+src/lib.rs checkout -> src/cart.rs Cart::new
+src/lib.rs checkout -> src/cart.rs Cart::add
+src/lib.rs checkout -> src/cart.rs Cart::total
+src/lib.rs checkout -> src/price.rs apply_discount
+src/lib.rs quick_total -> src/price.rs sum
+src/cart.rs Cart::add -> src/cart.rs Cart::log
+src/cart.rs Cart::total -> src/price.rs sum
+src/price.rs sum -> src/price.rs to_money
+src/price.rs apply_discount -> src/price.rs percent_of
