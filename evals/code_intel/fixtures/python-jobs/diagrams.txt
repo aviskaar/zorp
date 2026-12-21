@@ -1,0 +1,10 @@
+# See rust-shop/diagrams.txt for the format.
+link docs/design.puml Main file jobs/main.py
+link docs/design.puml Q symbol jobs/queue.py Queue
+link docs/design.puml Store file jobs/store.py
+link docs/design.puml Util file jobs/util.py
+none docs/design.puml Postgres
+arrow docs/design.puml Main Q found
+arrow docs/design.puml Q Store found
+arrow docs/design.puml Store Util found
+arrow docs/design.puml Q Postgres unlinked

@@ -20,6 +20,8 @@ tree-sitter-javascript = { workspace = true }
 rusqlite           = { workspace = true }
 sha2               = { workspace = true }
 ignore             = { workspace = true }
+merman-core        = { workspace = true }
+serde_json         = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

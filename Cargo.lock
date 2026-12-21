@@ -5425,6 +5425,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "zorp",
  "zorp-code-intel",
+ "zorp-code-search",
  "zorp-mcp",
  "zorp-recall",
  "zorp-search",
@@ -5438,7 +5439,9 @@ name = "zorp-code-intel"
 version = "0.8.1"
 dependencies = [
  "ignore",
+ "merman-core",
  "rusqlite",
+ "serde_json",
  "sha2",
  "tempfile",
  "tree-sitter",
@@ -5446,6 +5449,18 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "zorp-code-search"
+version = "0.8.1"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zorp-code-intel",
+ "zorp-recall",
 ]
 
 [[package]]
@@ -5587,6 +5602,7 @@ dependencies = [
  "zip",
  "zorp-agent",
  "zorp-code-intel",
+ "zorp-code-search",
  "zorp-loopback",
  "zorp-mcp",
  "zorp-recall",

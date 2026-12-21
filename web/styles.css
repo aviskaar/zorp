@@ -5917,6 +5917,7 @@ html.desktop .app[data-sidebar="collapsed"] .topbar {
 
 .code-empty,
 .code-truncated,
+.code-note,
 .code-panel-where {
   color: var(--text-faint);
   font-size: 0.8rem;
@@ -5959,4 +5960,38 @@ html.desktop .app[data-sidebar="collapsed"] .topbar {
   margin: 0 0 4px;
   font-size: 0.82rem;
   overflow-wrap: anywhere;
+}
+
+/* Semantic search strip in the Code view (#369). */
+.code-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.code-search-input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.code-search-out:not(:empty) {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.code-search-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.code-search-score {
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  margin-left: 8px;
 }

@@ -1,0 +1,11 @@
+@startuml
+component Main
+component "Job Queue" as Q
+component Store
+component Util
+database Postgres
+Main --> Q : enqueue
+Q --> Store : persist
+Store --> Util
+Q --> Postgres
+@enduml
