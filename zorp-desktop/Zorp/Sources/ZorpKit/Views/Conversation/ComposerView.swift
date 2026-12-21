@@ -127,20 +127,22 @@ struct ComposerView: View {
     }
 
     private var editor: some View {
-        ZStack(alignment: .topLeading) {
+        // The ask bar is one line, so its placeholder sits on the text's line.
+        ZStack(alignment: style == .chat ? .topLeading : .leading) {
             if text.isEmpty {
                 Text(session.isRunning ? "Queue a follow-up…" : placeholder)
                     .font(.zorp(14))
                     .foregroundStyle(theme.muted)
+                    .lineLimit(1)
                     .padding(.horizontal, 5)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, style == .chat ? 8 : 0)
                     .allowsHitTesting(false)
             }
             TextEditor(text: $text)
                 .font(.zorp(14))
                 .foregroundStyle(theme.text)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: style == .chat ? 42 : 30, maxHeight: 160)
+                .frame(minHeight: style == .chat ? 42 : 22, maxHeight: 160)
                 .fixedSize(horizontal: false, vertical: true)
                 .focused($focused)
                 .onKeyPress(.return, phases: .down) { press in
