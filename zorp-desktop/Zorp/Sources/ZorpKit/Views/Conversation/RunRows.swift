@@ -5,22 +5,23 @@ import SwiftUI
 /// code, and shown as counted.
 struct PanelRow: View {
     let run: PanelRun
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: "person.3")
-                Text(run.target.map { "Review panel: \($0)" } ?? "Review panel").font(.headline)
+                Image(systemName: "person.3").foregroundStyle(theme.primary)
+                Text(run.target.map { "Review panel: \($0)" } ?? "Review panel").font(.zorp(14, weight: .semibold, relativeTo: .headline))
                 Spacer()
                 if let verdicts = run.verdicts, let requested = run.lensesRequested {
                     Text("\(verdicts) of \(requested) reviewers answered")
                         .font(.caption)
-                        .foregroundStyle(run.complete == true ? Color.secondary : Color.orange)
+                        .foregroundStyle(run.complete == true ? theme.muted : theme.warning)
                 }
             }
             if run.complete == false {
                 Text("Partial panel. Agreement between fewer reviewers is a weaker claim than the count suggests.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(theme.warning)
             }
             ForEach(Array(run.reviewers.enumerated()), id: \.offset) { _, reviewer in
                 ReviewerRow(reviewer: reviewer)
@@ -33,22 +34,22 @@ struct PanelRow: View {
                         SeverityBadge(severity: agreement.highest)
                         Text(agreement.locus).font(.system(.callout, design: .monospaced))
                         Spacer()
-                        Text(agreement.lenses.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                        Text(agreement.lenses.joined(separator: ", ")).font(.caption).foregroundStyle(theme.muted)
                     }
                 }
             } else if run.isDone {
-                Text("No locus was raised by more than one lens.").font(.caption).foregroundStyle(.secondary)
+                Text("No locus was raised by more than one lens.").font(.caption).foregroundStyle(theme.muted)
             }
         }
-        .padding(12)
-        .background(Color.purple.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .zorpCard()
     }
 }
 
 struct ReviewerRow: View {
     let reviewer: PanelReviewer
     @State private var expanded = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -58,16 +59,16 @@ struct ReviewerRow: View {
                 HStack {
                     switch reviewer.state {
                     case .running: ProgressView().controlSize(.mini)
-                    case .finished: Image(systemName: "checkmark.circle").foregroundStyle(.green)
-                    case .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+                    case .finished: Image(systemName: "checkmark.circle").foregroundStyle(theme.ok)
+                    case .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(theme.danger)
                     }
                     Text(reviewer.lens).bold()
                     if reviewer.state == .finished {
                         Text("\(reviewer.findings.count) finding\(reviewer.findings.count == 1 ? "" : "s")")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.muted)
                     }
                     if let why = reviewer.why {
-                        Text(why).foregroundStyle(.red).lineLimit(1)
+                        Text(why).foregroundStyle(theme.danger).lineLimit(1)
                     }
                     Spacer()
                     if reviewer.state == .finished {
@@ -83,7 +84,7 @@ struct ReviewerRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         SeverityBadge(severity: finding.severity)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(finding.locus).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(finding.locus).font(.system(.caption, design: .monospaced)).foregroundStyle(theme.muted)
                             Text(finding.claim).font(.callout).textSelection(.enabled)
                         }
                     }
@@ -101,12 +102,13 @@ struct ReviewerRow: View {
 
 struct SeverityBadge: View {
     let severity: String
+    @Environment(\.zorpTheme) private var theme
 
     private var color: Color {
         switch severity {
-        case "blocking": return .red
-        case "concern": return .orange
-        default: return .secondary
+        case "blocking": return theme.danger
+        case "concern": return theme.warning
+        default: return theme.muted
         }
     }
 
@@ -126,12 +128,13 @@ struct InvestigateRow: View {
     let run: InvestigateRun
     let session: SessionViewModel
     let onOpen: (String) -> Void
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: "bolt.fill").foregroundStyle(.yellow)
-                Text("Investigation").font(.headline)
+                Image(systemName: "bolt.fill").foregroundStyle(theme.warning)
+                Text("Investigation").font(.zorp(14, weight: .semibold, relativeTo: .headline))
                 if let attempt = run.attempt, let of = run.of {
                     ProgressView(value: Double(attempt), total: Double(max(of, 1)))
                         .frame(width: 90)
@@ -141,12 +144,12 @@ struct InvestigateRow: View {
                     Button("Stop After This Attempt") {
                         Task { await session.stopAfterAttempt() }
                     }
-                    .controlSize(.small)
+                    .buttonStyle(ZorpPillButtonStyle())
                     .help("Let the running attempt finish and be recorded, then write the track up.")
                 }
             }
             if let question = run.question {
-                Text(question).font(.callout).foregroundStyle(.secondary)
+                Text(question).font(.callout).foregroundStyle(theme.muted)
             }
             HStack(spacing: 6) {
                 if !run.finished { ProgressView().controlSize(.mini) }
@@ -154,7 +157,7 @@ struct InvestigateRow: View {
             }
             if run.needsPrereg {
                 Text("Nothing committed a metric and a kill threshold for this question. Run it again with a pre-registration.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(theme.warning)
             }
             if let ledger = run.ledger, !ledger.experiments.isEmpty {
                 LedgerTable(ledger: ledger)
@@ -168,9 +171,8 @@ struct InvestigateRow: View {
                 .buttonStyle(.link)
             }
         }
-        .padding(12)
-        .background(Color.yellow.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .zorpCard()
     }
 }
 
@@ -178,35 +180,35 @@ struct InvestigateRow: View {
 /// expectations and observed metrics only: nothing in it is model prose.
 struct LedgerTable: View {
     let ledger: LedgerFrame
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(ledger.forecasting
                 ? "Forecasting is on: each attempt recorded an expectation before it ran."
                 : "Forecasting is off for this server, so no attempt recorded an expectation. Set ZORP_FORECAST to turn it on.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(theme.muted)
             ForEach(ledger.experiments) { experiment in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text(experiment.status).font(.caption).bold()
                         Spacer()
-                        Text(String(experiment.id.prefix(8))).font(.caption2).foregroundStyle(.tertiary)
+                        Text(String(experiment.id.prefix(8))).font(.caption2).foregroundStyle(theme.dim)
                     }
                     ForEach(experiment.metrics, id: \.key) { metric in
                         Text("\(metric.key) = \(metric.value)").font(.system(.caption, design: .monospaced))
                     }
                     ForEach(experiment.expectations, id: \.metricKey) { e in
                         Text("expected \(e.metricKey) in [\(fmt(e.intervalLow)), \(fmt(e.intervalHigh))] at \(Int(e.confidence * 100))%")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(theme.muted)
                     }
                     if !experiment.conditions.isEmpty {
                         Text(experiment.conditions.map { "\($0.key)=\($0.value)" }.joined(separator: "  "))
-                            .font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
+                            .font(.caption2).foregroundStyle(theme.dim).lineLimit(2)
                     }
                 }
                 .padding(8)
-                .background(Color.secondary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.bg))
             }
         }
     }

@@ -5,17 +5,39 @@ import SwiftUI
 /// The toolbar control that moves the window between Chat and RL Studio.
 struct ModeSwitcher: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
-        Picker("Mode", selection: $app.mode) {
-            Label("Chat", systemImage: "bubble.left.and.bubble.right").tag(AppState.Mode.chat)
-            Label(assistantTitle, systemImage: "person.crop.circle.badge.clock").tag(AppState.Mode.assistant)
-            Label("RL Studio", systemImage: "brain").tag(AppState.Mode.studio)
+        HStack(spacing: 2) {
+            segment("Chat", mode: .chat)
+            segment(assistantTitle, mode: .assistant)
+            segment("RL Studio", mode: .studio)
         }
-        .pickerStyle(.segmented)
-        .labelStyle(.titleAndIcon)
+        .padding(3)
+        .background(Capsule().fill(theme.surface))
+        .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
         .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mode")
         .help("Chat (⌘1), the Assistant (⌘2), or train your own model in RL Studio (⌘3)")
+    }
+
+    private func segment(_ title: String, mode: AppState.Mode) -> some View {
+        let selected = app.mode == mode
+        return Button {
+            app.mode = mode
+        } label: {
+            Text(title)
+                .font(.zorp(13, weight: .medium))
+                .foregroundStyle(selected ? theme.text : theme.muted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(selected ? theme.raised : Color.clear))
+                .overlay(Capsule().strokeBorder(selected ? theme.raisedRing : Color.clear, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// The segment carries the count of pings not yet seen.

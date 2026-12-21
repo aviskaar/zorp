@@ -1,9 +1,11 @@
+import AppKit
 import SwiftUI
 
 public struct MainWindowView: View {
     @Bindable var app: AppState
     @State private var showSkills = false
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState) {
         self.app = app
@@ -36,42 +38,71 @@ public struct MainWindowView: View {
         }
     }
 
+    /// Sidebar, conversation and files side by side under one title bar:
+    /// the wordmark on the left, the mode pill in the middle, the model,
+    /// Skills and Files on the right. The columns are the system's, so
+    /// their dividers drag.
     private var chat: some View {
         NavigationSplitView {
             SidebarView(app: app)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 264, max: 380)
+                .zorpHidesSidebarToggle()
+                .toolbar {
+                    ToolbarItem(placement: .navigation) { Wordmark() }
+                        .zorpOwnBackground()
+                }
         } detail: {
             ConversationView(app: app, session: app.current)
-                .navigationTitle(app.current.title)
-                .navigationSubtitle(app.workspace?.path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "")
+                .frame(minWidth: 360)
+                .inspector(isPresented: $app.showFiles) {
+                    FilesPane(app: app)
+                        .background(theme.chrome)
+                        .inspectorColumnWidth(min: 240, ideal: 300, max: 600)
+                }
         }
-        .inspector(isPresented: $app.showFiles) {
-            FilesPane(app: app)
-                .inspectorColumnWidth(min: 260, ideal: 340, max: 600)
-        }
+        .navigationSplitViewStyle(.balanced)
+        // The window keeps its title for the Window menu and accessibility;
+        // the bar itself shows none.
+        .navigationTitle(app.current.title)
+        .zorpHidesToolbarTitle()
+        .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 1) }
+        .background(WindowChrome(token: [AnyHashable(app.showFiles), AnyHashable(app.mode)]))
+        .toolbarBackground(theme.chrome, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
         .toolbar {
-            ToolbarItem(placement: .navigation) { ModeSwitcher(app: app) }
-            ToolbarItemGroup(placement: .principal) {
+            ToolbarItem(placement: .principal) { ModeSwitcher(app: app) }
+                .zorpOwnBackground()
+            ToolbarItem(placement: .primaryAction) {
                 ModelMenu(app: app) { openSettings() }
-                AgentMenu(app: app)
             }
+            .zorpOwnBackground()
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showSkills.toggle()
                 } label: {
-                    Label("Skills", systemImage: "sparkles")
+                    Label {
+                        Text("Skills")
+                    } icon: {
+                        Image(systemName: "sparkle").foregroundStyle(theme.soft)
+                    }
+                    .labelStyle(.titleAndIcon)
                 }
+                .buttonStyle(ZorpChipButtonStyle())
                 .help("Installed skills, and which are in this conversation")
                 .popover(isPresented: $showSkills) { SkillsPopover(app: app) }
             }
+            .zorpOwnBackground()
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    app.showFiles.toggle()
+                    withAnimation(.easeOut(duration: 0.15)) { app.showFiles.toggle() }
                 } label: {
-                    Label("Files", systemImage: "sidebar.trailing")
+                    Image(systemName: "sidebar.trailing")
+                        .accessibilityLabel("Files")
                 }
-                .help("Show the workspace's files")
+                .buttonStyle(ZorpChipButtonStyle(isOn: app.showFiles))
+                .help(app.showFiles ? "Hide the workspace's files" : "Show the workspace's files")
             }
+            .zorpOwnBackground()
         }
         .onChange(of: app.filesGeneration) {
             // A turn that wrote files is worth a look; open the pane once.
@@ -86,14 +117,28 @@ public struct MainWindowView: View {
     }
 }
 
-/// The model the next message goes to, switchable from the toolbar.
+/// The model the next message goes to, and where it runs, switchable
+/// from the title bar.
 struct ModelMenu: View {
     @Bindable var app: AppState
     let openSettings: () -> Void
+    @Environment(\.zorpTheme) private var theme
 
     private var current: String {
         guard let settings = app.settings else { return "No model" }
-        return settings.configured ? settings.model : "Set up a model"
+        return settings.configured ? "\(settings.model) · \(Self.location(of: settings))" : "Set up a model"
+    }
+
+    /// `local` for a server on this Mac, otherwise who serves it:
+    /// `openrouter` for openrouter.ai, `anthropic` for Anthropic's wire format.
+    static func location(of settings: Settings) -> String {
+        let host = URL(string: settings.baseURL)?.host?.lowercased() ?? ""
+        if ["localhost", "127.0.0.1", "::1", "0.0.0.0"].contains(host) || host.hasSuffix(".local") {
+            return "local"
+        }
+        if settings.provider == .anthropic { return "anthropic" }
+        let labels = host.split(separator: ".")
+        return labels.count >= 2 ? String(labels[labels.count - 2]) : (host.isEmpty ? settings.provider.rawValue : host)
     }
 
     var body: some View {
@@ -119,11 +164,160 @@ struct ModelMenu: View {
             Divider()
             Button("Model Settings…", action: openSettings)
         } label: {
-            Label(current, systemImage: "cpu")
-                .labelStyle(.titleAndIcon)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(app.settings?.configured == true ? theme.ok : theme.warning)
+                    .frame(width: 8, height: 8)
+                Text(verbatim: current)
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(theme.text.opacity(0.85))
+            .padding(.leading, 8)
+            .padding(.trailing, 12)
+            .frame(height: 32)
+            .background(Capsule().fill(theme.surface))
+            .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("The model the next message is sent to")
+    }
+}
+
+/// The design's small control: a 32pt capsule on the surface colour with a
+/// hairline. `isOn` tints it with the primary colour, for a pane that is open.
+struct ZorpChipButtonStyle: ButtonStyle {
+    var isOn = false
+    @Environment(\.zorpTheme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.zorp(12))
+            .foregroundStyle(isOn ? (theme.isDark ? theme.soft : theme.primary) : theme.text.opacity(0.85))
+            .padding(.horizontal, 10)
+            .frame(minWidth: 32, minHeight: 32)
+            .background(Capsule().fill(isOn ? theme.primary.opacity(theme.isDark ? 0.2 : 0.12) : theme.surface))
+            .overlay(Capsule().strokeBorder(isOn ? theme.primary.opacity(0.45) : theme.border, lineWidth: 1))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .contentShape(Capsule())
+    }
+}
+
+/// A borderless menu or label drawn as a 32pt surface capsule with a
+/// border, the way pills sit in the title bar and the composer.
+private struct ZorpPillChrome: ViewModifier {
+    @Environment(\.zorpTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .font(.zorp(12))
+            .foregroundStyle(theme.text.opacity(0.85))
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Capsule().fill(theme.surface))
+            .overlay(Capsule().strokeBorder(theme.border, lineWidth: 1))
+    }
+}
+
+/// The ZORP wordmark at the head of the title bar.
+struct Wordmark: View {
+    @Environment(\.zorpTheme) private var theme
+
+    var body: some View {
+        Text("ZORP")
+            .font(.zorp(13, weight: .light))
+            .tracking(13 * 0.32)
+            .foregroundStyle(theme.muted)
+            .padding(.leading, 6)
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// The sidebar is always there in the design; it has no toggle in the bar.
+    func zorpHidesSidebarToggle() -> some View { toolbar(removing: .sidebarToggle) }
+
+    func zorpPill() -> some View { modifier(ZorpPillChrome()) }
+
+    /// The title stays the window's, for the Window menu and VoiceOver,
+    /// but the bar does not draw it.
+    @ViewBuilder
+    func zorpHidesToolbarTitle() -> some View {
+        if #available(macOS 15, *) {
+            toolbar(removing: .title)
+        } else {
+            self
+        }
+    }
+}
+
+/// The design's title bar over system split columns. SwiftUI makes the
+/// sidebar full height and lays the bar out from its trailing edge, which
+/// would push the wordmark off the traffic lights and centre the mode pill
+/// on the conversation rather than the window. So the columns start under
+/// the bar, the bar is one section, and a flexible space keeps the model,
+/// Skills and Files at the trailing edge. `token` changes whenever SwiftUI
+/// may have rebuilt the bar, so this runs again.
+private struct WindowChrome: NSViewRepresentable {
+    var token: AnyHashable
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { Self.apply(to: view.window) }
+    }
+
+    static func apply(to window: NSWindow?) {
+        guard let window else { return }
+        window.toolbarStyle = .unified
+        if let root = window.contentView { underBar(root) }
+        guard let toolbar = window.toolbar else { return }
+        while let i = toolbar.items.firstIndex(where: { $0 is NSTrackingSeparatorToolbarItem }) {
+            toolbar.removeItem(at: i)
+        }
+        if let centre = toolbar.items.firstIndex(where: { toolbar.centeredItemIdentifiers.contains($0.itemIdentifier) }),
+           centre + 1 < toolbar.items.count,
+           toolbar.items[centre + 1].itemIdentifier != .flexibleSpace {
+            toolbar.insertItem(withItemIdentifier: .flexibleSpace, at: centre + 1)
+        }
+    }
+
+    private static func underBar(_ view: NSView) {
+        if let split = view as? NSSplitView, let controller = split.delegate as? NSSplitViewController {
+            for item in controller.splitViewItems where item.allowsFullHeightLayout {
+                item.allowsFullHeightLayout = false
+            }
+        }
+        view.subviews.forEach(underBar)
+    }
+}
+
+extension ZorpTheme {
+    /// Lines between the frame and the content: a step softer than `border`.
+    var hairline: Color { border.opacity(0.75) }
+    /// A selected row or tab raised off the chrome.
+    var raised: Color { isDark ? text.opacity(0.06) : surface }
+    /// The ring around `raised`.
+    var raisedRing: Color { text.opacity(isDark ? 0.12 : 0.17) }
+    /// Secondary labels: counts, paths, timings. Quieter than `muted`.
+    var dim: Color { muted.opacity(0.8) }
+}
+
+extension ToolbarContent {
+    /// Items that draw their own capsule: on macOS 26 the toolbar would
+    /// otherwise put its glass capsule behind them, a pill in a pill.
+    @ToolbarContentBuilder
+    func zorpOwnBackground() -> some ToolbarContent {
+        if #available(macOS 26, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
     }
 }

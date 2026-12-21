@@ -85,16 +85,20 @@ struct BetterAnswerSheet: View {
     @Binding var text: String
     let onSave: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Better answer").font(.headline)
+            Text("Better answer").font(.zorp(15, weight: .semibold, relativeTo: .headline))
             Text("Write the answer you wanted. The next fine-tune round learns from it.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(theme.muted)
             TextEditor(text: $text)
-                .font(.body)
+                .font(.zorp(14))
+                .scrollContentBackground(.hidden)
                 .frame(minWidth: 480, minHeight: 220)
-                .border(Color.secondary.opacity(0.3))
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

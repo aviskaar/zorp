@@ -11,6 +11,9 @@ public struct FilesPane: View {
     @State private var selected: String?
     @State private var preview: Data?
     @State private var previewError: String?
+    /// Folders folded shut in the list.
+    @State private var collapsed: Set<String> = []
+    @Environment(\.zorpTheme) private var theme
 
     public init(app: AppState) {
         self.app = app
@@ -33,57 +36,94 @@ public struct FilesPane: View {
     }
 
     public var body: some View {
-        VSplitView {
-            List(selection: $selected) {
-                if listing.isEmpty {
-                    Text(app.workspace?.configured == true ? "No files yet" : "No workspace chosen")
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Text("Files").font(.zorp(13, weight: .semibold)).foregroundStyle(theme.text)
+                Spacer(minLength: 0)
+                if let root = app.workspace?.path {
+                    Text((root as NSString).lastPathComponent)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(theme.dim)
+                        .lineLimit(1)
                 }
-                ForEach(groups) { group in
-                    Section(group.folder.isEmpty ? "Workspace" : group.folder) {
-                        ForEach(group.files) { file in
-                            HStack {
-                                Image(systemName: Self.symbol(for: file.path))
-                                Text((file.path as NSString).lastPathComponent).lineLimit(1)
-                                Spacer()
-                                Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                            .tag(file.path)
-                            .help(file.path)
-                        }
-                    }
+                Button { Task { await load() } } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 22, height: 22).contentShape(Rectangle())
                 }
-                if truncated {
-                    Text("The list was capped by the server.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(minHeight: 140)
-
-            Group {
-                if let selected, let preview {
-                    FilePreview(path: selected, data: preview)
-                } else if let previewError {
-                    Text(previewError).foregroundStyle(.secondary).padding()
-                } else {
-                    Text("Pick a file to preview").foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                    .help("List the workspace again")
+                .accessibilityLabel("Refresh")
+                .help("List the workspace again")
                 Button {
                     if let selected, let root = app.workspace?.path {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root).appendingPathComponent(selected)])
                     }
-                } label: { Label("Show in Finder", systemImage: "folder") }
-                    .disabled(selected == nil)
-                    .help("Show the selected file in Finder")
+                } label: {
+                    Image(systemName: "folder").frame(width: 22, height: 22).contentShape(Rectangle())
+                }
+                .disabled(selected == nil)
+                .accessibilityLabel("Show in Finder")
+                .help("Show the selected file in Finder")
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(theme.dim)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if listing.isEmpty {
+                        Text(app.workspace?.configured == true ? "No files yet" : "No workspace chosen")
+                            .font(.zorp(12)).foregroundStyle(theme.dim).padding(.horizontal, 8)
+                    }
+                    ForEach(groups) { group in
+                        let open = !collapsed.contains(group.folder)
+                        if !group.folder.isEmpty {
+                            Button {
+                                if open { collapsed.insert(group.folder) } else { collapsed.remove(group.folder) }
+                            } label: {
+                                Text(verbatim: "\(open ? "▾" : "▸") \(group.folder)")
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(group.folder)
+                        }
+                        if open {
+                            ForEach(group.files) { file in
+                                fileRow(file, indent: group.folder.isEmpty ? 8 : 22)
+                            }
+                        }
+                    }
+                    if truncated {
+                        Text("The list was capped by the server.").font(.zorp(11)).foregroundStyle(theme.dim).padding(8)
+                    }
+                }
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(theme.text.opacity(0.78))
+            }
+            .scrollIndicators(.never)
+            .frame(minHeight: 120)
+
+            if selected != nil {
+                Group {
+                    if let selected, let preview {
+                        FilePreview(path: selected, data: preview)
+                    } else if let previewError {
+                        Text(previewError).font(.zorp(12)).foregroundStyle(theme.dim).padding(12)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.bg)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.hairline, lineWidth: 1))
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 16)
+        .background(theme.chrome)
         .task(id: app.filesGeneration) {
             await load()
             if let path = app.fileToOpen {
@@ -92,6 +132,31 @@ public struct FilesPane: View {
             }
         }
         .onChange(of: selected) { Task { await open() } }
+    }
+
+    /// A file: accent-tinted when it is the one previewed.
+    private func fileRow(_ file: Artifact, indent: CGFloat) -> some View {
+        let isSelected = selected == file.path
+        return Button {
+            selected = file.path
+        } label: {
+            HStack(spacing: 6) {
+                Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(isSelected ? theme.ok : theme.dim)
+            }
+            .foregroundStyle(isSelected ? theme.accent : theme.text.opacity(0.78))
+            .padding(.leading, indent)
+            .padding(.trailing, 8)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isSelected ? theme.accent.opacity(0.14) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(file.path)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func load() async {
@@ -117,22 +182,12 @@ public struct FilesPane: View {
             previewError = error.localizedDescription
         }
     }
-
-    static func symbol(for path: String) -> String {
-        switch (path as NSString).pathExtension.lowercased() {
-        case "html", "htm": return "globe"
-        case "svg", "png", "jpg", "jpeg", "gif", "webp": return "photo"
-        case "pdf": return "doc.richtext"
-        case "md", "markdown", "txt": return "doc.text"
-        case "csv", "tsv", "json": return "tablecells"
-        default: return "doc"
-        }
-    }
 }
 
 struct FilePreview: View {
     let path: String
     let data: Data
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         let ext = (path as NSString).pathExtension.lowercased()
@@ -145,7 +200,7 @@ struct FilePreview: View {
             if let image = NSImage(data: data) {
                 ScrollView([.horizontal, .vertical]) { Image(nsImage: image) }
             } else {
-                Text("Could not read this image.").foregroundStyle(.secondary)
+                Text("Could not read this image.").foregroundStyle(theme.muted)
             }
         case "pdf":
             PDFPreview(data: data)
@@ -153,15 +208,51 @@ struct FilePreview: View {
             ScrollView {
                 MarkdownView(String(decoding: data, as: UTF8.self)).padding()
             }
+        case "diff", "patch":
+            ScrollView([.horizontal, .vertical]) {
+                Text(Self.tintedDiff(String(decoding: data.prefix(2_000_000), as: UTF8.self), theme: theme))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(theme.text)
+                    .lineSpacing(4)
+                    .fixedSize()
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         default:
             ScrollView([.horizontal, .vertical]) {
                 Text(String(decoding: data.prefix(2_000_000), as: UTF8.self))
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(theme.text)
+                    .lineSpacing(4)
+                    .fixedSize()
                     .textSelection(.enabled)
-                    .padding()
+                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+extension FilePreview {
+    /// A unified diff with added lines tinted `ok` and removed lines tinted
+    /// `danger`. One attributed string, not a view per line.
+    static func tintedDiff(_ text: String, theme: ZorpTheme) -> AttributedString {
+        var out = AttributedString()
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var run = AttributedString(String(line) + "\n")
+            if line.hasPrefix("+"), !line.hasPrefix("+++") {
+                run.foregroundColor = theme.ok
+                run.backgroundColor = theme.ok.opacity(0.12)
+            } else if line.hasPrefix("-"), !line.hasPrefix("---") {
+                run.foregroundColor = theme.danger
+                run.backgroundColor = theme.danger.opacity(0.12)
+            } else if line.hasPrefix("@@") {
+                run.foregroundColor = theme.muted
+            }
+            out += run
+        }
+        return out
     }
 }
 

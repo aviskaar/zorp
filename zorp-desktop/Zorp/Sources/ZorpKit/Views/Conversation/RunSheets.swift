@@ -5,6 +5,7 @@ import SwiftUI
 /// tell one reviewer the answer it wanted.
 struct PanelSheet: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     var session: SessionViewModel
     @Binding var isPresented: Bool
     @State private var lenses: [PanelLens] = []
@@ -15,14 +16,16 @@ struct PanelSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Review Panel").font(.title2)
+            Text("Review Panel").font(.zorp(20, weight: .semibold, relativeTo: .title2))
             Text("Each reviewer reads the material from one angle, with read-only tools, and none sees what the others said. Agreement is counted afterwards.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(theme.muted)
             TextField("What is under review", text: $label)
             TextEditor(text: $material)
                 .font(.system(.callout, design: .monospaced))
                 .frame(minHeight: 160)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
             Text("Lenses").font(.headline)
             if lenses.isEmpty {
                 ProgressView().controlSize(.small)
@@ -36,7 +39,7 @@ struct PanelSheet: View {
                         ) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(lens.name).bold()
-                                Text(lens.instruction).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                                Text(lens.instruction).font(.caption).foregroundStyle(theme.muted).lineLimit(3)
                             }
                         }
                         .toggleStyle(.checkbox)
@@ -44,7 +47,7 @@ struct PanelSheet: View {
                 }
             }
             .frame(maxHeight: 200)
-            if let error { Text(error).foregroundStyle(.red).font(.caption) }
+            if let error { Text(error).foregroundStyle(theme.danger).font(.caption) }
             HStack {
                 Spacer()
                 Button("Cancel") { isPresented = false }
@@ -54,7 +57,7 @@ struct PanelSheet: View {
                     isPresented = false
                     Task { await session.startPanel(label: label, body: body, lenses: Array(chosen)) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(ZorpPrimaryButtonStyle())
                 .keyboardShortcut(.return, modifiers: [.command])
             }
         }
@@ -77,6 +80,7 @@ struct PanelSheet: View {
 /// threshold, then a write-up audited against what the attempts recorded.
 struct InvestigateSheet: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
     var session: SessionViewModel
     @State var question: String
     @Binding var isPresented: Bool
@@ -103,9 +107,9 @@ struct InvestigateSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Investigate", systemImage: "bolt.fill").font(.title2)
+            Label("Investigate", systemImage: "bolt.fill").font(.zorp(20, weight: .semibold, relativeTo: .title2))
             Text("Runs attempts at the question, each recorded with the conditions it ran under, then writes the track up. A track its own kill threshold rejects gets no write-up.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(theme.muted)
             TextField("Question", text: $question, axis: .vertical)
                 .lineLimit(2...5)
             Toggle("Pre-register a metric and kill threshold", isOn: $preregister)
@@ -129,16 +133,16 @@ struct InvestigateSheet: View {
                     }
                 }
                 Text("This is committed before the first attempt and cannot be changed afterwards. Leave it off to use what is already on file for this question, or to let the model propose one.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(theme.muted)
             }
             Toggle("Ask me at each research checkpoint", isOn: $askAtCheckpoints)
             Text("Off approves checkpoints automatically. Rejecting one kills the track and is recorded.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(theme.muted)
             if let forecasting = app.investigate?.forecasting {
                 Text(forecasting
                     ? "Forecasting is on: each attempt records an expectation before it runs."
                     : "Forecasting is off, so attempts record no expectation. Set ZORP_FORECAST to turn it on.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(theme.muted)
             }
             Spacer()
             HStack {
@@ -151,7 +155,7 @@ struct InvestigateSheet: View {
                     onStart()
                     Task { await session.startInvestigate(question: q, prereg: prereg, askAtCheckpoints: askAtCheckpoints) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(ZorpPrimaryButtonStyle())
                 .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (preregister && prereg == nil))
                 .keyboardShortcut(.return, modifiers: [.command])
             }
