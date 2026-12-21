@@ -74,7 +74,7 @@ fn now() -> i64 {
 /// the search index's delete: a server without the feature still has the
 /// file if an earlier build made one, and `GET /api/data` lists it.
 pub async fn delete_index(State(state): State<AppState>) -> Response {
-    if state.code_index.running() {
+    if state.code_index.running() || state.code_search.running() {
         return (
             StatusCode::CONFLICT,
             "an index is being built; delete it once that finishes",
@@ -150,6 +150,15 @@ mod handlers {
         absent()
     }
     pub async fn symbol_diagrams() -> Response {
+        absent()
+    }
+    pub async fn search() -> Response {
+        absent()
+    }
+    pub async fn start_search_index() -> Response {
+        absent()
+    }
+    pub async fn search_status() -> Response {
         absent()
     }
 }
@@ -666,6 +675,215 @@ mod handlers {
             "unresolved": e.unresolved,
             "example": e.example.as_ref().map(|(path, line)| json!({"path": path, "line": line})),
         })
+    }
+
+    // ---------------------------------------------------- semantic search (#369)
+
+    #[derive(Deserialize)]
+    pub struct SearchQuery {
+        q: Option<String>,
+        limit: Option<usize>,
+    }
+
+    /// Searching by meaning returns places, never structure: every row says
+    /// so, so a page cannot present a similarity as a call.
+    const SEARCH_NOTE: &str = "ranked by embedding similarity computed on this machine; \
+         places to look, not facts about what calls what";
+    const NOT_BUILT: &str = "this workspace has no semantic index yet; build it from the Code view";
+
+    /// The embedder, from the environment, refused unless it is on this
+    /// machine. Asked for before anything is created or sent.
+    fn embedder() -> Result<zorp_code_search::OllamaEmbedder, Response> {
+        zorp_code_search::OllamaEmbedder::from_env()
+            .map_err(|e| refuse(StatusCode::CONFLICT, e.to_string()))
+    }
+
+    pub async fn start_search_index(State(state): State<AppState>) -> Response {
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let db = zorp_agent::state::code_search_index_path();
+        if let Err(e) = zorp_code_intel::check_location(&db, &root) {
+            return refuse(StatusCode::CONFLICT, e.to_string());
+        }
+        let embedder = match embedder() {
+            Ok(e) => e,
+            Err(r) => return r,
+        };
+        // The units come from the code index, which a person builds first.
+        if !zorp_agent::state::code_index_path().exists() {
+            return refuse(StatusCode::NOT_FOUND, NOT_INDEXED);
+        }
+        if state.code_index.running() {
+            return refuse(
+                StatusCode::CONFLICT,
+                "the code index is being built; build the semantic index once that finishes",
+            );
+        }
+        {
+            let mut job = state.code_search.state.lock().unwrap();
+            if job.running {
+                return refuse(
+                    StatusCode::CONFLICT,
+                    "a semantic index is already being built",
+                );
+            }
+            job.running = true;
+            job.root = Some(root.display().to_string());
+            job.seen = 0;
+            job.indexed = 0;
+        }
+        let job = state.code_search.clone();
+        let root_text = root.display().to_string();
+        let started_root = root_text.clone();
+        tokio::task::spawn_blocking(move || {
+            let outcome = (|| -> Result<zorp_code_search::Report, String> {
+                let code = open().map_err(|_| NOT_INDEXED.to_string())?;
+                if code.status(&root).map_err(|e| e.to_string())?.is_none() {
+                    return Err(NOT_INDEXED.to_string());
+                }
+                if let Some(dir) = db.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                let mut index =
+                    zorp_code_search::SemanticIndex::open(&db).map_err(|e| e.to_string())?;
+                index
+                    .refresh(&code, &root, &embedder, |p| {
+                        let mut s = job.state.lock().unwrap();
+                        s.seen = p.total;
+                        s.indexed = p.done;
+                    })
+                    .map_err(|e| e.to_string())
+            })();
+            let mut s = job.state.lock().unwrap();
+            s.running = false;
+            s.last = Some(match outcome {
+                Ok(r) => Last {
+                    root: root_text,
+                    finished_at: now(),
+                    report: Some(json!({
+                        "units": r.units,
+                        "embedded": r.embedded,
+                        "unchanged": r.unchanged,
+                        "removed": r.removed,
+                        "stale": r.stale,
+                    })),
+                    error: None,
+                },
+                Err(e) => Last {
+                    root: root_text,
+                    finished_at: now(),
+                    report: None,
+                    error: Some(e),
+                },
+            });
+        });
+        (
+            StatusCode::ACCEPTED,
+            axum::Json(json!({"started": true, "root": started_root})),
+        )
+            .into_response()
+    }
+
+    pub async fn search_status(State(state): State<AppState>) -> Response {
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let job = state.code_search.state.lock().unwrap().clone();
+        let root_text = root.display().to_string();
+        let index = tokio::task::spawn_blocking(move || {
+            let db = zorp_agent::state::code_search_index_path();
+            if !db.exists() {
+                return Ok::<_, String>(None);
+            }
+            let index = zorp_code_search::SemanticIndex::open(&db).map_err(|e| e.to_string())?;
+            index.status(&root).map_err(|e| e.to_string())
+        })
+        .await;
+        let (index, error) = match index {
+            Ok(Ok(Some(s))) => (
+                json!({"units": s.units, "embedder": s.embedder, "refreshed_at": s.refreshed_at}),
+                None,
+            ),
+            Ok(Ok(None)) => (Value::Null, None),
+            Ok(Err(e)) => (Value::Null, Some(e)),
+            Err(e) => (Value::Null, Some(e.to_string())),
+        };
+        let last = job.last.as_ref().filter(|l| l.root == root_text);
+        axum::Json(json!({
+            "workspace": root_text,
+            "running": job.running,
+            "running_root": if job.running { job.root.clone() } else { None },
+            "progress": {"done": job.indexed, "total": job.seen},
+            "last": last.map(|l| json!({
+                "finished_at": l.finished_at,
+                "report": l.report,
+                "error": l.error,
+            })),
+            "index": index,
+            "error": error,
+        }))
+        .into_response()
+    }
+
+    pub async fn search(State(state): State<AppState>, Query(q): Query<SearchQuery>) -> Response {
+        let query = q.q.unwrap_or_default().trim().to_string();
+        if query.is_empty() {
+            return refuse(StatusCode::BAD_REQUEST, "no query given");
+        }
+        if query.chars().count() > 500 {
+            return refuse(StatusCode::BAD_REQUEST, "the query is over 500 characters");
+        }
+        let limit = q.limit.unwrap_or(20).clamp(1, zorp_code_search::MAX_HITS);
+        let root = match root(&state) {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let embedder = match embedder() {
+            Ok(e) => e,
+            Err(r) => return r,
+        };
+        let outcome = tokio::task::spawn_blocking(move || -> Result<Value, Response> {
+            let db = zorp_agent::state::code_search_index_path();
+            if !db.exists() {
+                return Err(refuse(StatusCode::NOT_FOUND, NOT_BUILT));
+            }
+            let index = zorp_code_search::SemanticIndex::open(&db).map_err(internal)?;
+            if index.status(&root).map_err(internal)?.is_none() {
+                return Err(refuse(StatusCode::NOT_FOUND, NOT_BUILT));
+            }
+            let hits = index
+                .search(&root, &query, &embedder, limit)
+                .map_err(|e| match e {
+                    zorp_code_search::Error::Embed(e) => {
+                        refuse(StatusCode::SERVICE_UNAVAILABLE, e.to_string())
+                    }
+                    zorp_code_search::Error::OtherModel { .. } => {
+                        refuse(StatusCode::CONFLICT, e.to_string())
+                    }
+                    e => internal(e),
+                })?;
+            Ok(json!({
+                "note": SEARCH_NOTE,
+                "rows": hits.iter().map(|h| json!({
+                    "kind": h.kind.as_str(),
+                    "path": h.path,
+                    "start_line": h.start_line,
+                    "end_line": h.end_line,
+                    "title": h.title,
+                    "symbol_id": h.symbol_id,
+                    "score": h.score,
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await;
+        match outcome {
+            Ok(Ok(v)) => axum::Json(v).into_response(),
+            Ok(Err(r)) => r,
+            Err(e) => internal(e),
+        }
     }
 
     pub async fn diagrams(State(state): State<AppState>) -> Response {

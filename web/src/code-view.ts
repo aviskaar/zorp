@@ -33,6 +33,8 @@ import type {
   CodeIndexStatus,
   CodeLink,
   CodeLinks,
+  CodeSearchResult,
+  CodeSearchStatus,
   CodeSource,
   CodeSymbol,
   Explanation,
@@ -51,6 +53,9 @@ export interface CodeApi {
   getCodeDiagramMentions(id: string): Promise<CodeDiagramMentions>;
   getExplainTarget(): Promise<ExplainTarget>;
   explainSymbol(id: string): Promise<Explanation>;
+  startCodeSearchIndex(): Promise<void>;
+  getCodeSearchStatus(): Promise<CodeSearchStatus>;
+  searchCode(query: string): Promise<CodeSearchResult>;
 }
 
 /** Why code could not settle a link, in words a reader can act on. */
@@ -265,6 +270,44 @@ export function impactSection(
   return section;
 }
 
+/**
+ * What semantic search found. Each row is a place to look, ranked by how
+ * close its embedding is to the query, and the list says so above it: a
+ * similarity is not a call, an import or any other link code settled.
+ */
+export function searchResults(
+  doc: Document,
+  result: CodeSearchResult,
+  go: (path: string, line: number, mark: { start: number; end: number }) => void,
+): HTMLElement {
+  const box = el(doc, "section", "code-search-results");
+  box.dataset.authoredBy = "code";
+  box.append(el(doc, "p", "code-note", `Similar places: ${result.note}.`));
+  if (result.rows.length === 0) {
+    box.append(el(doc, "p", "code-empty", "Nothing in the index is close to that."));
+    return box;
+  }
+  const list = el(doc, "ul", "code-search-list");
+  for (const hit of result.rows) {
+    const item = el(doc, "li", "code-search-hit");
+    const button = el(doc, "button", "code-link-go");
+    button.type = "button";
+    button.append(
+      el(doc, "span", "code-symbol-kind", hit.kind === "doc" ? "doc" : "code"),
+      el(doc, "span", "code-symbol-name", hit.title),
+      el(doc, "span", "code-link-where", `${hit.path}:${hit.start_line}-${hit.end_line}`),
+      el(doc, "span", "code-search-score", `similarity ${hit.score.toFixed(2)}`),
+    );
+    button.addEventListener("click", () =>
+      go(hit.path, hit.start_line, { start: hit.start_line, end: hit.end_line }),
+    );
+    item.append(button);
+    list.append(item);
+  }
+  box.append(list);
+  return box;
+}
+
 /** The model's reading, labelled as model text wherever it goes. */
 export function readingView(doc: Document, explanation: Explanation): HTMLElement {
   const box = el(doc, "section", "code-reading");
@@ -304,6 +347,11 @@ export class CodeView {
   private readonly symbols: HTMLElement;
   private readonly panel: HTMLElement;
   private readonly indexButton: HTMLButtonElement;
+  private readonly searchBox: HTMLElement;
+  private readonly searchInput: HTMLInputElement;
+  private readonly searchBuild: HTMLButtonElement;
+  private readonly searchStatus: HTMLElement;
+  private readonly searchOut: HTMLElement;
   private openPath: string | null = null;
   private readonly doc: Document;
   private readonly api: CodeApi;
@@ -326,6 +374,28 @@ export class CodeView {
     this.status = el(doc, "p", "code-status");
     this.status.setAttribute("aria-live", "polite");
     header.append(this.indexButton, this.status);
+    // Semantic search: its own strip, its own button. Nothing here runs
+    // until a person presses Build or Search.
+    this.searchBox = el(doc, "form", "code-search");
+    this.searchBox.setAttribute("role", "search");
+    this.searchInput = el(doc, "input", "code-search-input");
+    this.searchInput.type = "search";
+    this.searchInput.maxLength = 500;
+    this.searchInput.placeholder = "Search by meaning";
+    this.searchInput.setAttribute("aria-label", "Search the code by meaning");
+    const go = el(doc, "button", "model-btn code-search-btn", "Search");
+    go.type = "submit";
+    this.searchBuild = el(doc, "button", "model-btn code-search-build", "Build search index");
+    this.searchBuild.type = "button";
+    this.searchBuild.addEventListener("click", () => void this.buildSearch());
+    this.searchStatus = el(doc, "p", "code-status code-search-status");
+    this.searchStatus.setAttribute("aria-live", "polite");
+    this.searchOut = el(doc, "div", "code-search-out");
+    this.searchBox.append(this.searchInput, go, this.searchBuild, this.searchStatus);
+    this.searchBox.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void this.search();
+    });
     const body = el(doc, "div", "code-body");
     this.tree = el(doc, "nav", "code-tree");
     this.tree.setAttribute("aria-label", "Indexed files");
@@ -333,7 +403,7 @@ export class CodeView {
     this.symbols = el(doc, "div", "code-symbols");
     this.panel = el(doc, "aside", "code-panel");
     body.append(this.tree, this.viewer, this.symbols, this.panel);
-    this.root.append(header, body);
+    this.root.append(header, this.searchBox, this.searchOut, body);
   }
 
   private say(text: string): void {
@@ -375,6 +445,55 @@ export class CodeView {
     } catch (error) {
       this.say(message(error));
       this.indexButton.disabled = false;
+    }
+  }
+
+  /** A person pressed Build search index. */
+  async buildSearch(): Promise<void> {
+    this.searchBuild.disabled = true;
+    try {
+      await this.api.startCodeSearchIndex();
+      this.searchStatus.textContent =
+        "Building the search index on this machine. Only changed pieces are embedded again.";
+      await this.watchSearch();
+    } catch (error) {
+      this.searchStatus.textContent = message(error);
+    } finally {
+      this.searchBuild.disabled = false;
+    }
+  }
+
+  /** Read the search index's status until its build finishes. */
+  private async watchSearch(): Promise<void> {
+    for (;;) {
+      const s = await this.api.getCodeSearchStatus();
+      if (s.running) {
+        this.searchStatus.textContent = `Embedding ${s.progress.done} of ${s.progress.total} pieces.`;
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      if (s.last?.error) {
+        this.searchStatus.textContent = `The search index was not built: ${s.last.error}`;
+      } else if (s.index) {
+        this.searchStatus.textContent = `${s.index.units} pieces embedded with ${s.index.embedder}.`;
+      }
+      return;
+    }
+  }
+
+  /** A person pressed Search. */
+  async search(): Promise<void> {
+    const query = this.searchInput.value.trim();
+    if (!query) {
+      return;
+    }
+    try {
+      const result = await this.api.searchCode(query);
+      const go = (path: string, line: number, mark: { start: number; end: number }) =>
+        void this.openFile(path, line, mark);
+      this.searchOut.replaceChildren(searchResults(this.doc, result, go));
+    } catch (error) {
+      this.searchOut.replaceChildren(el(this.doc, "p", "code-error", message(error)));
     }
   }
 

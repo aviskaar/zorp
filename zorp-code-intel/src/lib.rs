@@ -32,6 +32,7 @@ mod facts;
 mod link;
 mod resolve;
 mod schema;
+mod units;
 mod walk;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -47,6 +48,7 @@ pub use diagrams::{
 pub use extract::Language;
 pub use facts::{CachedReading, Facts, FACT_IMPACT_DEPTH, FACT_LINKS, FACT_SOURCE_LINES};
 pub use link::{Strength as LinkStrength, TargetKind as LinkTarget};
+pub use units::{Unit, UnitKind, Units, MAX_UNIT_CHARS, MAX_UNIT_LINES};
 
 /// Files over this size are skipped and recorded, never parsed.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
