@@ -5,6 +5,7 @@ pub mod active_skills;
 mod agent;
 pub mod agents;
 mod approval;
+pub mod assistant;
 mod blocks;
 mod capsule;
 mod chat;

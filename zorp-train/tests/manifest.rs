@@ -15,6 +15,9 @@ fn fine_tune_config_round_trips_and_requires_a_dataset() {
         iters: 200,
         lora_layers: 8,
         checkpoint_every_steps: 50,
+        val_dataset_path: String::new(),
+        max_seq_length: 8192,
+        grad_checkpoint: true,
     };
     let json = serde_json::to_string(&config).unwrap();
     let back: FineTuneJobConfig = serde_json::from_str(&json).unwrap();
@@ -25,6 +28,23 @@ fn fine_tune_config_round_trips_and_requires_a_dataset() {
         r#"{"run_id":"x","method":"lora","base_model":"m","learning_rate":1e-5,"batch_size":1,"iters":1,"lora_layers":1,"checkpoint_every_steps":1}"#
     )
     .is_err());
+}
+
+/// A job written before these three keys existed still loads.
+#[test]
+fn fine_tune_config_without_the_new_keys_gets_defaults() {
+    let config: FineTuneJobConfig = serde_json::from_str(
+        r#"{"run_id":"x","method":"lora","base_model":"m","dataset_path":"/d","learning_rate":1e-5,"batch_size":1,"iters":1,"lora_layers":1,"checkpoint_every_steps":1}"#,
+    )
+    .expect("deserialize");
+    assert_eq!(
+        (
+            config.val_dataset_path.as_str(),
+            config.max_seq_length,
+            config.grad_checkpoint
+        ),
+        ("", 8192, true)
+    );
 }
 
 #[test]
@@ -98,6 +118,13 @@ fn test_training_job_config_serde() {
         sample_every_steps: 100,
         tokenizer_dir: None,
         dataset_path: None,
+        resume_from: None,
+        token_cache: None,
+        init_from: None,
+        seq_len: None,
+        grad_clip: None,
+        seed: None,
+        cache_limit_gb: None,
     };
     let serialized = serde_json::to_string(&config).expect("serialize config");
     let deserialized: TrainingJobConfig =
@@ -113,6 +140,9 @@ fn test_checkpoint_metadata_serde() {
         loss: 2.45,
         checkpoint_dir: "/checkpoints/step-500".to_string(),
         created_at_iso: "2026-09-14T20:00:00Z".to_string(),
+        kind: "pretrain".to_string(),
+        base_model: None,
+        can_chat: false,
     };
     let serialized = serde_json::to_string(&meta).expect("serialize metadata");
     let deserialized: CheckpointMetadata =
@@ -130,6 +160,9 @@ fn test_train_event_serde() {
         tok_per_sec: 1250.5,
         memory_gb: 14.2,
         eta_seconds: 3600,
+        val_loss: None,
+        peak_memory_gb: None,
+        cache_memory_gb: None,
     };
     let serialized = serde_json::to_string(&event).expect("serialize event");
     assert!(serialized.contains("\"type\":\"step\""));
@@ -146,7 +179,7 @@ fn test_train_event_serde() {
 fn an_init_event_carries_what_the_run_trained_on() {
     let on_corpus: TrainEvent = serde_json::from_str(
         r#"{"type":"init","parameters":5476352,"device":"Apple Metal","memory_total_gb":0.02,
-             "data":"corpus","corpus_tokens":818184,"dropped_tokens":109804}"#,
+             "data":"corpus","corpus_tokens":818184,"dropped_tokens":109804,"mlx_lm_version":"0.32.3"}"#,
     )
     .expect("deserialize init");
     assert_eq!(
@@ -158,6 +191,12 @@ fn an_init_event_carries_what_the_run_trained_on() {
             data: Some("corpus".to_string()),
             corpus_tokens: 818_184,
             dropped_tokens: 109_804,
+            mlx_lm_version: Some("0.32.3".to_string()),
+            val_tokens: 0,
+            encode_seconds: None,
+            token_cache_hit: None,
+            resumed_from_step: None,
+            resumed_from: None,
         }
     );
 
@@ -187,4 +226,179 @@ fn an_init_event_carries_what_the_run_trained_on() {
         }
         other => panic!("expected an init event, got {other:?}"),
     }
+}
+
+/// The fine-tune script reports validation loss as its own event. An event
+/// the enum does not name is dropped by the supervisor without a word.
+#[test]
+fn a_validation_loss_event_is_kept() {
+    let event: TrainEvent =
+        serde_json::from_str(r#"{"type":"val","step":200,"loss":0.5}"#).expect("deserialize val");
+    assert_eq!(
+        event,
+        TrainEvent::Val {
+            step: 200,
+            loss: 0.5
+        }
+    );
+}
+/// The validation loss rides on step events that evaluated it. Like the
+/// corpus report above, a field the enum does not name is dropped in
+/// silence by serde, so this pins it, and pins that a step that did not
+/// evaluate reads as no validation loss rather than zero.
+#[test]
+fn a_step_event_carries_the_validation_loss_when_one_was_measured() {
+    let measured: TrainEvent = serde_json::from_str(
+        r#"{"type":"step","step":200,"loss":4.1,"lr":0.0003,"tokens":409600,"tok_per_sec":9000.0,
+             "memory_gb":2.0,"eta_seconds":60,"val_loss":4.3}"#,
+    )
+    .expect("deserialize step");
+    match measured {
+        TrainEvent::Step { val_loss, .. } => assert_eq!(val_loss, Some(4.3)),
+        other => panic!("expected a step event, got {other:?}"),
+    }
+    let unmeasured: TrainEvent = serde_json::from_str(
+        r#"{"type":"step","step":10,"loss":9.0,"lr":0.0,"tokens":20480,"tok_per_sec":9000.0,
+             "memory_gb":2.0,"eta_seconds":600}"#,
+    )
+    .expect("deserialize step");
+    match unmeasured {
+        TrainEvent::Step { val_loss, .. } => {
+            assert_eq!(val_loss, None, "absent must not read as zero")
+        }
+        other => panic!("expected a step event, got {other:?}"),
+    }
+    let init: TrainEvent = serde_json::from_str(
+        r#"{"type":"init","parameters":1,"device":"Apple Metal","memory_total_gb":1.0,
+             "data":"corpus","corpus_tokens":990,"dropped_tokens":0,"val_tokens":10}"#,
+    )
+    .expect("deserialize init");
+    match init {
+        TrainEvent::Init { val_tokens, .. } => assert_eq!(val_tokens, 10),
+        other => panic!("expected an init event, got {other:?}"),
+    }
+}
+
+/// Peak and cached memory ride on step events. `memory_gb` alone reported
+/// 0.28 GB for a run whose process held 11 GB, so a reader sizing a machine
+/// from it would be off by forty times. Pins the fields and that absent is
+/// not zero.
+#[test]
+fn a_step_event_carries_peak_and_cached_memory() {
+    let step: TrainEvent = serde_json::from_str(
+        r#"{"type":"step","step":10,"loss":9.0,"lr":0.0,"tokens":20480,"tok_per_sec":9000.0,
+             "memory_gb":0.28,"eta_seconds":600,"peak_memory_gb":2.1,"cache_memory_gb":8.9}"#,
+    )
+    .expect("deserialize step");
+    match step {
+        TrainEvent::Step {
+            peak_memory_gb,
+            cache_memory_gb,
+            ..
+        } => {
+            assert_eq!(peak_memory_gb, Some(2.1));
+            assert_eq!(cache_memory_gb, Some(8.9));
+        }
+        other => panic!("expected a step event, got {other:?}"),
+    }
+    let old: TrainEvent = serde_json::from_str(
+        r#"{"type":"step","step":10,"loss":9.0,"lr":0.0,"tokens":20480,"tok_per_sec":9000.0,
+             "memory_gb":0.28,"eta_seconds":600}"#,
+    )
+    .expect("deserialize step");
+    match old {
+        TrainEvent::Step { peak_memory_gb, .. } => {
+            assert_eq!(peak_memory_gb, None, "absent must not read as zero")
+        }
+        other => panic!("expected a step event, got {other:?}"),
+    }
+}
+
+/// A job config saved before resume existed has neither field, and must
+/// still parse as a fresh run rather than fail or invent a checkpoint.
+#[test]
+fn a_job_config_without_resume_fields_is_a_fresh_run() {
+    let old: TrainingJobConfig = serde_json::from_str(
+        r#"{"run_id":"r","dataset_id":"d","tokenizer_name":"t","recipe_name":"q",
+             "batch_size":4,"gradient_accumulation_steps":1,"learning_rate":0.001,
+             "warmup_steps":10,"max_tokens":100,"checkpoint_every_steps":10,
+             "sample_every_steps":10}"#,
+    )
+    .expect("deserialize an old job config");
+    assert_eq!(old.resume_from, None);
+    assert_eq!(old.token_cache, None);
+    let written = serde_json::to_string(&old).unwrap();
+    assert!(
+        !written.contains("resume_from") && !written.contains("token_cache"),
+        "absent fields were written back: {written}"
+    );
+}
+
+/// The init event of a resumed run says where it carried on from. Without
+/// the fields on the enum serde would drop them in silence, and a resumed
+/// run would read on the page as a fresh one starting at the resumed step.
+#[test]
+fn an_init_event_says_whether_the_run_was_resumed() {
+    // The init line a real resumed run printed, trimmed of nothing.
+    let resumed: TrainEvent = serde_json::from_str(
+        r#"{"type":"init","parameters":42219520,"device":"Apple Metal","memory_total_gb":0.16,
+             "data":"corpus","corpus_tokens":1004147221,"dropped_tokens":0,"val_tokens":5045965,
+             "encode_seconds":3.1,"token_cache_hit":true,"resumed_from_step":2000,
+             "resumed_from":"/runs/zorp-pt-40m/step_2000"}"#,
+    )
+    .expect("deserialize init");
+    match resumed {
+        TrainEvent::Init {
+            resumed_from_step,
+            resumed_from,
+            token_cache_hit,
+            encode_seconds,
+            ..
+        } => {
+            assert_eq!(resumed_from_step, Some(2000));
+            assert_eq!(resumed_from.as_deref(), Some("/runs/zorp-pt-40m/step_2000"));
+            assert_eq!(token_cache_hit, Some(true));
+            assert_eq!(encode_seconds, Some(3.1));
+        }
+        other => panic!("expected an init event, got {other:?}"),
+    }
+
+    let fresh: TrainEvent = serde_json::from_str(
+        r#"{"type":"init","parameters":1,"device":"Apple Metal","memory_total_gb":0.0,
+             "data":"corpus","corpus_tokens":10,"dropped_tokens":0}"#,
+    )
+    .expect("deserialize init");
+    match fresh {
+        TrainEvent::Init {
+            resumed_from_step,
+            token_cache_hit,
+            ..
+        } => {
+            assert_eq!(
+                resumed_from_step, None,
+                "a fresh run must not read as resumed"
+            );
+            assert_eq!(token_cache_hit, None, "unreported must not read as a miss");
+        }
+        other => panic!("expected an init event, got {other:?}"),
+    }
+}
+
+/// A listing saved before fine-tunes were listed has no `kind`, and is a
+/// pretraining checkpoint rather than a parse error.
+#[test]
+fn checkpoint_metadata_without_kind_is_pretrain() {
+    let meta: CheckpointMetadata = serde_json::from_str(
+        r#"{"run_id":"r","step":1,"loss":1.0,"checkpoint_dir":"/c","created_at_iso":"t"}"#,
+    )
+    .unwrap();
+    assert_eq!(meta.kind, "pretrain");
+    assert_eq!(meta.base_model, None);
+}
+
+#[test]
+fn a_done_event_is_kept() {
+    let event: TrainEvent = serde_json::from_str(r#"{"type":"done"}"#).unwrap();
+    assert_eq!(event, TrainEvent::Done);
+    assert_eq!(serde_json::to_string(&event).unwrap(), r#"{"type":"done"}"#);
 }

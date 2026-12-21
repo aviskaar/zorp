@@ -1,8 +1,6 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
@@ -10,6 +8,18 @@ use crate::environment::TrainingEnvironment;
 use crate::manifest::CheckpointMetadata;
 
 const MLX_SERVE_PY: &str = include_str!("../python/mlx_serve.py");
+const MLX_SERVE_LORA_PY: &str = include_str!("../python/mlx_serve_lora.py");
+/// The model class a pretraining checkpoint was trained with, written beside
+/// mlx_serve.py so the server builds the same model.
+const MLX_TRAIN_PY: &str = include_str!("../python/mlx_train.py");
+
+/// Whether a pretraining checkpoint can write text: it needs the tokenizer
+/// its run saved beside the weights. A synthetic-token run has none.
+pub fn pretrain_can_chat(dir: &Path) -> bool {
+    dir.join("tokenizer.json").exists()
+}
+
+const NO_TOKENIZER: &str = "this checkpoint has no tokenizer saved with it (it was trained on synthetic tokens, or before checkpoints kept their tokenizer), so it cannot write text";
 
 #[derive(serde::Deserialize)]
 struct CheckpointJson {
@@ -17,13 +27,22 @@ struct CheckpointJson {
     step: Option<usize>,
     loss: Option<f64>,
     created_at_iso: Option<String>,
+    /// `finetune` for an adapter `mlx_finetune.py` saved; absent for a
+    /// pretraining checkpoint.
+    kind: Option<String>,
+    base_model: Option<String>,
+}
+
+fn read_checkpoint_json(dir: &Path) -> Option<CheckpointJson> {
+    let content = std::fs::read_to_string(dir.join("checkpoint.json")).ok()?;
+    serde_json::from_str(&content).ok()
 }
 
 pub struct ModelRegistry {
     models_dir: PathBuf,
     active_server: Mutex<Option<Child>>,
     active_port: Mutex<Option<u16>>,
-    active_script: Mutex<Option<NamedTempFile>>,
+    active_script: Mutex<Option<tempfile::TempDir>>,
 }
 
 impl Drop for ModelRegistry {
@@ -103,28 +122,66 @@ impl ModelRegistry {
     ) -> Result<u16, String> {
         self.stop_server()?;
 
-        let mut temp_script = tempfile::Builder::new()
+        // A fine-tune is an adapter over its base model and is served by
+        // mlx-lm, which loads the model on the first request, so it gets
+        // longer to come up. Anything else is a pretraining checkpoint.
+        let finetune =
+            read_checkpoint_json(checkpoint_dir).filter(|c| c.kind.as_deref() == Some("finetune"));
+        let (script, args, wait_secs): (&str, Vec<std::ffi::OsString>, u64) = match finetune {
+            Some(c) => {
+                let base = c
+                    .base_model
+                    .filter(|b| !b.is_empty())
+                    .ok_or("this fine-tune does not say which base model it was trained on")?;
+                let name = c.run_id.unwrap_or_else(|| "finetune".to_string());
+                (
+                    MLX_SERVE_LORA_PY,
+                    vec![
+                        "--model".into(),
+                        base.into(),
+                        "--adapter-path".into(),
+                        checkpoint_dir.into(),
+                        "--name".into(),
+                        name.into(),
+                    ],
+                    60,
+                )
+            }
+            None => {
+                if !pretrain_can_chat(checkpoint_dir) {
+                    return Err(NO_TOKENIZER.to_string());
+                }
+                let meta = extract_checkpoint_metadata(checkpoint_dir, &self.models_dir);
+                (
+                    MLX_SERVE_PY,
+                    vec![
+                        "--checkpoint".into(),
+                        checkpoint_dir.into(),
+                        "--port".into(),
+                        "0".into(),
+                        "--name".into(),
+                        format!("{}-step{}", meta.run_id, meta.step).into(),
+                    ],
+                    10,
+                )
+            }
+        };
+
+        // A folder of its own, so the script's imports find mlx_train.py and
+        // nothing is written into the checkpoint.
+        let temp_script = tempfile::Builder::new()
             .prefix("zorp_mlx_serve_")
-            .suffix(".py")
-            .tempfile()
-            .map_err(|e| format!("failed to create tempfile for mlx_serve: {e}"))?;
-
-        temp_script
-            .write_all(MLX_SERVE_PY.as_bytes())
+            .tempdir()
+            .map_err(|e| format!("failed to create a folder for mlx_serve: {e}"))?;
+        let script_path = temp_script.path().join("serve.py");
+        std::fs::write(&script_path, script.as_bytes())
+            .and_then(|_| std::fs::write(temp_script.path().join("mlx_train.py"), MLX_TRAIN_PY))
             .map_err(|e| format!("failed to write mlx_serve: {e}"))?;
-        temp_script
-            .flush()
-            .map_err(|e| format!("failed to flush mlx_serve tempfile: {e}"))?;
-
-        let script_path = temp_script.path().to_path_buf();
         let py = env.python_path();
 
         let mut child = Command::new(py)
             .arg(&script_path)
-            .arg("--checkpoint")
-            .arg(checkpoint_dir)
-            .arg("--port")
-            .arg("0")
+            .args(&args)
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -153,7 +210,7 @@ impl ModelRegistry {
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let mut reader = BufReader::new(stdout).lines();
 
-        let timeout_duration = std::time::Duration::from_secs(10);
+        let timeout_duration = std::time::Duration::from_secs(wait_secs);
         let wait_result = tokio::time::timeout(timeout_duration, async {
             while let Ok(Some(line)) = reader.next_line().await {
                 if let Some(port_str) = line.strip_prefix("SERVER_BOUND:") {
@@ -248,7 +305,11 @@ fn scan_dir_for_checkpoints(
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
-            if p.join("model.safetensors").exists() {
+            // An adapter dir counts once its run finished and wrote
+            // checkpoint.json; mid-run adapters have no base model on record.
+            let finished_adapter =
+                p.join("adapters.safetensors").exists() && p.join("checkpoint.json").exists();
+            if p.join("model.safetensors").exists() || finished_adapter {
                 out.push(extract_checkpoint_metadata(&p, root_models_dir));
             } else {
                 scan_dir_for_checkpoints(&p, depth + 1, root_models_dir, out);
@@ -262,15 +323,16 @@ fn extract_checkpoint_metadata(path: &Path, root_models_dir: &Path) -> Checkpoin
     let mut step = None;
     let mut loss = None;
     let mut created_at_iso = None;
+    let mut kind = None;
+    let mut base_model = None;
 
-    // Try reading checkpoint.json if present
-    if let Ok(content) = std::fs::read_to_string(path.join("checkpoint.json")) {
-        if let Ok(cfg) = serde_json::from_str::<CheckpointJson>(&content) {
-            run_id = cfg.run_id;
-            step = cfg.step;
-            loss = cfg.loss;
-            created_at_iso = cfg.created_at_iso;
-        }
+    if let Some(cfg) = read_checkpoint_json(path) {
+        run_id = cfg.run_id;
+        step = cfg.step;
+        loss = cfg.loss;
+        created_at_iso = cfg.created_at_iso;
+        kind = cfg.kind;
+        base_model = cfg.base_model;
     }
 
     let file_name = path
@@ -328,5 +390,8 @@ fn extract_checkpoint_metadata(path: &Path, root_models_dir: &Path) -> Checkpoin
         loss: loss.unwrap_or(0.0),
         checkpoint_dir: path.to_string_lossy().to_string(),
         created_at_iso: created_at_iso.unwrap_or_else(|| "2026-09-14T00:00:00Z".to_string()),
+        can_chat: kind.as_deref() == Some("finetune") || pretrain_can_chat(path),
+        kind: kind.unwrap_or_else(|| "pretrain".to_string()),
+        base_model,
     }
 }

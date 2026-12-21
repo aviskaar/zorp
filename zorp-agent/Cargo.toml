@@ -20,6 +20,7 @@ ignore = { workspace = true }
 regex = "1"
 ctrlc = "3"
 libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rusqlite = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }

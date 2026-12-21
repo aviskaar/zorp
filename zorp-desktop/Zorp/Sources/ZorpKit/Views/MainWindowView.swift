@@ -10,6 +10,33 @@ public struct MainWindowView: View {
     }
 
     public var body: some View {
+        Group {
+            switch app.mode {
+            case .chat: chat
+            case .assistant: AssistantView(app: app)
+            case .studio: RLStudioView(app: app)
+            }
+        }
+        .overlay {
+            if app.showOnboarding {
+                OnboardingView(app: app)
+                    .transition(.opacity.combined(with: .scale(scale: 1.02)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: app.showOnboarding)
+        .task { await app.start() }
+        .onChange(of: app.wantsWorkspacePicker) {
+            if app.wantsWorkspacePicker { WorkspacePicker.run(app: app) }
+        }
+        .onChange(of: app.wantsSettings) {
+            if app.wantsSettings {
+                app.wantsSettings = false
+                openSettings()
+            }
+        }
+    }
+
+    private var chat: some View {
         NavigationSplitView {
             SidebarView(app: app)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
@@ -23,6 +50,7 @@ public struct MainWindowView: View {
                 .inspectorColumnWidth(min: 260, ideal: 340, max: 600)
         }
         .toolbar {
+            ToolbarItem(placement: .navigation) { ModeSwitcher(app: app) }
             ToolbarItemGroup(placement: .principal) {
                 ModelMenu(app: app) { openSettings() }
                 AgentMenu(app: app)
@@ -43,23 +71,6 @@ public struct MainWindowView: View {
                     Label("Files", systemImage: "sidebar.trailing")
                 }
                 .help("Show the workspace's files")
-            }
-        }
-        .overlay {
-            if app.showOnboarding {
-                OnboardingView(app: app)
-                    .transition(.opacity.combined(with: .scale(scale: 1.02)))
-            }
-        }
-        .animation(.easeInOut(duration: 0.35), value: app.showOnboarding)
-        .task { await app.start() }
-        .onChange(of: app.wantsWorkspacePicker) {
-            if app.wantsWorkspacePicker { WorkspacePicker.run(app: app) }
-        }
-        .onChange(of: app.wantsSettings) {
-            if app.wantsSettings {
-                app.wantsSettings = false
-                openSettings()
             }
         }
         .onChange(of: app.filesGeneration) {

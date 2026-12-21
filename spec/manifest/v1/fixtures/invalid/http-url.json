@@ -1,0 +1,63 @@
+{
+  "manifest_version": 1,
+  "id": "scamlens-system-one",
+  "version": "1.0.0",
+  "capability": {
+    "name": "Scam detection",
+    "input_type": "text",
+    "output_renderer": "label_score"
+  },
+  "model": {
+    "format": "onnx",
+    "precision": "fp16",
+    "onnx_opset": 17,
+    "artifact": {
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": 84000000,
+      "urls": [
+        "http://insecure.example.invalid/x"
+      ]
+    }
+  },
+  "tokenizer": {
+    "kind": "custom-bpe",
+    "vocab_size": 32000,
+    "framing": {
+      "prefix": "<|endoftext|>",
+      "suffix": "<|endoftext|>"
+    },
+    "artifact": {
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "size_bytes": 900000,
+      "urls": [
+        "https://models.example.invalid/x",
+        "https://huggingface.co/aviskaar-lab/x"
+      ]
+    }
+  },
+  "io": {
+    "kind": "classification",
+    "streaming": false,
+    "labels": [
+      "safe",
+      "scam"
+    ]
+  },
+  "context_length": 256,
+  "runtime": {
+    "min_api_version": 1
+  },
+  "parity": {
+    "tolerance": 0.001,
+    "golden_set_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "budgets": {
+    "latency_ms_p95": 50,
+    "memory_mb": 300
+  },
+  "signature": {
+    "key_id": "release-2026-12",
+    "alg": "ed25519",
+    "sig": "AAAA"
+  }
+}

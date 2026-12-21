@@ -49,6 +49,9 @@ fn test_registry_list_checkpoints_direct_and_nested() {
         loss: 1.45,
         checkpoint_dir: dir_gamma.to_string_lossy().to_string(),
         created_at_iso: "2026-09-14T10:00:00Z".to_string(),
+        kind: "pretrain".to_string(),
+        base_model: None,
+        can_chat: false,
     };
     fs::write(
         dir_gamma.join("checkpoint.json"),
@@ -116,12 +119,14 @@ async fn test_registry_serve_and_stop_lifecycle() {
     let ckpt_dir = models_dir.join("test_model");
     fs::create_dir_all(&ckpt_dir).unwrap();
     fs::write(ckpt_dir.join("model.safetensors"), b"weights").unwrap();
+    fs::write(ckpt_dir.join("tokenizer.json"), b"{}").unwrap();
+    fs::write(ckpt_dir.join("config.json"), br#"{"vocab_size": 32}"#).unwrap();
 
     let reg = ModelRegistry::new(models_dir);
     assert!(!reg.is_serving());
     assert_eq!(reg.active_port(), None);
 
-    // Launch server on ephemeral port
+    // Launch server on ephemeral port. It binds before loading the model.
     let port = reg
         .serve_checkpoint(&env, &ckpt_dir)
         .await
@@ -130,51 +135,37 @@ async fn test_registry_serve_and_stop_lifecycle() {
     assert!(reg.is_serving());
     assert_eq!(reg.active_port(), Some(port));
 
-    // Verify tempfile was used and checkpoint_dir is completely clean of python scripts
-    let ckpt_entries: Vec<_> = fs::read_dir(&ckpt_dir)
+    // The scripts live in their own folder; the checkpoint is left as it was.
+    let mut ckpt_entries: Vec<_> = fs::read_dir(&ckpt_dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
+    ckpt_entries.sort();
     assert_eq!(
         ckpt_entries,
-        vec!["model.safetensors"],
+        vec!["config.json", "model.safetensors", "tokenizer.json"],
         "checkpoint dir must remain clean without temporary script files"
     );
 
-    // Test POST /v1/chat/completions
+    // These weights are not a model. The answer says the model could not
+    // load; it is never text the model did not write.
     let chat_url = format!("http://127.0.0.1:{port}/v1/chat/completions");
     let chat_req = serde_json::json!({
         "model": "test-model",
         "messages": [{"role": "user", "content": "What is reinforcement learning?"}]
     });
-    let chat_resp: serde_json::Value = ureq::post(&chat_url)
-        .send_json(chat_req)
-        .expect("chat completion request succeeds")
-        .into_json()
-        .expect("valid JSON response");
-
-    assert_eq!(chat_resp["model"], "zorp-local-model");
-    assert!(chat_resp["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap()
-        .contains("Machine learning architectures"));
-
-    // Test POST /v1/completions
-    let compl_url = format!("http://127.0.0.1:{port}/v1/completions");
-    let compl_req = serde_json::json!({
-        "prompt": "The transformer architecture",
-        "max_tokens": 50
-    });
-    let compl_resp: serde_json::Value = ureq::post(&compl_url)
-        .send_json(compl_req)
-        .expect("completion request succeeds")
-        .into_json()
-        .expect("valid JSON response");
-
-    assert!(compl_resp["choices"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Machine learning architectures"));
+    match ureq::post(&chat_url).send_json(chat_req) {
+        Err(ureq::Error::Status(500, resp)) => {
+            let body: serde_json::Value = resp.into_json().expect("valid JSON error");
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| !m.is_empty()),
+                "the error says why: {body}"
+            );
+        }
+        other => panic!("a checkpoint that cannot load must answer 500, got {other:?}"),
+    }
 
     // Stop server
     reg.stop_server().expect("stop_server succeeds");
@@ -183,6 +174,56 @@ async fn test_registry_serve_and_stop_lifecycle() {
 
     // Repeated stop should be safe
     reg.stop_server().expect("repeated stop_server succeeds");
+}
+
+/// The record mlx_train.py writes beside each checkpoint, exactly as it
+/// writes it: Models shows its loss and time, not 0.0 and a placeholder.
+#[test]
+fn a_pretrain_checkpoint_record_from_the_trainer_is_read() {
+    let tmp = tempdir().unwrap();
+    let models_dir = tmp.path().join("models");
+    let dir = models_dir.join("run-7").join("step_40");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("model.safetensors"), b"w").unwrap();
+    fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
+    fs::write(
+        dir.join("checkpoint.json"),
+        br#"{"kind": "pretrain", "run_id": "run-7", "step": 40, "loss": 3.25, "created_at_iso": "2026-12-19T21:40:00Z"}"#,
+    )
+    .unwrap();
+    let listed = ModelRegistry::new(models_dir).list_checkpoints();
+    let c = listed.iter().find(|c| c.run_id == "run-7").expect("listed");
+    assert_eq!((c.step, c.loss), (40, 3.25));
+    assert_eq!(c.created_at_iso, "2026-12-19T21:40:00Z");
+    assert_eq!(c.kind, "pretrain");
+    assert!(c.can_chat);
+}
+
+/// A checkpoint trained on synthetic tokens has no tokenizer, so it cannot
+/// write text. Serving it is refused before any process starts, and the
+/// listing says it cannot chat.
+#[tokio::test]
+async fn a_checkpoint_without_a_tokenizer_is_not_served_and_says_so() {
+    let tmp = tempdir().unwrap();
+    let models_dir = tmp.path().join("models");
+    let ckpt_dir = models_dir.join("synthetic").join("step_10");
+    fs::create_dir_all(&ckpt_dir).unwrap();
+    fs::write(ckpt_dir.join("model.safetensors"), b"weights").unwrap();
+    let with_tok = models_dir.join("corpus").join("step_10");
+    fs::create_dir_all(&with_tok).unwrap();
+    fs::write(with_tok.join("model.safetensors"), b"weights").unwrap();
+    fs::write(with_tok.join("tokenizer.json"), b"{}").unwrap();
+
+    let reg = ModelRegistry::new(models_dir);
+    let listed = reg.list_checkpoints();
+    let can = |run: &str| listed.iter().find(|c| c.run_id == run).unwrap().can_chat;
+    assert!(!can("synthetic"));
+    assert!(can("corpus"));
+
+    let env = TrainingEnvironment::new(tmp.path().join("no-env"));
+    let err = reg.serve_checkpoint(&env, &ckpt_dir).await.unwrap_err();
+    assert!(err.contains("no tokenizer"), "{err}");
+    assert!(!reg.is_serving());
 }
 
 /// A checkpoint id from a request is looked up, never joined onto a path.
@@ -262,6 +303,7 @@ async fn a_server_that_will_not_start_reports_what_it_printed() {
 
     let ckpt_dir = tmp.path().join("models").join("test_model");
     fs::create_dir_all(&ckpt_dir).unwrap();
+    fs::write(ckpt_dir.join("tokenizer.json"), b"{}").unwrap();
 
     let env = TrainingEnvironment::new(tmp.path().join("mock-env"));
     let reg = ModelRegistry::new(tmp.path().join("models"));
@@ -274,5 +316,48 @@ async fn a_server_that_will_not_start_reports_what_it_printed() {
         err.contains("No module named mlx"),
         "the error must carry what the process printed, got: {err}"
     );
+    assert!(!reg.is_serving());
+}
+
+/// A fine-tune's adapter dir is listed once the run wrote checkpoint.json,
+/// with the base model it needs to be served. One still running is not.
+#[test]
+fn a_finished_finetune_is_listed_with_its_base_model() {
+    let tmp = tempdir().unwrap();
+    let done = tmp.path().join("ft-1").join("adapters");
+    fs::create_dir_all(&done).unwrap();
+    fs::write(done.join("adapters.safetensors"), b"w").unwrap();
+    fs::write(
+        done.join("checkpoint.json"),
+        r#"{"kind":"finetune","run_id":"ft-1","step":20,"loss":0.7,"base_model":"org/base","created_at_iso":"t"}"#,
+    )
+    .unwrap();
+    let running = tmp.path().join("ft-2").join("adapters");
+    fs::create_dir_all(&running).unwrap();
+    fs::write(running.join("adapters.safetensors"), b"w").unwrap();
+
+    let list = ModelRegistry::new(tmp.path().to_path_buf()).list_checkpoints();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].run_id, "ft-1");
+    assert_eq!(list[0].kind, "finetune");
+    assert_eq!(list[0].base_model.as_deref(), Some("org/base"));
+    assert_eq!(list[0].step, 20);
+}
+
+#[tokio::test]
+async fn a_finetune_without_a_base_model_is_refused_before_starting_anything() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("ft").join("adapters");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("adapters.safetensors"), b"w").unwrap();
+    fs::write(
+        dir.join("checkpoint.json"),
+        r#"{"kind":"finetune","run_id":"ft"}"#,
+    )
+    .unwrap();
+    let reg = ModelRegistry::new(tmp.path().to_path_buf());
+    let env = TrainingEnvironment::new(tmp.path().join("no-env"));
+    let err = reg.serve_checkpoint(&env, &dir).await.unwrap_err();
+    assert!(err.contains("base model"), "{err}");
     assert!(!reg.is_serving());
 }

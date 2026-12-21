@@ -10,6 +10,7 @@ import {
   stopDevTrain,
   listDevModels,
   serveDevModel,
+  specialize,
   type ArchitectureRecipe,
   type ParameterBreakdown,
   type TokenInspection,
@@ -19,6 +20,7 @@ import {
 } from "./api.ts";
 
 export type DevTab =
+  | "specialize"
   | "datasets"
   | "tokenizer"
   | "architecture"
@@ -48,6 +50,28 @@ export function describeTrainingData(ev: {
   return "Not reported";
 }
 
+/// Whether the init event said this run carried on from a checkpoint. A
+/// resumed run's curve starts at the resumed step, and without this line it
+/// reads as a fresh run that somehow began there. Empty for a fresh run.
+export function describeResume(ev: { resumed_from_step?: number; resumed_from?: string }): string {
+  if (ev.resumed_from_step === undefined) return "";
+  const from = ev.resumed_from ? ` (${ev.resumed_from})` : "";
+  return `Resumed from step ${ev.resumed_from_step.toLocaleString()}${from}`;
+}
+
+/// The checkpoints offered as places to carry on from: the registry's own
+/// listing, newest step first within a run. The value is the
+/// `checkpoint_dir` the listing printed, which is what the server looks up;
+/// nothing here builds a path.
+export function resumeChoices(models: CheckpointMetadata[]): { value: string; label: string }[] {
+  return [...models]
+    .sort((a, b) => a.run_id.localeCompare(b.run_id) || b.step - a.step)
+    .map((m) => ({
+      value: m.checkpoint_dir,
+      label: `${m.run_id} · step ${m.step.toLocaleString()} · loss ${m.loss.toFixed(3)}`,
+    }));
+}
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -64,7 +88,8 @@ export class DeveloperModeView {
   private onBackToAgent?: () => void;
 
   private sse: EventSource | null = null;
-  private lossHistory: Array<{ step: number; loss: number }> = [];
+  // `val` is the held-out loss, on the steps the run evaluated.
+  private lossHistory: Array<{ step: number; loss: number; val?: number }> = [];
   private isTraining = false;
   private isPaused = false;
 
@@ -101,6 +126,7 @@ export class DeveloperModeView {
             </div>
           </div>
           <nav class="dev-mode-nav">
+            <button class="nav-btn ${this.currentTab === "specialize" ? "active" : ""}" data-tab="specialize">Specialize</button>
             <button class="nav-btn ${this.currentTab === "datasets" ? "active" : ""}" data-tab="datasets">Datasets</button>
             <button class="nav-btn ${this.currentTab === "tokenizer" ? "active" : ""}" data-tab="tokenizer">Tokenizer</button>
             <button class="nav-btn ${this.currentTab === "architecture" ? "active" : ""}" data-tab="architecture">Architecture</button>
@@ -145,7 +171,9 @@ export class DeveloperModeView {
     const body = this.container.querySelector("#dev-tab-body");
     if (!body) return;
 
-    if (this.currentTab === "datasets") {
+    if (this.currentTab === "specialize") {
+      await this.renderSpecializeTab(body);
+    } else if (this.currentTab === "datasets") {
       await this.renderDatasetsTab(body);
     } else if (this.currentTab === "tokenizer") {
       await this.renderTokenizerTab(body);
@@ -163,14 +191,145 @@ export class DeveloperModeView {
   }
 
   /* ------------------------------------------------------------------ */
+  /* Specialize Tab: a file and a goal in, a model shown to beat the    */
+  /* base model on held-out rows out (ADR 0158). The server gates each  */
+  /* step; this page shows its state and what it says is missing.       */
+  /* ------------------------------------------------------------------ */
+
+  private specId = globalThis.localStorage?.getItem("rlstudio.specialize.session") ?? "";
+
+  private async renderSpecializeTab(body: Element): Promise<void> {
+    if (!this.specId) {
+      body.innerHTML = `
+        <section class="dev-card">
+          <h3>Specialize a model on your data</h3>
+          <p class="dev-muted">Give a CSV or JSONL file and say what the model should do. Zorp checks
+          the data, proposes a plan, splits rows so nothing leaks into the test set, scores the base
+          model, trains, and keeps the tuned model only if it scores higher.</p>
+          <div class="form-field"><label>What should the model do?</label><input type="text" id="spec-goal" /></div>
+          <div class="form-field"><label>Data file (absolute path, .csv or .jsonl)</label><input type="text" id="spec-path" /></div>
+          <button class="btn btn-allow" id="spec-create">Check the data</button>
+          <p class="dev-result" id="spec-msg"></p>
+        </section>`;
+      body.querySelector("#spec-create")?.addEventListener("click", async () => {
+        const goal = (body.querySelector("#spec-goal") as HTMLInputElement).value;
+        const data_path = (body.querySelector("#spec-path") as HTMLInputElement).value;
+        const v = await specialize("POST", "", { goal, data_path });
+        const session = v["session"] as { id?: string } | undefined;
+        if (session?.id) {
+          this.specId = session.id;
+          globalThis.localStorage?.setItem("rlstudio.specialize.session", session.id);
+          await this.renderSpecializeTab(body);
+        } else {
+          const msg = body.querySelector("#spec-msg");
+          if (msg) msg.textContent = String(v["error"] ?? "could not start");
+        }
+      });
+      return;
+    }
+    const v = await specialize("GET", `/${this.specId}`);
+    if (v["status"] !== "ok") {
+      this.specId = "";
+      globalThis.localStorage?.removeItem("rlstudio.specialize.session");
+      return this.renderSpecializeTab(body);
+    }
+    const session = v["session"] as Record<string, unknown>;
+    const approvals = (session["approvals"] as string[]) ?? [];
+    const gates = (v["gates"] as { stage: string; missing: string[] }[]) ?? [];
+    const missing = (stage: string): string[] => gates.find((g) => g.stage === stage)?.missing ?? [];
+    const json = (x: unknown): string => JSON.stringify(x, null, 2);
+    const fin = v["final"] as Record<string, number | string> | null;
+    const base = v["baseline"] as Record<string, number> | null;
+    body.innerHTML = `
+      <section class="dev-card">
+        <h3 id="spec-goal-h"></h3>
+        <button class="btn" id="spec-new">New</button>
+        <p class="dev-result" id="spec-msg"></p>
+        <h4>1 · Data ${approvals.includes("data") ? "✓" : ""}</h4>
+        <pre class="dev-pre" id="spec-eda"></pre>
+        ${approvals.includes("data") ? "" : `<button class="btn" data-approve="data">The data looks right</button>`}
+        <h4>2 · Plan ${approvals.includes("plan") ? "✓" : ""}</h4>
+        <p class="dev-muted" id="spec-note"></p>
+        <button class="btn" id="spec-ask">Ask Zorp for a plan</button>
+        <textarea id="spec-plan" rows="12" style="width:100%;font-family:monospace"></textarea>
+        <button class="btn" id="spec-save">Save plan</button>
+        ${v["plan"] && !approvals.includes("plan") ? `<button class="btn btn-allow" data-approve="plan">Approve plan</button>` : ""}
+        <h4>3 · Split</h4><pre class="dev-pre" id="spec-split"></pre>
+        <button class="btn" data-step="split" ${missing("split").length ? "disabled" : ""}>Split the data</button>
+        <h4>4 · Base model</h4>
+        <p>${base ? `${String(base["metric"])} ${Number(base["value"]).toFixed(3)} on ${base["rows"]} test rows` : ""}</p>
+        <button class="btn" data-step="baseline" ${missing("baselined").length || base ? "disabled" : ""}>Score the base model</button>
+        <h4>5 · Train</h4>
+        <button class="btn btn-allow" id="spec-train" ${base && !session["run_id"] ? "" : "disabled"}>Approve and train</button>
+        <h4>6 · Result</h4>
+        <p>${fin ? `${String(fin["metric"])}: base ${Number(fin["base"]).toFixed(3)} → tuned ${Number(fin["tuned"]).toFixed(3)} · kept: ${String(fin["kept"])}` : ""}</p>
+        <button class="btn" data-step="evaluate" ${missing("evaluated").length || fin || v["training_running"] ? "disabled" : ""}>Score the tuned model</button>
+        <p class="dev-muted" id="spec-gates"></p>
+      </section>`;
+    // Text from the data and from the model goes in through textContent only.
+    const set = (sel: string, text: string): void => {
+      const el = body.querySelector(sel);
+      if (el) el.textContent = text;
+    };
+    set("#spec-goal-h", String(session["goal"] ?? ""));
+    set("#spec-eda", json(v["eda"]));
+    set("#spec-note", String(session["agent_note"] ?? ""));
+    set("#spec-split", v["split"] ? json(v["split"]) : "");
+    set("#spec-msg", String(session["error"] ?? (session["running"] ? `${String(session["running"])} running…` : "")));
+    set("#spec-gates", gates.filter((g) => g.missing.length).map((g) => `${g.stage}: needs ${g.missing.join(", ")}`).join(" · "));
+    const planBox = body.querySelector("#spec-plan") as HTMLTextAreaElement;
+    planBox.value = v["plan"] ? json(v["plan"]) : "";
+    const act = async (call: Promise<Record<string, unknown>>): Promise<void> => {
+      const r = await call;
+      if (r["status"] === "blocked") set("#spec-msg", `Not yet: ${(r["missing"] as string[]).join("; ")}`);
+      else if (r["status"] === "invalid") set("#spec-msg", (r["problems"] as string[]).join("; "));
+      else if (r["status"] === "error") set("#spec-msg", String(r["error"]));
+      else await this.renderSpecializeTab(body);
+      if (r["status"] === "invalid" && r["plan"]) planBox.value = json(r["plan"]);
+    };
+    const id = this.specId;
+    body.querySelector("#spec-new")?.addEventListener("click", () => {
+      this.specId = "";
+      globalThis.localStorage?.removeItem("rlstudio.specialize.session");
+      void this.renderSpecializeTab(body);
+    });
+    body.querySelectorAll<HTMLElement>("[data-approve]").forEach((b) =>
+      b.addEventListener("click", () => act(specialize("POST", `/${id}/approve`, { what: b.dataset.approve }))),
+    );
+    body.querySelectorAll<HTMLElement>("[data-step]").forEach((b) =>
+      b.addEventListener("click", () => act(specialize("POST", `/${id}/${b.dataset.step}`, {}))),
+    );
+    body.querySelector("#spec-ask")?.addEventListener("click", () => {
+      set("#spec-msg", "Asking your chat model…");
+      void act(specialize("POST", `/${id}/plan`, {}));
+    });
+    body.querySelector("#spec-save")?.addEventListener("click", () => {
+      try {
+        void act(specialize("POST", `/${id}/plan`, { plan: JSON.parse(planBox.value) }));
+      } catch {
+        set("#spec-msg", "The plan is not valid JSON.");
+      }
+    });
+    body.querySelector("#spec-train")?.addEventListener("click", async () => {
+      if (!approvals.includes("train")) await specialize("POST", `/${id}/approve`, { what: "train" });
+      await act(specialize("POST", `/${id}/train`, {}));
+    });
+    if (session["running"] || (v["training_running"] && session["run_id"] && !fin)) {
+      setTimeout(() => {
+        if (this.currentTab === "specialize") void this.renderSpecializeTab(body);
+      }, 2000);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Feedback Tab: the work log a person's thumbs and edits built.      */
   /* ------------------------------------------------------------------ */
 
   private async renderFeedbackTab(body: Element): Promise<void> {
     body.innerHTML = `
-      <section class="dev-section">
+      <section class="dev-card">
         <h3>Work logs and feedback</h3>
-        <p class="dev-hint">
+        <p class="dev-muted">
           Every thumbs-up, thumbs-down, and "better answer" you give under an
           answer is recorded here, verbatim, on this machine. Nothing a model
           wrote is ever read back as a label: the signal is yours. Build a
@@ -223,20 +382,20 @@ export class DeveloperModeView {
 
   private async renderFineTuneTab(body: Element): Promise<void> {
     body.innerHTML = `
-      <section class="dev-section">
+      <section class="dev-card">
         <h3>Fine-tune on your feedback</h3>
-        <p class="dev-hint">
+        <p class="dev-muted">
           Turn the work log into a dataset and run a round. SFT trains on the
           answers you kept or improved; DPO trains on the pairs where you wrote
           a better answer. The run reports what it trained on, and a build with
           no examples is refused rather than run on nothing. Fine-tuning needs
           mlx-lm on an Apple Silicon machine.
         </p>
-        <div class="dev-field">
+        <div class="form-field">
           <label>Base model (a registry checkpoint id, or a local model path)</label>
           <input type="text" id="ft-base-model" placeholder="my-checkpoint" />
         </div>
-        <div class="dev-field">
+        <div class="form-field">
           <label>Method</label>
           <select id="ft-method">
             <option value="lora">LoRA (adapters)</option>
@@ -245,7 +404,7 @@ export class DeveloperModeView {
           </select>
         </div>
         <div id="ft-dataset-preview" class="dev-metric-row">Loading dataset…</div>
-        <div class="dev-field">
+        <div class="form-field">
           <button class="btn btn-allow" id="ft-start">Build dataset and start round</button>
         </div>
         <p class="dev-result" id="ft-result"></p>
@@ -437,6 +596,7 @@ export class DeveloperModeView {
               <select id="tok-vocab-size">
                 <option value="4096">4,096 (Small / Fast testing)</option>
                 <option value="8192">8,192 (Medium)</option>
+                <option value="16384">16,384 (Small multilingual model)</option>
                 <option value="32768" selected>32,768 (Standard Qwen-size)</option>
                 <option value="50257">50,257 (GPT-2 standard)</option>
               </select>
@@ -444,6 +604,12 @@ export class DeveloperModeView {
             <div class="form-field">
               <label for="tok-special">Special Tokens (comma-separated)</label>
               <input type="text" id="tok-special" value="<|endoftext|>,<|im_start|>,<|im_end|>,<|pad|>" />
+            </div>
+            <div class="form-field">
+              <label for="tok-keep-marks">
+                <input type="checkbox" id="tok-keep-marks" />
+                Keep combining marks in words (Hindi and other Indic scripts, Thai, Arabic vowel marks)
+              </label>
             </div>
           </div>
           <div class="actions-row" style="margin-top: 12px;">
@@ -497,6 +663,7 @@ export class DeveloperModeView {
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean);
+        const keepMarks = (body.querySelector("#tok-keep-marks") as HTMLInputElement).checked;
 
         trainBtn.disabled = true;
         trainFeedback.textContent = "Training tokenizer…";
@@ -505,6 +672,7 @@ export class DeveloperModeView {
             name: "dev-tokenizer",
             vocab_size: vocabSize,
             special_tokens: specials,
+            keep_combining_marks: keepMarks,
           });
           if (res.status === "ok") {
             trainFeedback.textContent = "Tokenizer training complete! Ready for inspection.";
@@ -744,16 +912,42 @@ export class DeveloperModeView {
     try {
       const { recipes, default_breakdown } = await getDevRecipes();
       if (recipes && recipes.length > 0) {
-        this.currentRecipe = recipes[0];
+        this.currentRecipe = this.currentRecipe ?? recipes[0];
         const recipeSelect = body.querySelector("#arch-recipe-select") as HTMLSelectElement;
-        if (recipeSelect && this.currentRecipe) {
-          const opt = recipeSelect.querySelector(`option[value="${this.currentRecipe.name}"]`);
-          if (!opt) {
+        if (recipeSelect) {
+          // Every built-in recipe, System One included; picking one fills the
+          // fields, and Pretrain trains the recipe picked here.
+          for (const r of [...recipes].reverse()) {
+            if (recipeSelect.querySelector(`option[value="${r.name}"]`)) continue;
             const newOpt = document.createElement("option");
-            newOpt.value = this.currentRecipe.name;
-            newOpt.textContent = `${this.currentRecipe.name} (${this.currentRecipe.family})`;
+            newOpt.value = r.name;
+            newOpt.textContent = `${r.name} (${r.family})`;
             recipeSelect.prepend(newOpt);
           }
+          recipeSelect.value = this.currentRecipe.name;
+          const fill = (r: ArchitectureRecipe) => {
+            const set = (id: string, v: number) => {
+              const el = body.querySelector(`#${id}`) as HTMLInputElement | null;
+              if (el) el.value = String(v);
+            };
+            set("arch-hidden", r.hidden_size);
+            set("arch-intermediate", r.intermediate_size);
+            set("arch-layers", r.num_hidden_layers);
+            set("arch-heads", r.num_attention_heads);
+            set("arch-kv-heads", r.num_key_value_heads);
+            set("arch-vocab", r.vocab_size);
+            set("arch-max-pos", r.max_position_embeddings);
+            (body.querySelector("#arch-qk-norm") as HTMLInputElement).checked = r.qk_norm;
+            (body.querySelector("#arch-tie-embed") as HTMLInputElement).checked = r.tie_word_embeddings;
+          };
+          fill(this.currentRecipe);
+          recipeSelect.addEventListener("change", () => {
+            const picked = recipes.find((r) => r.name === recipeSelect.value);
+            if (!picked) return;
+            this.currentRecipe = picked;
+            fill(picked);
+            body.querySelector("#arch-hidden")?.dispatchEvent(new Event("input"));
+          });
         }
         if (default_breakdown) {
           this.updateBreakdownDisplay(default_breakdown, body);
@@ -904,7 +1098,7 @@ export class DeveloperModeView {
             <span class="status-indicator" id="train-status-badge">Idle</span>
           </div>
           <div class="chart-container">
-            <svg id="loss-svg" width="100%" height="220" style="background:#101216;border-radius:8px;display:block;"></svg>
+            <svg id="loss-svg" width="100%" height="220" style="width:100%;height:220px;background:#101216;border-radius:8px;display:block;"></svg>
           </div>
         </div>
 
@@ -924,15 +1118,25 @@ export class DeveloperModeView {
           tokens. A synthetic run still produces a loss curve, so the run
           reports which of the two it was.</p>
           <div class="form-grid">
-            <div class="form-row">
+            <div class="form-field">
               <label for="pt-dataset">Dataset Path</label>
               <input type="text" id="pt-dataset" value=".zorp/training/data/pretrain.jsonl" />
             </div>
-            <div class="form-row">
+            <div class="form-field">
               <label for="pt-tokenizer">Tokenizer Directory</label>
               <input type="text" id="pt-tokenizer" value=".zorp/training/tokenizer" />
             </div>
+            <div class="form-field">
+              <label for="pt-resume-from">Continue from checkpoint</label>
+              <select id="pt-resume-from">
+                <option value="">Fresh run</option>
+              </select>
+            </div>
           </div>
+          <p class="dev-muted">Continuing picks up the optimizer state, the
+          learning rate schedule and the token count where the checkpoint left
+          them. A checkpoint saved without optimizer state, or with a different
+          architecture, is refused rather than continued.</p>
         </div>
 
         <div class="controls-row" style="margin-top: 20px;">
@@ -948,6 +1152,26 @@ export class DeveloperModeView {
     this.attachPretrainEvents();
     this.wirePretrainControls(body);
     this.drawLossChart();
+    void this.fillResumeChoices(body);
+  }
+
+  /// Offer the registry's checkpoints in the resume picker. Every string goes
+  /// in through `textContent` and `value`, never markup. A listing that fails
+  /// leaves only "Fresh run", which is still a working choice.
+  private async fillResumeChoices(body: Element): Promise<void> {
+    const select = body.querySelector("#pt-resume-from") as HTMLSelectElement | null;
+    if (!select) return;
+    try {
+      const { models } = await listDevModels();
+      for (const choice of resumeChoices(models ?? [])) {
+        const opt = select.ownerDocument.createElement("option");
+        opt.value = choice.value;
+        opt.textContent = choice.label;
+        select.appendChild(opt);
+      }
+    } catch (_) {
+      // No listing, no checkpoints to offer.
+    }
   }
 
   private wirePretrainControls(body: Element): void {
@@ -988,7 +1212,7 @@ export class DeveloperModeView {
           run_id: `run-${Date.now().toString(36)}`,
           dataset_id: "default",
           tokenizer_name: "default",
-          recipe_name: "zorp-dense-250m",
+          recipe_name: this.currentRecipe?.name ?? "zorp-dense-250m",
           batch_size: 4,
           gradient_accumulation_steps: 4,
           learning_rate: 3e-4,
@@ -1002,6 +1226,10 @@ export class DeveloperModeView {
             (body.querySelector("#pt-tokenizer") as HTMLInputElement | null)?.value.trim() || undefined,
           dataset_path:
             (body.querySelector("#pt-dataset") as HTMLInputElement | null)?.value.trim() || undefined,
+          // Empty is a fresh run. A value is a checkpoint id from the
+          // registry listing, which the server looks up again.
+          resume_from:
+            (body.querySelector("#pt-resume-from") as HTMLSelectElement | null)?.value || undefined,
         };
 
         try {
@@ -1130,7 +1358,7 @@ export class DeveloperModeView {
       if (s) s.textContent = `${Math.round(ev.tok_per_sec).toLocaleString()} tok/s`;
       if (m) m.textContent = `${ev.memory_gb.toFixed(1)} GB (Metal)`;
 
-      this.lossHistory.push({ step: ev.step, loss: ev.loss });
+      this.lossHistory.push({ step: ev.step, loss: ev.loss, val: ev.val_loss });
       // Keep recent 100 points for chart smoothness
       if (this.lossHistory.length > 150) {
         this.lossHistory.shift();
@@ -1144,11 +1372,20 @@ export class DeveloperModeView {
     } else if (ev.type === "checkpoint") {
       const feedback = document.getElementById("train-feedback");
       if (feedback) feedback.textContent = `Checkpoint saved at step ${ev.step} (loss ${ev.loss.toFixed(3)})`;
+    } else if (ev.type === "done" || ev.type === "error") {
+      this.isTraining = false;
+      const feedback = document.getElementById("train-feedback");
+      if (feedback) feedback.textContent = ev.type === "done" ? "Run finished. Its checkpoints are in Models." : ev.message;
     } else if (ev.type === "init") {
       const m = document.getElementById("val-mem");
       if (m) m.textContent = `0.0 GB / ${ev.memory_total_gb.toFixed(1)} GB (${ev.device})`;
       const d = document.getElementById("val-data");
       if (d) d.textContent = describeTrainingData(ev);
+      const resumed = describeResume(ev);
+      if (resumed) {
+        const feedback = document.getElementById("train-feedback");
+        if (feedback) feedback.textContent = resumed;
+      }
     }
   }
 
@@ -1172,7 +1409,8 @@ export class DeveloperModeView {
     const innerW = Math.max(10, width - padding.left - padding.right);
     const innerH = Math.max(10, height - padding.top - padding.bottom);
 
-    const losses = this.lossHistory.map((d) => d.loss);
+    const held = this.lossHistory.filter((d) => d.val !== undefined) as Array<{ step: number; val: number }>;
+    const losses = [...this.lossHistory.map((d) => d.loss), ...held.map((d) => d.val)];
     let minLoss = Math.min(...losses);
     let maxLoss = Math.max(...losses);
     if (minLoss === maxLoss) {
@@ -1222,6 +1460,14 @@ export class DeveloperModeView {
       <path d="${areaPath}" fill="url(#loss-gradient)"/>
       <!-- Polyline -->
       <polyline fill="none" stroke="#5eead4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${points}"/>
+      <!-- Held-out loss -->
+      ${held
+        .map((d) => {
+          const x = padding.left + ((d.step - minStep) / stepSpan) * innerW;
+          const y = padding.top + (1 - (d.val - minLoss) / lossSpan) * innerH;
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#f0abfc"><title>Held-out loss ${d.val.toFixed(3)} at step ${d.step}</title></circle>`;
+        })
+        .join("")}
     `;
   }
 

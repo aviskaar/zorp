@@ -167,6 +167,12 @@ pub fn files() -> Vec<StateFile> {
             Some("ZORP_TRUST_FILE"),
         ),
         StateFile::new(
+            "assistant",
+            "the Assistant tab's task list, scheduled jobs and recent pings",
+            crate::assistant::default_path(),
+            Some("ZORP_ASSISTANT_FILE"),
+        ),
+        StateFile::new(
             "settings",
             "the saved model, endpoint and workspace. Never the API key, which is only ever in the environment",
             crate::config::path(),
@@ -341,7 +347,7 @@ mod tests {
         guard.write("sessions.db", "not really a database");
 
         let files = files();
-        assert_eq!(files.len(), 7, "{files:?}");
+        assert_eq!(files.len(), 8, "{files:?}");
         for file in &files {
             assert!(!file.what.is_empty(), "{} has no explanation", file.label);
             assert!(file.path.is_absolute(), "{} is not absolute", file.label);

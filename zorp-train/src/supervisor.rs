@@ -133,6 +133,10 @@ impl TrainingSupervisor {
             "run_dir": run_dir.to_str().unwrap_or("."),
             "batch_size": config.batch_size,
             "learning_rate": config.learning_rate,
+            // Forwarded so the schedule is the one the job asked for. It was
+            // dropped here once, and mlx_train.py quietly used 1% of the
+            // steps instead of the configured warmup.
+            "warmup_steps": config.warmup_steps,
             "max_tokens": config.max_tokens,
             "checkpoint_every_steps": config.checkpoint_every_steps,
             "sample_every_steps": config.sample_every_steps,
@@ -146,6 +150,29 @@ impl TrainingSupervisor {
         }
         if let Some(path) = config.dataset_path.as_deref() {
             full_cfg["dataset_path"] = serde_json::json!(path);
+        }
+        // Same rule: forwarded when given and absent otherwise, so a run
+        // that asked for no resume is a fresh run and nothing else.
+        if let Some(dir) = config.resume_from.as_deref() {
+            full_cfg["resume_from"] = serde_json::json!(dir);
+        }
+        if let Some(dir) = config.init_from.as_deref() {
+            full_cfg["init_from"] = serde_json::json!(dir);
+        }
+        if let Some(v) = config.seq_len {
+            full_cfg["seq_len"] = serde_json::json!(v);
+        }
+        if let Some(v) = config.grad_clip {
+            full_cfg["grad_clip"] = serde_json::json!(v);
+        }
+        if let Some(v) = config.seed {
+            full_cfg["seed"] = serde_json::json!(v);
+        }
+        if let Some(v) = config.cache_limit_gb {
+            full_cfg["cache_limit_gb"] = serde_json::json!(v);
+        }
+        if let Some(path) = config.token_cache.as_deref() {
+            full_cfg["token_cache"] = serde_json::json!(path);
         }
         self.launch(env, run_dir, "mlx_train.py", MLX_TRAIN_PY, full_cfg)
             .await
@@ -174,6 +201,9 @@ impl TrainingSupervisor {
             "iters": config.iters,
             "lora_layers": config.lora_layers,
             "checkpoint_every_steps": config.checkpoint_every_steps,
+            "val_dataset_path": config.val_dataset_path,
+            "max_seq_length": config.max_seq_length,
+            "grad_checkpoint": config.grad_checkpoint,
         });
         self.launch(env, run_dir, "mlx_finetune.py", MLX_FINETUNE_PY, full_cfg)
             .await
@@ -293,33 +323,34 @@ impl TrainingSupervisor {
                 .unwrap_or_default();
 
             match wait_res {
+                Ok(status) if status.success() => {
+                    let _ = tx.send(TrainEvent::Done);
+                }
                 Ok(status) => {
-                    if !status.success() {
-                        let status_msg = match status.code() {
-                            Some(code) => format!("process exited with code {code}"),
-                            None => {
-                                #[cfg(unix)]
-                                {
-                                    use std::os::unix::process::ExitStatusExt;
-                                    if let Some(sig) = status.signal() {
-                                        format!("process terminated by signal {sig}")
-                                    } else {
-                                        "process terminated abnormally".to_string()
-                                    }
-                                }
-                                #[cfg(not(unix))]
-                                {
+                    let status_msg = match status.code() {
+                        Some(code) => format!("process exited with code {code}"),
+                        None => {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::process::ExitStatusExt;
+                                if let Some(sig) = status.signal() {
+                                    format!("process terminated by signal {sig}")
+                                } else {
                                     "process terminated abnormally".to_string()
                                 }
                             }
-                        };
-                        let message = if collected_stderr.is_empty() {
-                            status_msg
-                        } else {
-                            format!("{status_msg}: {}", collected_stderr.join("\n"))
-                        };
-                        let _ = tx.send(TrainEvent::Error { message });
-                    }
+                            #[cfg(not(unix))]
+                            {
+                                "process terminated abnormally".to_string()
+                            }
+                        }
+                    };
+                    let message = if collected_stderr.is_empty() {
+                        status_msg
+                    } else {
+                        format!("{status_msg}: {}", collected_stderr.join("\n"))
+                    };
+                    let _ = tx.send(TrainEvent::Error { message });
                 }
                 Err(e) => {
                     let message = if collected_stderr.is_empty() {

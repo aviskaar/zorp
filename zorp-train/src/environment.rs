@@ -64,7 +64,7 @@ impl TrainingEnvironment {
         let check = Command::new(&py)
             .args([
                 "-c",
-                "import mlx.core; import tokenizers; import safetensors",
+                "import mlx.core; import mlx_lm; import tokenizers; import safetensors",
             ])
             .output();
 
@@ -84,12 +84,14 @@ impl TrainingEnvironment {
         }
 
         // 1. Try uv venv, fallback to python3 -m venv
-        let venv_created = Command::new("uv")
-            .arg("venv")
-            .arg(&self.env_dir)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        // An existing venv is kept: an older one only needs the packages below.
+        let venv_created = self.python_path().exists()
+            || Command::new("uv")
+                .arg("venv")
+                .arg(&self.env_dir)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
 
         if !venv_created {
             let status = Command::new("python3")
@@ -105,6 +107,8 @@ impl TrainingEnvironment {
         // 2. Install required packages using uv pip or standard pip
         let packages = [
             "mlx>=0.22.0",
+            // Pinned to the build with Qwen4 support (ml-explore/mlx-lm PR 2140).
+            "mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@27402086c3bb87b3cdcf0a1a88ea14c33b017854",
             "tokenizers>=0.21.0",
             "safetensors>=0.4.0",
             "numpy",

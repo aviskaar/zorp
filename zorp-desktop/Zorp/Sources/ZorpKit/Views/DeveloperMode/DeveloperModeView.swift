@@ -3,52 +3,6 @@ import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Developer Mode: train a tokenizer and a small model on this Mac with
-/// MLX, watch the run, and chat with what it produced. Five tabs, the same
-/// five the browser has.
-public struct DeveloperModeView: View {
-    @Bindable var app: AppState
-    @State private var model: DevModeModel
-    @State private var tab = "pretrain"
-
-    public init(app: AppState) {
-        self.app = app
-        _model = State(initialValue: DevModeModel(client: app.client))
-    }
-
-    public var body: some View {
-        Group {
-            if let unavailable = model.unavailable {
-                ContentUnavailableView("Developer Mode is unavailable", systemImage: "hammer",
-                                       description: Text(unavailable))
-            } else {
-                TabView(selection: $tab) {
-                    EnvironmentTab(model: model).tabItem { Label("Environment", systemImage: "cpu") }.tag("environment")
-                    TokenizerTab(model: model).tabItem { Label("Tokenizer", systemImage: "textformat.abc") }.tag("tokenizer")
-                    ArchitectureTab(model: model).tabItem { Label("Architecture", systemImage: "square.stack.3d.up") }.tag("architecture")
-                    PretrainTab(model: model).tabItem { Label("Pretrain", systemImage: "chart.xyaxis.line") }.tag("pretrain")
-                    RegistryTab(app: app, model: model).tabItem { Label("Models", systemImage: "shippingbox") }.tag("registry")
-                }
-                .padding()
-            }
-        }
-        .frame(minWidth: 760, minHeight: 560)
-        .safeAreaInset(edge: .bottom) {
-            if let message = model.message {
-                HStack {
-                    Text(message).font(.callout).textSelection(.enabled)
-                    Spacer()
-                    Button { model.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
-                }
-                .padding(10)
-                .background(.bar)
-            }
-        }
-        .task { await model.load() }
-        .onDisappear { model.close() }
-    }
-}
-
 struct EnvironmentTab: View {
     var model: DevModeModel
     @State private var datasetPath = ""
@@ -103,32 +57,48 @@ struct EnvironmentTab: View {
 }
 
 struct TokenizerTab: View {
-    var model: DevModeModel
+    @Bindable var model: DevModeModel
     @State private var dataset = ""
     @State private var output = ""
-    @State private var vocab = "32000"
+    @State private var vocab = 16384
+    @State private var special = "<|endoftext|>,<|im_start|>,<|im_end|>,<|pad|>"
+    @State private var keepMarks = false
     @State private var sample = "The quick brown fox jumps over the lazy dog."
     @State private var inspection: TokenInspection?
     @State private var busy = false
+
+    static let vocabChoices: [(Int, String)] = [
+        (4096, "4,096 (small, fast testing)"), (8192, "8,192 (medium)"),
+        (16384, "16,384 (small multilingual model)"), (32768, "32,768 (standard Qwen size)"),
+        (50257, "50,257 (GPT-2 size)"),
+    ]
 
     var body: some View {
         Form {
             Section("Train a BPE tokenizer") {
                 HStack {
-                    TextField("Dataset (JSONL)", text: $dataset)
+                    TextField("Corpus (JSONL)", text: $dataset)
                     Button("Choose…") { if let p = FilePicker.file(types: ["jsonl", "json", "txt"]) { dataset = p } }
                 }
                 HStack {
                     TextField("Output folder", text: $output)
                     Button("Choose…") { if let p = FilePicker.folder() { output = p } }
                 }
-                TextField("Vocabulary size", text: $vocab)
+                Picker("Vocabulary", selection: $vocab) {
+                    ForEach(Self.vocabChoices, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                TextField("Special tokens (comma-separated)", text: $special)
+                Toggle("Keep combining marks in words (Hindi and other Indic scripts, Thai, Arabic vowel marks)", isOn: $keepMarks)
+                Text("Without it, words in scripts that write vowels as marks are cut at every vowel sign: Hindi went from 1.74 to 3.07 characters per token with it on.")
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Spacer()
                     Button(busy ? "Training…" : "Train Tokenizer") {
                         busy = true
+                        let tokens = special.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                         Task {
-                            await model.trainTokenizer(dataset: dataset, output: output, vocabSize: Int(vocab))
+                            await model.trainTokenizer(dataset: dataset, output: output, vocabSize: vocab,
+                                                       specialTokens: tokens, keepCombiningMarks: keepMarks)
                             busy = false
                         }
                     }
@@ -136,13 +106,20 @@ struct TokenizerTab: View {
                 }
             }
             Section("Inspect") {
+                HStack {
+                    TextField("Tokenizer folder", text: $model.tokenizerDir)
+                    Button("Choose…") { if let p = FilePicker.folder() { model.tokenizerDir = p } }
+                }
+                if let n = model.tokenizerVocab {
+                    LabeledContent("Vocabulary", value: n.formatted())
+                }
                 TextField("Text", text: $sample, axis: .vertical).lineLimit(2...4)
                 HStack {
                     Spacer()
                     Button("Tokenize") {
-                        Task { inspection = await model.inspect(tokenizer: output, text: sample) }
+                        Task { inspection = await model.inspect(tokenizer: model.tokenizerDir, text: sample) }
                     }
-                    .disabled(output.isEmpty)
+                    .disabled(model.tokenizerDir.isEmpty)
                 }
                 if let inspection {
                     Text("\(inspection.tokenCount) tokens for \(inspection.charCount) characters, \(String(format: "%.2f", inspection.compressionCharsPerToken)) characters per token")
@@ -152,18 +129,34 @@ struct TokenizerTab: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            if dataset.isEmpty { dataset = model.corpusPath }
+            if output.isEmpty { output = model.tokenizerDir }
+        }
     }
 }
 
 struct FlowTokens: View {
     let tokens: [String]
 
+    /// A byte-level BPE token as a person reads it: the space marker `Ġ`
+    /// shown as `␣` and the newline marker `Ċ` as `⏎`.
+    static func readable(_ token: String) -> String {
+        token.replacingOccurrences(of: "Ġ", with: "␣")
+            .replacingOccurrences(of: " ", with: "␣")
+            .replacingOccurrences(of: "Ċ", with: "⏎")
+    }
+
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 4)], alignment: .leading, spacing: 4) {
+            // ponytail: a grid, not a flow layout; a token wider than a column
+            // is cut in the middle. Use a Layout that wraps if long tokens matter.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], alignment: .leading, spacing: 4) {
                 ForEach(Array(tokens.enumerated()), id: \.offset) { index, token in
-                    Text(token.replacingOccurrences(of: " ", with: "␣"))
+                    Text(Self.readable(token))
                         .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .padding(.horizontal, 4).padding(.vertical, 2)
                         .background(Color.accentColor.opacity(index.isMultiple(of: 2) ? 0.12 : 0.24))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -174,47 +167,69 @@ struct FlowTokens: View {
     }
 }
 
+/// Pick a built-in recipe and change any part of it; Pretrain trains the
+/// recipe as it stands here.
 struct ArchitectureTab: View {
-    var model: DevModeModel
-    @State private var selected: String?
+    @Bindable var model: DevModeModel
 
     var body: some View {
-        HSplitView {
-            List(model.recipes, selection: $selected) { recipe in
-                VStack(alignment: .leading) {
-                    Text(recipe.name)
-                    Text("\(Self.count(recipe.parameters.totalParams)) parameters").font(.caption).foregroundStyle(.secondary)
+        if let recipe = model.recipe {
+            let p = recipe.parameters
+            Form {
+                Section("Recipe") {
+                    Picker("Start from", selection: Binding(
+                        get: { model.recipes.first { $0.name == recipe.name }?.name ?? "" },
+                        set: { name in model.recipe = model.recipes.first { $0.name == name } })) {
+                        ForEach(model.recipes) { Text("\($0.name) · \(Self.count($0.parameters.totalParams))").tag($0.name) }
+                        if !model.recipes.contains(where: { $0.name == recipe.name }) { Text("Edited").tag("") }
+                    }
+                    .pickerStyle(.radioGroup)
+                    TextField("Name", text: field(\.name))
+                    LabeledContent("Family", value: recipe.family)
                 }
-                .tag(recipe.name)
+                Section("Shape") {
+                    number("Layers", \.numHiddenLayers, step: 1)
+                    number("Hidden size", \.hiddenSize, step: 64)
+                    number("MLP size", \.intermediateSize, step: 64)
+                    number("Attention heads", \.numAttentionHeads, step: 1)
+                    number("Key/value heads", \.numKeyValueHeads, step: 1)
+                    number("Vocabulary", \.vocabSize, step: 1024)
+                    number("Context (tokens)", \.maxPositionEmbeddings, step: 256)
+                    Toggle("QK RMSNorm", isOn: field(\.qkNorm))
+                    Toggle("Tie word embeddings", isOn: field(\.tieWordEmbeddings))
+                    if recipe.hiddenSize % max(recipe.numAttentionHeads, 1) != 0
+                        || recipe.numAttentionHeads % max(recipe.numKeyValueHeads, 1) != 0 {
+                        Label("Hidden size must divide by the heads, and heads by the key/value heads.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Section("Parameters") {
+                    Chart {
+                        BarMark(x: .value("Count", p.embeddingParams), y: .value("Part", "Embeddings"))
+                        BarMark(x: .value("Count", p.attentionParams), y: .value("Part", "Attention"))
+                        BarMark(x: .value("Count", p.mlpParams), y: .value("Part", "MLP"))
+                        BarMark(x: .value("Count", p.normParams), y: .value("Part", "Norms"))
+                    }
+                    .frame(height: 140)
+                    LabeledContent("Total", value: Self.count(p.totalParams))
+                }
             }
-            .frame(minWidth: 200)
-            if let recipe = model.recipes.first(where: { $0.name == selected }) ?? model.recipes.first {
-                Form {
-                    Section(recipe.name) {
-                        LabeledContent("Family", value: recipe.family)
-                        LabeledContent("Layers", value: "\(recipe.numHiddenLayers)")
-                        LabeledContent("Hidden size", value: "\(recipe.hiddenSize)")
-                        LabeledContent("MLP size", value: "\(recipe.intermediateSize)")
-                        LabeledContent("Attention heads", value: "\(recipe.numAttentionHeads) (\(recipe.numKeyValueHeads) key/value)")
-                        LabeledContent("Vocabulary", value: "\(recipe.vocabSize)")
-                        LabeledContent("Context", value: "\(recipe.maxPositionEmbeddings) tokens")
-                        LabeledContent("Tied embeddings", value: recipe.tieWordEmbeddings ? "yes" : "no")
-                    }
-                    Section("Parameters") {
-                        let p = recipe.parameters
-                        Chart {
-                            BarMark(x: .value("Count", p.embeddingParams), y: .value("Part", "Embeddings"))
-                            BarMark(x: .value("Count", p.attentionParams), y: .value("Part", "Attention"))
-                            BarMark(x: .value("Count", p.mlpParams), y: .value("Part", "MLP"))
-                            BarMark(x: .value("Count", p.normParams), y: .value("Part", "Norms"))
-                        }
-                        .frame(height: 140)
-                        LabeledContent("Total", value: Self.count(p.totalParams))
-                    }
-                }
-                .formStyle(.grouped)
-            } else {
-                Text("No recipes.").foregroundStyle(.secondary)
+            .formStyle(.grouped)
+        } else {
+            ContentUnavailableView("No recipes", systemImage: "square.stack.3d.up")
+        }
+    }
+
+    private func field<T>(_ key: WritableKeyPath<ArchitectureRecipe, T>) -> Binding<T> {
+        Binding(get: { model.recipe![keyPath: key] }, set: { model.recipe![keyPath: key] = $0 })
+    }
+
+    private func number(_ label: String, _ key: WritableKeyPath<ArchitectureRecipe, Int>, step: Int) -> some View {
+        LabeledContent(label) {
+            HStack {
+                TextField(label, value: field(key), format: .number.grouping(.never))
+                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 90)
+                Stepper(label, value: field(key), in: 1...1_000_000, step: step).labelsHidden()
             }
         }
     }
@@ -227,50 +242,135 @@ struct ArchitectureTab: View {
     }
 }
 
+/// Settings a built-in recipe was trained with, filled in when it is picked.
+struct PretrainSettings: Equatable {
+    var batch = 4
+    var learningRate = 3e-4
+    var warmup = 50
+    var seqLen = 512
+    var gradClip = 1.0
+    var maxTokens = 500_000_000
+    var checkpointEvery = 500
+    /// The recipe these were suggested for; picking another refills them.
+    var recipe = ""
+
+    static func suggested(for recipe: String) -> PretrainSettings {
+        switch recipe {
+        // ScamLens System One: batch 128 x 256 tokens, 8e-4 peak, 600 warmup,
+        // clip 1.0, 1.0B tokens (one M4 Pro, 64 GB: 26.6 GB on the GPU).
+        case "system-one-42m":
+            return PretrainSettings(batch: 128, learningRate: 8e-4, warmup: 600, seqLen: 256, gradClip: 1.0,
+                                    maxTokens: 1_000_000_000, recipe: recipe)
+        default:
+            return PretrainSettings(recipe: recipe)
+        }
+    }
+}
+
 struct PretrainTab: View {
-    var model: DevModeModel
-    @State private var recipe = ""
-    @State private var tokenizerDir = ""
-    @State private var datasetPath = ""
-    @State private var batch = "4"
-    @State private var accumulation = "4"
-    @State private var learningRate = "0.0003"
-    @State private var maxTokens = "500000000"
+    @Bindable var model: DevModeModel
+    @State private var start = "fresh"
+    @State private var from = ""
+    @State private var seed = ""
+    @State private var cacheLimit = ""
+    @State private var runName = ""
+    @State private var keepTokens = true
+
+    private var pretrained: [CheckpointMetadata] { model.checkpoints.filter { !$0.isFineTune } }
+    /// Kept on the model, so leaving the pane does not lose what was typed.
+    private var settings: Binding<PretrainSettings> { $model.pretrain }
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             Form {
-                Section("Run") {
-                    Picker("Recipe", selection: $recipe) {
-                        ForEach(model.recipes) { Text($0.name).tag($0.name) }
+                Section("Model") {
+                    LabeledContent("Recipe") {
+                        Text("\(model.recipe?.name ?? "—") · \(ArchitectureTab.count(model.recipe?.parameters.totalParams ?? 0))")
+                    }
+                    Picker("Use", selection: Binding(
+                        get: { model.recipes.first { $0.name == model.recipe?.name }?.name ?? "" },
+                        set: { name in
+                            model.recipe = model.recipes.first { $0.name == name }
+                            model.pretrain = .suggested(for: name)
+                        })) {
+                        ForEach(model.recipes) { Text("\($0.name) · \(ArchitectureTab.count($0.parameters.totalParams))").tag($0.name) }
+                        if model.recipes.first(where: { $0.name == model.recipe?.name }) == nil { Text("Edited in Architecture").tag("") }
+                    }
+                    .pickerStyle(.radioGroup)
+                }
+                Section("Data") {
+                    HStack {
+                        TextField("Tokenizer folder", text: $model.tokenizerDir)
+                        Button("…") { if let p = FilePicker.folder() { model.tokenizerDir = p } }
                     }
                     HStack {
-                        TextField("Tokenizer folder", text: $tokenizerDir)
-                        Button("…") { if let p = FilePicker.folder() { tokenizerDir = p } }
+                        TextField("Corpus (JSONL)", text: $model.corpusPath)
+                        Button("…") { if let p = FilePicker.file(types: ["jsonl", "json", "txt"]) { model.corpusPath = p } }
                     }
-                    HStack {
-                        TextField("Dataset (JSONL)", text: $datasetPath)
-                        Button("…") { if let p = FilePicker.file(types: ["jsonl", "json", "txt"]) { datasetPath = p } }
-                    }
-                    if tokenizerDir.isEmpty || datasetPath.isEmpty {
-                        Text("Without both a tokenizer and a dataset the run trains on synthetic tokens, and says so.")
+                    if model.tokenizerDir.isEmpty || model.corpusPath.isEmpty {
+                        Text("Without both a tokenizer and a corpus the run trains on synthetic tokens, says so, and cannot be chatted with.")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    TextField("Batch size", text: $batch)
-                    TextField("Gradient accumulation", text: $accumulation)
-                    TextField("Learning rate", text: $learningRate)
-                    TextField("Max tokens", text: $maxTokens)
+                    if let have = model.tokenizerVocab, let want = model.recipe?.vocabSize, have != want {
+                        HStack {
+                            Text("The tokenizer has \(have.formatted()) tokens; the recipe expects \(want.formatted()). \(have > want ? "Tokens past the recipe's vocabulary are dropped." : "Part of the embedding table is never used.")")
+                                .font(.caption).foregroundStyle(.orange)
+                            Button("Use \(have.formatted())") { model.recipe?.vocabSize = have }
+                        }
+                    }
+                }
+                Section("Start") {
+                    Picker("Start", selection: $start) {
+                        Text("Fresh run").tag("fresh")
+                        Text("Continue a checkpoint").tag("resume")
+                        Text("From a checkpoint's weights").tag("init")
+                    }
+                    .pickerStyle(.radioGroup)
+                    if start != "fresh" {
+                        Picker("Checkpoint", selection: $from) {
+                            Text("Choose…").tag("")
+                            ForEach(pretrained) { Text("\($0.runId) · step \($0.step) · loss \(String(format: "%.3f", $0.loss))").tag($0.checkpointDir) }
+                        }
+                        Text(start == "resume"
+                             ? "Carries on the same run: its optimizer, schedule and token count. Needs the same recipe."
+                             : "Continued pretraining: the weights, with a fresh optimizer and schedule. Needs the same recipe.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Settings") {
+                    TextField("Name", text: $runName, prompt: Text("run-…"))
+                    LabeledContent("Batch") {
+                        TextField("", value: settings.batch, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Window (tokens)") { Stepper("\(settings.wrappedValue.seqLen)", value: settings.seqLen, in: 16...8192, step: 16) }
+                    LabeledContent("Peak learning rate") {
+                        TextField("", value: settings.learningRate, format: .number).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Warmup steps") { Stepper("\(settings.wrappedValue.warmup)", value: settings.warmup, in: 0...100_000, step: 50) }
+                    LabeledContent("Tokens to train") {
+                        TextField("", value: settings.maxTokens, format: .number).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Checkpoint every (steps)") {
+                        TextField("", value: settings.checkpointEvery, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
+                    }
+                    DisclosureGroup("Advanced") {
+                        LabeledContent("Gradient clip") {
+                            TextField("", value: settings.gradClip, format: .number).multilineTextAlignment(.trailing)
+                        }
+                        Toggle("Keep the encoded corpus for the next run", isOn: $keepTokens)
+                        TextField("Seed", text: $seed, prompt: Text("random"))
+                        TextField("Cache cap (GB)", text: $cacheLimit, prompt: Text("none"))
+                        Text("Caps MLX's buffer cache. Uncapped evaluation once held 50 GB.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section {
                     HStack {
-                        Button("Start") { Task { await start() } }
+                        Button("Start") { Task { await begin() } }
                             .buttonStyle(.borderedProminent)
-                            .disabled(model.training || recipe.isEmpty)
+                            .disabled(model.training || model.recipe == nil || (start != "fresh" && from.isEmpty))
                         if model.training {
                             Button(model.paused ? "Resume" : "Pause") {
-                                Task {
-                                    if model.paused { await model.resume() } else { await model.pause() }
-                                }
+                                Task { if model.paused { await model.resume() } else { await model.pause() } }
                             }
                             Button("Stop", role: .destructive) { Task { await model.stop() } }
                         }
@@ -278,89 +378,126 @@ struct PretrainTab: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(width: 320)
+            .frame(width: 380)
 
-            VStack(alignment: .leading, spacing: 10) {
-                if let info = model.info {
-                    HStack(spacing: 18) {
-                        Metric(label: "Parameters", value: ArchitectureTab.count(info.parameters))
-                        Metric(label: "Device", value: info.device)
-                        Metric(label: "Training data", value: dataLine(info))
-                    }
-                }
-                if case .step(let step, let loss, let lr, _, let tps, let mem, let eta)? = model.lastStep {
-                    HStack(spacing: 18) {
-                        Metric(label: "Step", value: "\(step)")
-                        Metric(label: "Loss", value: String(format: "%.4f", loss))
-                        Metric(label: "LR", value: String(format: "%.2e", lr))
-                        Metric(label: "Tokens/s", value: String(format: "%.0f", tps))
-                        Metric(label: "Memory", value: String(format: "%.1f GB", mem))
-                        Metric(label: "ETA", value: Duration.seconds(eta).formatted(.units(allowed: [.hours, .minutes], width: .narrow)))
-                    }
-                }
-                Chart(model.losses) { point in
-                    LineMark(x: .value("Step", point.step), y: .value("Loss", point.loss))
-                }
-                .chartYAxisLabel("Loss")
-                .chartXAxisLabel("Step")
-                .frame(minHeight: 200)
-                .overlay {
-                    if model.losses.isEmpty {
-                        Text(model.training ? "Waiting for the first step…" : "No run yet.").foregroundStyle(.secondary)
-                    }
-                }
-                if !model.samples.isEmpty {
-                    Text("Samples (model output)").font(.headline)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(model.samples.enumerated()), id: \.offset) { _, sample in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Step \(sample.step): \(sample.prompt)").font(.caption).foregroundStyle(.secondary)
-                                    Text(sample.output).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 140)
-                }
-                if !model.log.isEmpty {
-                    ScrollView {
-                        VStack(alignment: .leading) {
-                            ForEach(Array(model.log.enumerated()), id: \.offset) { _, line in
-                                Text(line).font(.caption).textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 80)
-                }
-            }
+            PretrainRunView(model: model)
         }
         .onAppear {
-            if recipe.isEmpty { recipe = model.recipes.first?.name ?? "" }
-        }
-        .onChange(of: model.recipes) {
-            if recipe.isEmpty { recipe = model.recipes.first?.name ?? "" }
+            if let name = model.recipe?.name, model.pretrain.recipe != name { model.pretrain = .suggested(for: name) }
         }
     }
 
-    private func dataLine(_ info: DevModeModel.RunInfo) -> String {
+    private func begin() async {
+        let name = runName.trimmingCharacters(in: .whitespaces)
+        var config = TrainingJobConfig(runId: name.isEmpty ? "run-\(Int(Date().timeIntervalSince1970))" : name,
+                                       recipeName: model.recipe?.name ?? "")
+        let settings = model.pretrain
+        config.batchSize = settings.batch
+        config.learningRate = settings.learningRate
+        config.warmupSteps = settings.warmup
+        config.maxTokens = settings.maxTokens
+        config.seqLen = settings.seqLen
+        config.gradClip = settings.gradClip
+        config.checkpointEverySteps = settings.checkpointEvery
+        config.sampleEverySteps = max(10, settings.checkpointEvery / 2)
+        config.seed = Int(seed)
+        config.cacheLimitGB = Double(cacheLimit)
+        config.tokenizerDir = model.tokenizerDir.isEmpty ? nil : model.tokenizerDir
+        config.datasetPath = model.corpusPath.isEmpty ? nil : model.corpusPath
+        if keepTokens, config.datasetPath != nil {
+            config.tokenCache = (NSHomeDirectory() as NSString).appendingPathComponent(".zorp/training/token-cache.u32")
+        }
+        if start == "resume" { config.resumeFrom = from }
+        if start == "init" { config.initFrom = from }
+        await model.start(config: config, recipe: model.recipe)
+    }
+}
+
+/// A pretraining run as it goes: what it is training on, its training and
+/// held-out loss, and what the model writes.
+struct PretrainRunView: View {
+    var model: DevModeModel
+
+    private struct Point: Identifiable {
+        let series: String
+        let step: Int
+        let loss: Double
+        var id: String { "\(series)-\(step)" }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let info = model.info {
+                HStack(spacing: 18) {
+                    Metric(label: "Parameters", value: ArchitectureTab.count(info.parameters))
+                    Metric(label: "Device", value: info.device)
+                    Metric(label: "Training data", value: dataLine(info))
+                    if let held = info.valTokens, held > 0 { Metric(label: "Held out", value: "\(held.formatted()) tokens") }
+                }
+                if let step = info.resumedFromStep {
+                    Label("Resumed from step \(step.formatted())", systemImage: "arrow.uturn.forward").font(.callout)
+                } else if let from = info.initializedFrom {
+                    Label("Started from the weights of \((from as NSString).lastPathComponent)", systemImage: "arrow.down.doc").font(.callout)
+                }
+            }
+            if case .step(let step, let loss, let lr, _, let tps, let mem, let eta, _, let peak)? = model.lastStep {
+                HStack(spacing: 18) {
+                    Metric(label: "Step", value: "\(step)")
+                    Metric(label: "Loss", value: String(format: "%.4f", loss))
+                    if let held = model.valLosses.last { Metric(label: "Held-out loss", value: String(format: "%.4f", held.loss)) }
+                    Metric(label: "LR", value: String(format: "%.2e", lr))
+                    Metric(label: "Tokens/s", value: String(format: "%.0f", tps))
+                    Metric(label: "Memory", value: String(format: "%.1f GB", peak ?? mem))
+                    Metric(label: "ETA", value: Duration.seconds(eta).formatted(.units(allowed: [.hours, .minutes], width: .narrow)))
+                }
+            }
+            Chart(model.losses.map { Point(series: "Training", step: $0.step, loss: $0.loss) }
+                  + model.valLosses.map { Point(series: "Held out", step: $0.step, loss: $0.loss) }) { p in
+                LineMark(x: .value("Step", p.step), y: .value("Loss", p.loss))
+                    .foregroundStyle(by: .value("Series", p.series))
+            }
+            .chartYAxisLabel("Loss")
+            .chartXAxisLabel("Step")
+            .frame(minHeight: 200)
+            .overlay {
+                if model.losses.isEmpty {
+                    Text(model.training ? "Waiting for the first step…" : "No run yet.").foregroundStyle(.secondary)
+                }
+            }
+            if !model.samples.isEmpty {
+                Text("Samples (model output)").font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(model.samples.enumerated()), id: \.offset) { _, sample in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Step \(sample.step): \(sample.prompt)").font(.caption).foregroundStyle(.secondary)
+                                Text(sample.output).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 140)
+            }
+            if !model.log.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(Array(model.log.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.caption).textSelection(.enabled)
+                        }
+                    }
+                }
+                .frame(maxHeight: 80)
+            }
+        }
+    }
+
+    private func dataLine(_ info: RunInfo) -> String {
         switch info.data {
-        case "corpus"?: return "\(info.corpusTokens) corpus tokens" + (info.droppedTokens > 0 ? ", \(info.droppedTokens) dropped" : "")
+        case "corpus"?: return "\(info.corpusTokens.formatted()) corpus tokens" + (info.droppedTokens > 0 ? ", \(info.droppedTokens) dropped" : "")
         case "synthetic"?: return "Synthetic tokens"
         case let other?: return other
         case nil: return "Not reported"
         }
-    }
-
-    private func start() async {
-        var config = TrainingJobConfig(runId: "run-\(Int(Date().timeIntervalSince1970))", recipeName: recipe)
-        config.batchSize = Int(batch) ?? 4
-        config.gradientAccumulationSteps = Int(accumulation) ?? 4
-        config.learningRate = Double(learningRate) ?? 3e-4
-        config.maxTokens = Int(maxTokens) ?? 500_000_000
-        config.tokenizerDir = tokenizerDir.isEmpty ? nil : tokenizerDir
-        config.datasetPath = datasetPath.isEmpty ? nil : datasetPath
-        await model.start(config: config, runDir: ".zorp/training/run")
     }
 }
 
@@ -372,36 +509,6 @@ struct Metric: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
             Text(value).font(.callout).monospacedDigit()
-        }
-    }
-}
-
-struct RegistryTab: View {
-    @Bindable var app: AppState
-    var model: DevModeModel
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text("Checkpoints from local runs. Open in Zorp serves one on this Mac and points new messages at it.")
-                .font(.callout).foregroundStyle(.secondary)
-            List(model.checkpoints) { checkpoint in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(checkpoint.runId), step \(checkpoint.step)")
-                        Text("loss \(String(format: "%.4f", checkpoint.loss)) · \(checkpoint.createdAtIso)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: checkpoint.checkpointDir)])
-                    }
-                    Button("Open in Zorp") { Task { await model.open(checkpoint, in: app) } }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-            .overlay {
-                if model.checkpoints.isEmpty { Text("No checkpoints yet.").foregroundStyle(.secondary) }
-            }
         }
     }
 }

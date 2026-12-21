@@ -20,7 +20,10 @@ fn run(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("ZORP_STATE_DB", db)
         .env_remove("ZORP_API_KEY")
-        .env_remove("ZORP_BASE_URL")
+        // `resume` goes on to call a model. Point it at a port nothing
+        // listens on, so a model running on this machine (or a saved
+        // settings file) cannot make the test wait on a real answer.
+        .env("ZORP_BASE_URL", "http://127.0.0.1:9/v1")
         .output()
         .unwrap()
 }

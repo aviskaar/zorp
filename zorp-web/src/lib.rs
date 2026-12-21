@@ -8,6 +8,7 @@
 pub mod api;
 pub mod approval;
 pub mod artifacts;
+pub mod assistant;
 pub mod auth;
 pub mod code;
 #[cfg(feature = "code")]
@@ -29,6 +30,8 @@ pub mod prereg_infer;
 pub mod recall;
 pub mod renderer;
 pub mod settings;
+#[cfg(feature = "train")]
+pub mod specialize;
 pub mod speech;
 pub mod state;
 pub mod title;
@@ -162,6 +165,9 @@ pub async fn serve(options: ServeOptions) -> Result<Running, ServeError> {
     // The background dream pass, beside the recall sweep. A no-op unless
     // `ZORP_DREAM` turns it on, so the default server starts no such worker.
     dream::spawn_worker();
+
+    // The Assistant's scheduler. Idle until a job is waiting.
+    assistant::spawn_scheduler(state.clone());
 
     let router = api::router_with_ui(state, ui);
     let handle = tokio::spawn(async move { axum::serve(listener, router).await });

@@ -1,0 +1,61 @@
+{
+  "manifest_version": 1,
+  "id": "paper-generative-standin",
+  "version": "1.0.0",
+  "capability": {
+    "name": "Document intelligence (illustrative)",
+    "input_type": "file",
+    "output_renderer": "text_stream"
+  },
+  "model": {
+    "format": "onnx",
+    "precision": "fp16",
+    "onnx_opset": 17,
+    "artifact": {
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "size_bytes": 600000000,
+      "urls": [
+        "https://models.example.invalid/x",
+        "https://huggingface.co/aviskaar-lab/x"
+      ]
+    }
+  },
+  "tokenizer": {
+    "kind": "custom-bpe",
+    "vocab_size": 32000,
+    "framing": {
+      "prefix": null,
+      "suffix": null
+    },
+    "artifact": {
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "size_bytes": 900000,
+      "urls": [
+        "https://models.example.invalid/x",
+        "https://huggingface.co/aviskaar-lab/x"
+      ]
+    }
+  },
+  "io": {
+    "kind": "generation",
+    "streaming": true,
+    "max_new_tokens": 512
+  },
+  "context_length": 2048,
+  "runtime": {
+    "min_api_version": 1
+  },
+  "parity": {
+    "tolerance": 0.001,
+    "golden_set_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "budgets": {
+    "latency_ms_p95": 50,
+    "memory_mb": 300
+  },
+  "signature": {
+    "key_id": "release-2026-12",
+    "alg": "ed25519",
+    "sig": "AAAA"
+  }
+}

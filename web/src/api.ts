@@ -2465,6 +2465,7 @@ export interface TokenizerConfig {
   name: string;
   vocab_size: number;
   special_tokens?: string[];
+  keep_combining_marks?: boolean;
 }
 
 export interface TokenInspection {
@@ -2496,6 +2497,14 @@ export interface TrainingJobConfig {
   tokenizer_dir?: string;
   /** The corpus to train on. Absent means synthetic tokens. */
   dataset_path?: string;
+  /**
+   * A checkpoint to carry on from, as the registry listing named it. The
+   * server looks it up in the registry and refuses anything it did not list.
+   * Absent means a fresh run.
+   */
+  resume_from?: string;
+  /** Where to keep the encoded corpus so a resumed run skips encoding it. */
+  token_cache?: string;
 }
 
 export interface CheckpointMetadata {
@@ -2528,6 +2537,12 @@ export type TrainEvent =
       data?: string;
       corpus_tokens?: number;
       dropped_tokens?: number;
+      val_tokens?: number;
+      encode_seconds?: number;
+      // Absent is not a miss, and absent resumed_from_step is a fresh run.
+      token_cache_hit?: boolean;
+      resumed_from_step?: number;
+      resumed_from?: string;
     }
   | {
       type: "step";
@@ -2538,9 +2553,14 @@ export type TrainEvent =
       tok_per_sec: number;
       memory_gb: number;
       eta_seconds: number;
+      // Only on the steps the run evaluated its held-out tokens.
+      val_loss?: number;
+      peak_memory_gb?: number;
     }
   | { type: "sample"; step: number; prompt: string; output: string }
   | { type: "checkpoint"; step: number; loss: number; path: string }
+  | { type: "val"; step: number; loss: number }
+  | { type: "done" }
   | { type: "error"; message: string };
 
 export async function getDevStatus(): Promise<DevStatusResponse> {
@@ -2889,4 +2909,14 @@ export async function getCodeSearchStatus(): Promise<CodeSearchStatus> {
 
 export async function searchCode(query: string): Promise<CodeSearchResult> {
   return request<CodeSearchResult>("GET", `/api/code/search?q=${encodeURIComponent(query)}`);
+}
+
+/** Specialize (ADR 0158): one call per step. The server answers every one
+ * with the session's whole state, or `blocked` with what is missing. */
+export async function specialize(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<Record<string, unknown>> {
+  return (await request<Record<string, unknown>>(method, `/api/dev/specialize${path}`, body)) ?? {};
 }

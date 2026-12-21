@@ -834,6 +834,13 @@ resulting artifact, deliver it in the right form.
   `no_tool_trains_a_model_or_serves_a_checkpoint` in `zorp-agent/src/agent.rs`
   is what says so. See `docs/DECISIONS.md` (2026-09-19)
   and `docs/superpowers/plans/2026-09-14-zorp-developer-mode-pretraining.md`.
+  RL Studio's **Specialize** (ADR 0158, `zorp_train::specialize`,
+  `zorp-web/src/specialize.rs`, `python/specialize_*.py`) takes a file and a
+  goal to a tuned model through stages each gated on the files before it
+  (`missing_for`): group-disjoint stratified split, base and tuned scored on
+  one hashed test file, the tuned model kept only if it scores no lower. The
+  chat model only proposes the plan; `check_plan` and `audit` (numbers in its
+  note must appear in session files) check it, and a person approves.
   RL Studio adds fine-tuning and a feedback loop on top (ADR 0143,
   `docs/superpowers/specs/2026-10-27-rl-studio-design.md`). A fine-tune round
   (LoRA, SFT or DPO through `mlx-lm`, `mlx_finetune.py`) trains on a dataset
@@ -856,6 +863,48 @@ resulting artifact, deliver it in the right form.
   the manifest level and the run itself is verified on Metal. Run `cargo test
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
   changes.
+- The Assistant (`zorp-agent/src/assistant.rs`, `zorp-web/src/assistant.rs`,
+  the Mac app's Assistant mode, ADR 0159) is one long conversation on the
+  fixed session id `assistant`, left out of the sidebar, with a task list,
+  scheduled jobs and pings kept in `assistant.json` beside the session store.
+  Only that thread gets the `tasks` tool (allowed) and the `schedule` tool
+  (Ask under every preset, except `list`), so a person approves every job. A
+  30 second loop in `zorp-web` starts a due job as an ordinary turn through
+  `spawn_turn`, under the same policy and approver as a typed message: it
+  never interleaves with a running turn, collapses missed slots into one run,
+  skips with a ping when no workspace is chosen, and labels its message as a
+  scheduled job because the prompt may be model-written. Reminders ping and
+  run no model. `GET /api/assistant`, `DELETE /api/assistant/jobs/:id` and
+  `PUT`/`DELETE /api/assistant/tasks/:id` serve the tab, which polls and turns
+  new pings into notifications. Jobs run only while the app is open. Run
+  `cargo test -p zorp-agent` and `cargo test -p zorp-web --test assistant`
+  whenever it changes.
+- `zorp-model-pkg/`, `zorp-runtime/` and `zorp-core/` are the on-device model
+  platform (ADR 0155), consumed by the native apps in
+  [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold
+  UI and OS glue only; everything else goes through `zorp-core`, the one
+  UniFFI surface (`install`, `rollback`, `apply_revocations`, `active_version`, `installed`, `available`, `get_model`,
+  `classify`). `zorp-model-pkg` verifies and installs signed packages: a pinned
+  root key certifies a release key, which signs manifests and revocation lists
+  over RFC 8785 canonical JSON, each with its own domain prefix so one kind of
+  document cannot be replayed as another. It checks hashes on a private copy,
+  refuses same or older versions, keeps one previous version for rollback, and
+  refuses a stale revocation list. `zorp-runtime` is the `Encoder` (the
+  manifest's token framing, then truncation) and the ONNX Runtime `Classifier`.
+  The manifest schema and fixtures live in `spec/manifest/v1/`, and
+  `zorp-model-pkg/tests/spec_fixtures.rs` makes the Rust parser and the JSON
+  Schema agree on them. Three things are not negotiable. A package is verified
+  after it is copied, never before, so changing the staged files cannot change
+  what is installed. Token ids must equal the Python tokenizer's exactly
+  (`zorp-runtime/tests/parity.rs`), and the `tokenizers` crate stays pinned to
+  the Python 0.23 line it was fixtured against. And no signing key is ever
+  generated or held by CI: `zorp-pkg` reads seed files for throwaway keys only,
+  and the production root belongs on a hardware token. The models side is
+  `pkg/zorp_arch` in `aviskaar/models`: a PyTorch reference of the decoder,
+  ONNX export, and `zorp_arch.package`, which refuses to write a manifest when
+  the export drifts from the reference. Run `cargo test -p zorp-model-pkg -p
+  zorp-runtime -p zorp-core` whenever any of it changes; set
+  `ZORP_TEST_PACKAGE` to a built package to include the model tests.
 - `erbga/` is a standalone, zero-dependency implementation of published
   prior work (Rao, Janikow, Bhatia, Climer, MWAIS 2018): a genetic
   algorithm for graph community detection, validated against that work's
@@ -1321,7 +1370,7 @@ word instead. Prefer short, direct sentences over stacked clauses.
 
 ## Status
 
-Early/pre-alpha. The base harness and the research foundation
+Early. The base harness and the research foundation
 (`zorp-track`) are built and tested. All four capabilities, validate,
 investigate, co-write, and deliver, are built and tested. aryabhatta,
 the discovery layer, is built and tested as nine modules inside
