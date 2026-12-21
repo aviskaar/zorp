@@ -82,6 +82,43 @@ pub fn recall_index_path() -> PathBuf {
     }
 }
 
+/// Where the code index lives: `ZORP_CODE_DB`, else `code.db` beside the
+/// session store. One file holds every workspace that has been indexed.
+///
+/// Derived here, like the search index, so a build without the `code`
+/// feature still reports and clears a file an earlier build left. The index
+/// is read only with respect to the workspace: it is the one thing code
+/// intelligence writes, and it is never inside the tree it reads.
+pub fn code_index_path() -> PathBuf {
+    if let Ok(p) = std::env::var("ZORP_CODE_DB") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    let sessions = crate::session::Store::default_path();
+    match sessions.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join("code.db"),
+        _ => PathBuf::from("code.db"),
+    }
+}
+
+/// Where the semantic code index lives (#369): `ZORP_CODE_SEARCH_DB`, else
+/// `code-search.db` beside the code index's default place. Its own file, so
+/// code vectors never sit in the conversation index, and derived from the
+/// same workspaces as the code index, so it is cleared with it.
+pub fn code_search_index_path() -> PathBuf {
+    if let Ok(p) = std::env::var("ZORP_CODE_SEARCH_DB") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    let sessions = crate::session::Store::default_path();
+    match sessions.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join("code-search.db"),
+        _ => PathBuf::from("code-search.db"),
+    }
+}
+
 /// Every file zorp keeps, in the order a person would read them.
 ///
 /// Resolved through the same functions the code that writes them uses, so
@@ -102,6 +139,20 @@ pub fn files() -> Vec<StateFile> {
             "embeddings of past conversations, for recall. Rebuilt from the conversations above",
             recall_index_path(),
             Some("ZORP_RECALL_DB"),
+        ),
+        StateFile::new(
+            "code index",
+            "symbols, calls and imports read from workspaces you indexed, and any cached \
+             explanations. Rebuilt by indexing again; nothing in a workspace depends on it",
+            code_index_path(),
+            Some("ZORP_CODE_DB"),
+        ),
+        StateFile::new(
+            "code search index",
+            "embeddings of the code index's symbols and doc sections, made on this machine, \
+             for searching code by meaning. Rebuilt by building it again",
+            code_search_index_path(),
+            Some("ZORP_CODE_SEARCH_DB"),
         ),
         StateFile::new(
             "input history",
@@ -184,6 +235,26 @@ pub fn delete_search_index() -> std::io::Result<Cleared> {
     Ok(cleared)
 }
 
+/// Delete the code index, every workspace's at once.
+///
+/// Derived from the workspaces themselves, so indexing again rebuilds it.
+/// The semantic index goes with it. The cached explanations go with it; they were model-written and keyed on
+/// code that may since have changed.
+pub fn delete_code_index() -> std::io::Result<Cleared> {
+    let mut cleared = Cleared::default();
+    // The semantic index (#369) is built from the code index and goes with
+    // it, so nothing is left holding vectors of code that may have changed.
+    for index in [code_index_path(), code_search_index_path()] {
+        remove(&index, &mut cleared.removed)?;
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut name = index.clone().into_os_string();
+            name.push(suffix);
+            remove(Path::new(&name), &mut cleared.removed)?;
+        }
+    }
+    Ok(cleared)
+}
+
 /// Put the settings back to what the environment alone would give.
 ///
 /// Removes the settings file and the trust file. Not the conversations, and
@@ -238,6 +309,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::env::set_var("ZORP_STATE_DB", dir.path().join("sessions.db"));
             std::env::set_var("ZORP_RECALL_DB", dir.path().join("recall.db"));
+            std::env::set_var("ZORP_CODE_DB", dir.path().join("code.db"));
+            std::env::set_var("ZORP_CODE_SEARCH_DB", dir.path().join("code-search.db"));
             std::env::set_var("ZORP_HISTORY_FILE", dir.path().join("history"));
             std::env::set_var("ZORP_TRUST_FILE", dir.path().join("trust"));
             std::env::set_var("ZORP_CONFIG", dir.path().join("zorp.toml"));
@@ -256,6 +329,8 @@ mod tests {
             for var in [
                 "ZORP_STATE_DB",
                 "ZORP_RECALL_DB",
+                "ZORP_CODE_DB",
+                "ZORP_CODE_SEARCH_DB",
                 "ZORP_HISTORY_FILE",
                 "ZORP_TRUST_FILE",
                 "ZORP_CONFIG",
@@ -272,7 +347,7 @@ mod tests {
         guard.write("sessions.db", "not really a database");
 
         let files = files();
-        assert_eq!(files.len(), 6, "{files:?}");
+        assert_eq!(files.len(), 8, "{files:?}");
         for file in &files {
             assert!(!file.what.is_empty(), "{} has no explanation", file.label);
             assert!(file.path.is_absolute(), "{} is not absolute", file.label);
@@ -284,6 +359,43 @@ mod tests {
             Some("not really a database".len() as u64)
         );
         assert_eq!(conversations.env_var, Some("ZORP_STATE_DB"));
+    }
+
+    #[test]
+    fn the_code_index_is_listed_and_cleared_with_its_journal() {
+        let _lock = lock();
+        let guard = Guard::new();
+        let db = guard.write("code.db", "index");
+        let wal = guard.write("code.db-wal", "wal");
+        let sessions = guard.write("sessions.db", "keep");
+
+        let files = files();
+        let code = files.iter().find(|f| f.label == "code index").unwrap();
+        assert_eq!(code.path, db);
+        assert_eq!(code.env_var, Some("ZORP_CODE_DB"));
+        assert!(code.exists());
+
+        // The semantic index is derived from the same workspaces and goes
+        // with it (#369).
+        let vectors = guard.write("code-search.db", "vectors");
+        let search = files
+            .iter()
+            .find(|f| f.label == "code search index")
+            .unwrap();
+        assert_eq!(search.path, vectors);
+        assert_eq!(search.env_var, Some("ZORP_CODE_SEARCH_DB"));
+
+        let cleared = delete_code_index().unwrap();
+        assert_eq!(
+            cleared.removed,
+            vec![db.clone(), wal.clone(), vectors.clone()]
+        );
+        assert!(!db.exists() && !wal.exists() && !vectors.exists());
+        assert!(
+            sessions.exists(),
+            "clearing the code index touched the conversations"
+        );
+        assert!(delete_code_index().unwrap().is_empty());
     }
 
     /// Absent and empty are different answers. A listing that showed a file

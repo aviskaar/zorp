@@ -10,6 +10,9 @@ pub mod approval;
 pub mod artifacts;
 pub mod assistant;
 pub mod auth;
+pub mod code;
+#[cfg(feature = "code")]
+pub mod code_explain;
 pub mod compaction;
 pub mod documents;
 pub mod dream;

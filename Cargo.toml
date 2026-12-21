@@ -21,7 +21,7 @@ tempfile = { workspace = true }
 workspace = true
 
 [workspace]
-members = [".", "zorp-agent", "zorp-mcp", "zorp-eval", "zorp-stub", "zorp-track", "zorp-web", "zorp-search", "zorp-skill", "zorp-loopback", "zorp-recall", "zorp-voice", "zorp-train", "erbga", "zorp-model-pkg", "zorp-runtime", "zorp-core"]
+members = [".", "zorp-agent", "zorp-mcp", "zorp-eval", "zorp-stub", "zorp-track", "zorp-web", "zorp-search", "zorp-skill", "zorp-loopback", "zorp-recall", "zorp-voice", "zorp-train", "erbga", "zorp-model-pkg", "zorp-runtime", "zorp-core", "zorp-code-intel", "zorp-code-search"]
 exclude = ["zorp-desktop"]
 
 [workspace.package]
@@ -95,6 +95,21 @@ quick-xml = "0.41"
 # Nineteen crates arrive that the workspace did not have and every one of
 # them is MIT or MIT/Apache-2.0.
 pdf-extract = "0.12"
+# Code Intelligence (ADR 0154). Grammars are compiled into the binary at
+# build time, so indexing fetches nothing and runs nothing at run time. All
+# MIT; tree-sitter declares a Rust floor of 1.90, under ours.
+tree-sitter = "0.27"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+# MIT, both from the tree-sitter organization, like the two above.
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+# The Mermaid parser zorp-agent already ships for rendering (through
+# `merman`), used by zorp-code-intel to read diagrams as text (#367).
+merman-core = "0.7"
+# Directory walking that honours .gitignore. Used by zorp-agent and
+# zorp-code-intel.
+ignore = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
