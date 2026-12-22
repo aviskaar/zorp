@@ -6416,7 +6416,7 @@ dependencies = [
 
 [[package]]
 name = "zorp"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -6426,7 +6426,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-agent"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -6468,7 +6468,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-code-intel"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "ignore",
  "merman-core",
@@ -6485,7 +6485,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-code-search"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -6497,7 +6497,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-core"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "ed25519-dalek",
  "serde_json",
@@ -6511,7 +6511,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-eval"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "clap",
  "csv",
@@ -6530,14 +6530,14 @@ dependencies = [
 
 [[package]]
 name = "zorp-loopback"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "ureq 2.12.1",
 ]
 
 [[package]]
 name = "zorp-mcp"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6550,7 +6550,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-model-pkg"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6564,7 +6564,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-recall"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -6575,7 +6575,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-runtime"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "ort",
  "serde_json",
@@ -6585,7 +6585,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-search"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "serde_json",
  "ureq 2.12.1",
@@ -6593,14 +6593,14 @@ dependencies = [
 
 [[package]]
 name = "zorp-skill"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "zorp-stub"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -6609,7 +6609,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-track"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "duckdb",
@@ -6622,7 +6622,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-train"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "rustix",
  "serde",
@@ -6637,7 +6637,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-voice"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -6651,7 +6651,7 @@ dependencies = [
 
 [[package]]
 name = "zorp-web"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "async-stream",
  "axum 0.7.9",
