@@ -278,6 +278,33 @@ jobs:
             For macOS users, a standalone native desktop app (`Zorp.dmg`) is
             also attached to this release.
 
+            ### New in v0.9.0
+
+            - **Mac app redesign**: Chat, Assistant and RL Studio share one
+              window, with the mode switcher centred in the toolbar and a
+              resizable sidebar. Poppins type and rounded controls. Eight
+              themes under Settings > Appearance: Zorp Midnight (the
+              default), Zorp Daylight, One Dark, Dracula, Nord, Tokyo Night,
+              Catppuccin Mocha and Solarized Light. Settings is now a
+              sidebar list of sections, and the welcome guide has three steps
+              (ADR 0160).
+            - **Assistant**: a third Mac app mode with one long thread, tasks
+              and a scheduler (ADR 0159).
+            - **RL Studio**: its own Mac app mode, trained on your chat
+              feedback (ADR 0157). Chat with pretrained models, System One
+              pretraining, fine-tuning on current mlx-lm with a dataset you
+              supply (ADR 0156), and Specialize, an agent-run
+              dataset-to-model flow with code checks at every stage
+              (ADR 0158).
+            - **Model platform**: the manifest spec (ADR 0154), package
+              verification and store, the runtime classifier, the registry
+              client and its production registry at registry.zorp.dev,
+              hardware-token signing, and a pinned root set.
+            - **Code intelligence**: the `zorp-code-intel` crate.
+            - **bench**: keeps a thinking model's reasoning beside its
+              answer, and lists items every runtime that scored them got
+              wrong.
+
             ### New in v0.8.1
 
             - **Mac app welcome guide**: a new install, or Reset Settings,
