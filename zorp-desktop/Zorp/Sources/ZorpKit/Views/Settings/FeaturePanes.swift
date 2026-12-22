@@ -25,9 +25,16 @@ struct AgentMenu: View {
                 }
             }
         } label: {
-            Label(current, systemImage: "person.crop.circle")
+            HStack(spacing: 6) {
+                Text(verbatim: "Agent: \(current.prefix(1).uppercased() + current.dropFirst())")
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .zorpPill()
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("The agent this conversation runs under. Fixed once it has answered; branch to change it.")
     }
