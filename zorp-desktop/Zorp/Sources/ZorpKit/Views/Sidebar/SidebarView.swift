@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// Conversations, grouped by project, with the workspace at the foot.
+/// The one sidebar, in every mode: New chat, search, the projects, then
+/// the conversations in Chat, the Assistant's sections, or RL Studio's
+/// runs and models, with the workspace at the foot.
 public struct SidebarView: View {
     @Bindable var app: AppState
     @State private var search = ""
@@ -54,6 +56,7 @@ public struct SidebarView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Button {
+                app.mode = .chat
                 app.newChat()
             } label: {
                 HStack(spacing: 8) {
@@ -99,20 +102,12 @@ public struct SidebarView: View {
                             }
                         }
                     }
-                    let today = unfiled.filter(isToday)
-                    let earlier = unfiled.filter { !isToday($0) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        if !today.isEmpty || earlier.isEmpty {
-                            header("Today")
-                            ForEach(today) { row($0) }
-                            if app.sessions.isEmpty {
-                                Text("No conversations yet").font(.zorp(11)).foregroundStyle(theme.dim).padding(.horizontal, 10)
-                            }
-                        }
-                        if !earlier.isEmpty {
-                            header("Earlier", top: today.isEmpty ? 6 : 12)
-                            ForEach(earlier) { row($0) }
-                        }
+                    switch app.mode {
+                    case .chat: conversations
+                    // A search lists conversations in any mode.
+                    case _ where !search.isEmpty: conversations
+                    case .assistant: AssistantSidebarSections(app: app)
+                    case .studio: StudioSidebarSections(app: app)
                     }
                 }
             }
@@ -121,6 +116,7 @@ public struct SidebarView: View {
             .focused($listFocused)
             .focusEffectDisabled()
             .onMoveCommand { direction in
+                guard app.mode == .chat else { return }
                 let ids = order
                 guard !ids.isEmpty else { return }
                 let at = app.selectedSessionId.flatMap { ids.firstIndex(of: $0) }
@@ -135,6 +131,7 @@ public struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 14)
+        .frame(maxHeight: .infinity)
         .background(theme.chrome)
         .alert("New Project", isPresented: $naming) {
             TextField("Name", text: $newProjectName)
@@ -154,6 +151,25 @@ public struct SidebarView: View {
         }
     }
 
+    /// Today's and earlier conversations outside any project.
+    private var conversations: some View {
+        let today = unfiled.filter(isToday)
+        let earlier = unfiled.filter { !isToday($0) }
+        return VStack(alignment: .leading, spacing: 2) {
+            if !today.isEmpty || earlier.isEmpty {
+                header("Today")
+                ForEach(today) { row($0) }
+                if app.sessions.isEmpty {
+                    Text("No conversations yet").font(.zorp(11)).foregroundStyle(theme.dim).padding(.horizontal, 10)
+                }
+            }
+            if !earlier.isEmpty {
+                header("Earlier", top: today.isEmpty ? 6 : 12)
+                ForEach(earlier) { row($0) }
+            }
+        }
+    }
+
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             header(title)
@@ -161,39 +177,18 @@ public struct SidebarView: View {
         }
     }
 
-    /// Plain muted small caps on the chrome; nothing sticks or bands.
     private func header(_ title: String, top: CGFloat = 6) -> some View {
-        Text(title.uppercased())
-            .font(.zorp(11, weight: .semibold))
-            .tracking(0.88)
-            .foregroundStyle(theme.dim)
-            .padding(.horizontal, 10)
-            .padding(.top, top)
-            .padding(.bottom, 6)
-            .accessibilityAddTraits(.isHeader)
+        SidebarHeader(title, top: top)
     }
 
-    /// A row that selects the conversation `id`: radius 10, raised with a
-    /// hairline ring when selected.
+    /// A row that opens the conversation `id` in Chat.
     private func navRow<Label: View>(id: String, @ViewBuilder label: () -> Label) -> some View {
-        let selected = app.selectedSessionId == id
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
+        let content = label()
+        return SidebarRow(selected: app.mode == .chat && app.selectedSessionId == id, action: {
             app.selectedSessionId = id
+            app.mode = .chat
             listFocused = true
-        } label: {
-            HStack(spacing: 10) { label() }
-                .font(.zorp(13))
-                .foregroundStyle(selected ? theme.text : theme.text.opacity(0.78))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(shape.fill(selected ? theme.raised : Color.clear))
-                .overlay(shape.strokeBorder(selected ? theme.raisedRing : Color.clear, lineWidth: 1))
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        }) { content }
     }
 
     /// A project holding the open conversation starts open, any other shut;
@@ -377,5 +372,171 @@ public struct SidebarView: View {
                 Task { await app.deleteSession(session.id) }
             }
         }
+    }
+}
+
+/// Plain muted small caps on the chrome; nothing sticks or bands.
+struct SidebarHeader: View {
+    let title: String
+    var top: CGFloat = 6
+    @Environment(\.zorpTheme) private var theme
+
+    init(_ title: String, top: CGFloat = 6) {
+        self.title = title
+        self.top = top
+    }
+
+    var body: some View {
+        Text(title.uppercased())
+            .font(.zorp(11, weight: .semibold))
+            .tracking(0.88)
+            .foregroundStyle(theme.dim)
+            .padding(.horizontal, 10)
+            .padding(.top, top)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A sidebar entry in any mode: radius 10, raised with a hairline ring
+/// when selected. Plain buttons rather than a `List`, so the system
+/// highlight never shows.
+struct SidebarRow<Label: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+    @Environment(\.zorpTheme) private var theme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 10) { label() }
+                .font(.zorp(13))
+                .lineLimit(1)
+                .foregroundStyle(selected ? theme.text : theme.text.opacity(0.78))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(shape.fill(selected ? theme.raised : Color.clear))
+                .overlay(shape.strokeBorder(selected ? theme.raisedRing : Color.clear, lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A row's title and what trails it: a count, a stage, a dot.
+struct SidebarRowTitle<Trailing: View>: View {
+    let title: String
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(_ title: String, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.title = title
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        Text(title).truncationMode(.tail)
+        Spacer(minLength: 6)
+        trailing()
+    }
+}
+
+/// The Assistant's sections: Today is the whole page; the others show
+/// their one card with everything in it.
+struct AssistantSidebarSections: View {
+    @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SidebarHeader("Assistant")
+            ForEach(AssistantSection.allCases, id: \.self) { section in
+                SidebarRow(selected: app.assistantSection == section, action: { app.assistantSection = section }) {
+                    SidebarRowTitle(section.title) {
+                        if let count = count(section), count > 0 {
+                            Text("\(count)").font(.zorp(11))
+                                .foregroundStyle(section == .today ? theme.accent : theme.dim)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func count(_ section: AssistantSection) -> Int? {
+        let state = app.assistant.state
+        switch section {
+        case .today, .tasks: return state?.tasks.filter { !$0.done }.count
+        case .scheduled: return state?.jobs.count
+        case .recent: return nil
+        }
+    }
+}
+
+/// RL Studio's sections: runs are Specialize sessions, models are
+/// checkpoints, and the rest of the studio sits under them.
+struct StudioSidebarSections: View {
+    @Bindable var app: AppState
+    @AppStorage("rlstudio.specialize.session") private var sessionId = ""
+    @State private var runs: [SpecSummary] = []
+    @Environment(\.zorpTheme) private var theme
+    private var model: DevModeModel { app.studio }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SidebarHeader("Runs")
+            ForEach(runs) { run in
+                let selected = app.studioSection == .specialize && sessionId == run.id
+                SidebarRow(selected: selected, action: {
+                    sessionId = run.id
+                    app.studioSection = .specialize
+                }) {
+                    SidebarRowTitle(run.goal) {
+                        if selected, model.training {
+                            Circle().fill(theme.accent).frame(width: 7, height: 7)
+                        } else {
+                            Text(run.stage).font(.zorp(11)).foregroundStyle(run.stage == "evaluated" ? theme.ok : theme.dim)
+                        }
+                    }
+                }
+            }
+            SidebarRow(selected: app.studioSection == .specialize && sessionId.isEmpty, action: {
+                sessionId = ""
+                app.studioSection = .specialize
+            }) {
+                SidebarRowTitle("New run") {
+                    Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.dim)
+                }
+            }
+
+            SidebarHeader("Models", top: 12)
+            ForEach(model.checkpoints.reversed().prefix(3)) { c in
+                SidebarRow(selected: false, action: { app.studioSection = .models }) {
+                    SidebarRowTitle("\(c.runId) · \(c.isFineTune ? "tuned" : "pretrained")")
+                }
+            }
+            SidebarRow(selected: app.studioSection == .models, action: { app.studioSection = .models }) {
+                SidebarRowTitle(model.checkpoints.isEmpty ? "No models yet" : "All models") {
+                    if !model.checkpoints.isEmpty {
+                        Text("\(model.checkpoints.count)").font(.zorp(11)).foregroundStyle(theme.dim)
+                    }
+                }
+            }
+
+            SidebarHeader("Studio", top: 12)
+            ForEach([StudioSection.start, .feedback, .finetune, .pretrain, .tokenizer, .architecture], id: \.self) { section in
+                SidebarRow(selected: app.studioSection == section, action: { app.studioSection = section }) {
+                    SidebarRowTitle(section.title) {
+                        if section == .feedback, model.newExamples > 0 {
+                            Text("\(model.newExamples)").font(.zorp(11)).foregroundStyle(theme.accent)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: sessionId) { runs = (try? await model.client.specList()) ?? runs }
     }
 }

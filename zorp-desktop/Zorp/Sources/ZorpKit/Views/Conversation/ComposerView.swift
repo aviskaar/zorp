@@ -1,8 +1,17 @@
 import SwiftUI
 
 struct ComposerView: View {
+    /// Chat's composer: the editor over a row of controls. The Assistant's
+    /// ask bar: one row, a sparkle, the editor, then the same controls.
+    enum Style { case chat, askBar }
+
     @Bindable var app: AppState
     @Bindable var session: SessionViewModel
+    var style: Style = .chat
+    var placeholder = "Ask Zorp"
+    /// Text to drop into the editor, such as "Schedule a job"'s opening.
+    var prefill: Binding<String> = .constant("")
+    var onSend: () -> Void = {}
     @State private var text = ""
     @State private var useMemory = false
     @State private var voice = VoiceRecorder()
@@ -17,55 +26,22 @@ struct ComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !session.queue.isEmpty { queueList }
             voiceStatus
-            VStack(alignment: .leading, spacing: 10) {
-                editor
-                HStack(alignment: .center, spacing: 8) {
-                    controls
-                    if session.isRunning {
-                        Button {
-                            Task { await session.stop() }
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(theme.danger)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(theme.danger.opacity(0.15)))
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut(.escape, modifiers: [])
-                        .help("Stop (Esc)")
-                        .accessibilityLabel("Stop")
-                    }
-                    Button(action: submit) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(theme.onPrimary)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(theme.primary))
-                            .opacity(trimmed.isEmpty ? 0.45 : 1)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(trimmed.isEmpty)
-                    .help(session.isRunning ? "Queue (Return)" : "Send (Return)")
-                    .accessibilityLabel(session.isRunning ? "Queue" : "Send")
-                }
+            switch style {
+            case .chat: chatBox
+            case .askBar: askBar
             }
-            .padding(.leading, 18)
-            .padding(.trailing, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(theme.surface)
-                    .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.10), radius: 20, y: 12)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(theme.raisedRing, lineWidth: 1))
         }
-        .padding(.horizontal, 32)
-        .padding(.bottom, 24)
-        .frame(maxWidth: 784)
+        .padding(.horizontal, style == .chat ? 32 : 0)
+        .padding(.bottom, style == .chat ? 24 : 0)
+        .frame(maxWidth: style == .chat ? 784 : .infinity)
         .frame(maxWidth: .infinity)
         .onAppear { focused = true }
+        .onChange(of: prefill.wrappedValue) {
+            guard !prefill.wrappedValue.isEmpty else { return }
+            text = prefill.wrappedValue
+            prefill.wrappedValue = ""
+            focused = true
+        }
         .sheet(isPresented: $showPanel) {
             PanelSheet(app: app, session: session, isPresented: $showPanel)
         }
@@ -76,21 +52,97 @@ struct ComposerView: View {
         }
     }
 
+    private var chatBox: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            editor
+            HStack(alignment: .center, spacing: 8) {
+                controls
+                Spacer(minLength: 4)
+                contextMeter
+                sendButtons
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(theme.surface)
+                .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.10), radius: 20, y: 12)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(theme.raisedRing, lineWidth: 1))
+}
+
+    /// The design's 52pt bar; it grows with a long message.
+    private var askBar: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "sparkle")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.soft)
+            editor
+            controls
+            contextMeter
+            sendButtons
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
+        .frame(minHeight: 52)
+        .background(shape.fill(theme.surface))
+        .overlay(shape.strokeBorder(theme.border, lineWidth: 1))
+        .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.08), radius: 15, y: 10)
+    }
+
+    @ViewBuilder
+    private var sendButtons: some View {
+        if session.isRunning {
+            Button {
+                Task { await session.stop() }
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(theme.danger)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(theme.danger.opacity(0.15)))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.escape, modifiers: [])
+            .help("Stop (Esc)")
+            .accessibilityLabel("Stop")
+        }
+        Button(action: submit) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(theme.onPrimary)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(theme.primary))
+                .opacity(trimmed.isEmpty ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(trimmed.isEmpty)
+        .help(session.isRunning ? "Queue (Return)" : "Send (Return)")
+        .accessibilityLabel(session.isRunning ? "Queue" : "Send")
+    }
+
     private var editor: some View {
-        ZStack(alignment: .topLeading) {
+        // The ask bar is one line, so its placeholder sits on the text's line.
+        ZStack(alignment: style == .chat ? .topLeading : .leading) {
             if text.isEmpty {
-                Text(session.isRunning ? "Queue a follow-up…" : "Ask Zorp")
+                Text(session.isRunning ? "Queue a follow-up…" : placeholder)
                     .font(.zorp(14))
                     .foregroundStyle(theme.muted)
+                    .lineLimit(1)
                     .padding(.horizontal, 5)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, style == .chat ? 8 : 0)
                     .allowsHitTesting(false)
             }
             TextEditor(text: $text)
                 .font(.zorp(14))
                 .foregroundStyle(theme.text)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: 42, maxHeight: 160)
+                .frame(minHeight: style == .chat ? 42 : 22, maxHeight: 160)
                 .fixedSize(horizontal: false, vertical: true)
                 .focused($focused)
                 .onKeyPress(.return, phases: .down) { press in
@@ -238,16 +290,19 @@ struct ComposerView: View {
             if !(app.settings?.connections.isEmpty ?? true) {
                 ConnectionPicker(app: app, session: session)
             }
-            Spacer(minLength: 4)
-            if let fraction = session.contextFraction {
-                ContextMeter(fraction: fraction, used: session.usedTokens, limit: session.limitTokens ?? 0)
-            } else if session.usedTokens > 0 {
-                Text("\(session.usedTokens) tokens")
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(theme.dim)
-            }
         }
         .font(.zorp(12))
         .foregroundStyle(theme.muted)
+    }
+
+    @ViewBuilder
+    private var contextMeter: some View {
+        if let fraction = session.contextFraction {
+            ContextMeter(fraction: fraction, used: session.usedTokens, limit: session.limitTokens ?? 0)
+        } else if session.usedTokens > 0 {
+            Text("\(session.usedTokens) tokens")
+                .font(.zorpMono(11)).foregroundStyle(theme.dim)
+        }
     }
 
     private var isPreparing: Bool {
@@ -272,6 +327,7 @@ struct ComposerView: View {
         text = ""
         let memory = useMemory
         useMemory = false
+        onSend()
         Task { await session.send(message, memory: memory) }
     }
 }

@@ -12,37 +12,31 @@ public struct MainWindowView: View {
     }
 
     public var body: some View {
-        Group {
-            switch app.mode {
-            case .chat: chat
-            case .assistant: AssistantView(app: app)
-            case .studio: RLStudioView(app: app)
+        window
+            .overlay {
+                if app.showOnboarding {
+                    OnboardingView(app: app)
+                        .transition(.opacity.combined(with: .scale(scale: 1.02)))
+                }
             }
-        }
-        .overlay {
-            if app.showOnboarding {
-                OnboardingView(app: app)
-                    .transition(.opacity.combined(with: .scale(scale: 1.02)))
+            .animation(.easeInOut(duration: 0.35), value: app.showOnboarding)
+            .task { await app.start() }
+            .onChange(of: app.wantsWorkspacePicker) {
+                if app.wantsWorkspacePicker { WorkspacePicker.run(app: app) }
             }
-        }
-        .animation(.easeInOut(duration: 0.35), value: app.showOnboarding)
-        .task { await app.start() }
-        .onChange(of: app.wantsWorkspacePicker) {
-            if app.wantsWorkspacePicker { WorkspacePicker.run(app: app) }
-        }
-        .onChange(of: app.wantsSettings) {
-            if app.wantsSettings {
-                app.wantsSettings = false
-                openSettings()
+            .onChange(of: app.wantsSettings) {
+                if app.wantsSettings {
+                    app.wantsSettings = false
+                    openSettings()
+                }
             }
-        }
     }
 
-    /// Sidebar, conversation and files side by side under one title bar:
-    /// the wordmark on the left, the mode pill in the middle, the model,
-    /// Skills and Files on the right. The columns are the system's, so
-    /// their dividers drag.
-    private var chat: some View {
+    /// Every mode in one frame: the sidebar, the mode's page and the files
+    /// side by side under one title bar, with the wordmark on the left, the
+    /// mode pill in the middle, the model, Skills and Files on the right.
+    /// The columns are the system's, so their dividers drag.
+    private var window: some View {
         NavigationSplitView {
             SidebarView(app: app)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 264, max: 380)
@@ -52,7 +46,7 @@ public struct MainWindowView: View {
                         .zorpOwnBackground()
                 }
         } detail: {
-            ConversationView(app: app, session: app.current)
+            page
                 .frame(minWidth: 360)
                 .inspector(isPresented: $app.showFiles) {
                     FilesPane(app: app)
@@ -63,7 +57,8 @@ public struct MainWindowView: View {
         .navigationSplitViewStyle(.balanced)
         // The window keeps its title for the Window menu and accessibility;
         // the bar itself shows none.
-        .navigationTitle(app.current.title)
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
         .zorpHidesToolbarTitle()
         .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 1) }
         .background(WindowChrome())
@@ -113,6 +108,35 @@ public struct MainWindowView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+extension MainWindowView {
+    @ViewBuilder
+    private var page: some View {
+        switch app.mode {
+        case .chat: ConversationView(app: app, session: app.current)
+        case .assistant: AssistantView(app: app)
+        case .studio: RLStudioView(app: app)
+        }
+    }
+
+    private var title: String {
+        switch app.mode {
+        case .chat: app.current.title
+        case .assistant: "Assistant"
+        case .studio: "RL Studio"
+        }
+    }
+
+    /// Shown where the system shows a subtitle; the Assistant's says
+    /// whether its messages leave this Mac.
+    private var subtitle: String {
+        switch app.mode {
+        case .chat: ""
+        case .assistant: LocalModel.subtitle(app.settings)
+        case .studio: app.studioSection.title
         }
     }
 }
@@ -312,17 +336,6 @@ private struct WindowChrome: NSViewRepresentable {
         }
         view.subviews.forEach(underBar)
     }
-}
-
-extension ZorpTheme {
-    /// Lines between the frame and the content: a step softer than `border`.
-    var hairline: Color { border.opacity(0.75) }
-    /// A selected row or tab raised off the chrome.
-    var raised: Color { isDark ? text.opacity(0.06) : surface }
-    /// The ring around `raised`.
-    var raisedRing: Color { text.opacity(isDark ? 0.12 : 0.17) }
-    /// Secondary labels: counts, paths, timings. Quieter than `muted`.
-    var dim: Color { muted.opacity(0.8) }
 }
 
 extension ToolbarContent {

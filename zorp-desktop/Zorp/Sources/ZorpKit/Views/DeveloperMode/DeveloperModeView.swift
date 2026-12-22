@@ -129,6 +129,7 @@ struct TokenizerTab: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .onAppear {
             if dataset.isEmpty { dataset = model.corpusPath }
             if output.isEmpty { output = model.tokenizerDir }
@@ -138,6 +139,7 @@ struct TokenizerTab: View {
 
 struct FlowTokens: View {
     let tokens: [String]
+    @Environment(\.zorpTheme) private var theme
 
     /// A byte-level BPE token as a person reads it: the space marker `Ġ`
     /// shown as `␣` and the newline marker `Ċ` as `⏎`.
@@ -158,7 +160,7 @@ struct FlowTokens: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .padding(.horizontal, 4).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(index.isMultiple(of: 2) ? 0.12 : 0.24))
+                        .background(theme.primary.opacity(index.isMultiple(of: 2) ? 0.12 : 0.24))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
             }
@@ -171,6 +173,7 @@ struct FlowTokens: View {
 /// recipe as it stands here.
 struct ArchitectureTab: View {
     @Bindable var model: DevModeModel
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         if let recipe = model.recipe {
@@ -200,7 +203,7 @@ struct ArchitectureTab: View {
                     if recipe.hiddenSize % max(recipe.numAttentionHeads, 1) != 0
                         || recipe.numAttentionHeads % max(recipe.numKeyValueHeads, 1) != 0 {
                         Label("Hidden size must divide by the heads, and heads by the key/value heads.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(theme.warning)
                     }
                 }
                 Section("Parameters") {
@@ -210,11 +213,13 @@ struct ArchitectureTab: View {
                         BarMark(x: .value("Count", p.mlpParams), y: .value("Part", "MLP"))
                         BarMark(x: .value("Count", p.normParams), y: .value("Part", "Norms"))
                     }
+                    .foregroundStyle(theme.primary)
                     .frame(height: 140)
                     LabeledContent("Total", value: Self.count(p.totalParams))
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         } else {
             ContentUnavailableView("No recipes", systemImage: "square.stack.3d.up")
         }
@@ -269,6 +274,7 @@ struct PretrainSettings: Equatable {
 
 struct PretrainTab: View {
     @Bindable var model: DevModeModel
+    @Environment(\.zorpTheme) private var theme
     @State private var start = "fresh"
     @State private var from = ""
     @State private var seed = ""
@@ -309,12 +315,12 @@ struct PretrainTab: View {
                     }
                     if model.tokenizerDir.isEmpty || model.corpusPath.isEmpty {
                         Text("Without both a tokenizer and a corpus the run trains on synthetic tokens, says so, and cannot be chatted with.")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundStyle(theme.warning)
                     }
                     if let have = model.tokenizerVocab, let want = model.recipe?.vocabSize, have != want {
                         HStack {
                             Text("The tokenizer has \(have.formatted()) tokens; the recipe expects \(want.formatted()). \(have > want ? "Tokens past the recipe's vocabulary are dropped." : "Part of the embedding table is never used.")")
-                                .font(.caption).foregroundStyle(.orange)
+                                .font(.caption).foregroundStyle(theme.warning)
                             Button("Use \(have.formatted())") { model.recipe?.vocabSize = have }
                         }
                     }
@@ -366,18 +372,21 @@ struct PretrainTab: View {
                 Section {
                     HStack {
                         Button("Start") { Task { await begin() } }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(ZorpPrimaryButtonStyle())
                             .disabled(model.training || model.recipe == nil || (start != "fresh" && from.isEmpty))
                         if model.training {
                             Button(model.paused ? "Resume" : "Pause") {
                                 Task { if model.paused { await model.resume() } else { await model.pause() } }
                             }
+                            .buttonStyle(ZorpPillButtonStyle())
                             Button("Stop", role: .destructive) { Task { await model.stop() } }
+                                .buttonStyle(ZorpPillButtonStyle())
                         }
                     }
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .frame(width: 380)
 
             PretrainRunView(model: model)
@@ -417,6 +426,7 @@ struct PretrainTab: View {
 /// held-out loss, and what the model writes.
 struct PretrainRunView: View {
     var model: DevModeModel
+    @Environment(\.zorpTheme) private var theme
 
     private struct Point: Identifiable {
         let series: String
@@ -455,28 +465,37 @@ struct PretrainRunView: View {
                   + model.valLosses.map { Point(series: "Held out", step: $0.step, loss: $0.loss) }) { p in
                 LineMark(x: .value("Step", p.step), y: .value("Loss", p.loss))
                     .foregroundStyle(by: .value("Series", p.series))
+                    .lineStyle(LossChart.stroke(p.series))
             }
+            .chartForegroundStyleScale(LossChart.scale(theme))
             .chartYAxisLabel("Loss")
             .chartXAxisLabel("Step")
             .frame(minHeight: 200)
             .overlay {
                 if model.losses.isEmpty {
-                    Text(model.training ? "Waiting for the first step…" : "No run yet.").foregroundStyle(.secondary)
+                    Text(model.training ? "Waiting for the first step…" : "No run yet.").foregroundStyle(theme.muted)
                 }
             }
+            .padding(16)
+            .zorpCard()
             if !model.samples.isEmpty {
-                Text("Samples (model output)").font(.headline)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(model.samples.enumerated()), id: \.offset) { _, sample in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Step \(sample.step): \(sample.prompt)").font(.caption).foregroundStyle(.secondary)
-                                Text(sample.output).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Samples (model output)").font(.zorp(14, weight: .semibold, relativeTo: .headline))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(model.samples.enumerated()), id: \.offset) { _, sample in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Step \(sample.step): \(sample.prompt)").font(.caption).foregroundStyle(theme.muted)
+                                    Text(sample.output).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(maxHeight: 140)
                 }
-                .frame(maxHeight: 140)
+                .padding(16)
+                .zorpCard()
             }
             if !model.log.isEmpty {
                 ScrollView {
@@ -504,10 +523,11 @@ struct PretrainRunView: View {
 struct Metric: View {
     let label: String
     let value: String
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(label).font(.caption2).foregroundStyle(theme.muted)
             Text(value).font(.callout).monospacedDigit()
         }
     }

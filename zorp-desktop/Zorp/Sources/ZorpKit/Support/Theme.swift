@@ -118,6 +118,29 @@ public extension Font {
     }
 }
 
+/// Roles derived from the palette, shared by every mode.
+extension ZorpTheme {
+    /// Lines between the frame and the content, and between rows in a
+    /// panel: a step softer than `border`.
+    var hairline: Color { border.opacity(0.75) }
+    /// A selected row or tab raised off the chrome.
+    var raised: Color { isDark ? text.opacity(0.06) : surface }
+    /// The ring around `raised`.
+    var raisedRing: Color { text.opacity(isDark ? 0.12 : 0.17) }
+    /// Secondary labels: counts, paths, timings. Quieter than `muted`.
+    var dim: Color { muted.opacity(0.8) }
+    /// A row sunk into a panel: a few percent of the text colour over `surface`.
+    var inset: Color { text.opacity(isDark ? 0.025 : 0.045) }
+}
+
+extension Font {
+    /// Paths, times, models and steps. The design's JetBrains Mono isn't
+    /// bundled, so this is the system monospace.
+    static func zorpMono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+}
+
 private extension Color {
     init(hex: UInt32) {
         self.init(
