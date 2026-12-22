@@ -33,6 +33,8 @@ public struct SettingsView: View {
         TabView {
             ModelSettingsView(app: app)
                 .tabItem { Label("Model", systemImage: "cpu") }
+            AppearanceSettingsView()
+                .tabItem { Label("Appearance", systemImage: "paintpalette") }
             ConnectionsSettingsView(app: app)
                 .tabItem { Label("Connections", systemImage: "point.3.connected.trianglepath.dotted") }
             WorkspaceSettingsView(app: app)
@@ -47,6 +49,58 @@ public struct SettingsView: View {
                 .tabItem { Label("Doctor", systemImage: "stethoscope") }
         }
         .frame(width: 660, height: 580)
+    }
+}
+
+/// Picks one of the named themes. The app reads the same key and applies it.
+struct AppearanceSettingsView: View {
+    @AppStorage("zorp.theme") private var themeID = ZorpTheme.default.id
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 14)], spacing: 14) {
+                ForEach(ZorpTheme.all) { theme in
+                    Button { themeID = theme.id } label: {
+                        ThemeSwatch(theme: theme, selected: theme.id == themeID)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.name)
+                    .accessibilityAddTraits(theme.id == themeID ? .isSelected : [])
+                }
+            }
+            .padding(20)
+        }
+    }
+}
+
+private struct ThemeSwatch: View {
+    let theme: ZorpTheme
+    let selected: Bool
+    @Environment(\.zorpTheme) private var current
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottomLeading) {
+                RoundedRectangle(cornerRadius: 10).fill(theme.bg)
+                RoundedRectangle(cornerRadius: 6).fill(theme.surface)
+                    .frame(width: 70, height: 34)
+                    .padding(10)
+                HStack(spacing: 6) {
+                    Circle().fill(theme.primary).frame(width: 14, height: 14)
+                    Circle().fill(theme.accent).frame(width: 14, height: 14)
+                }
+                .padding(.leading, 20).padding(.bottom, 20)
+            }
+            .frame(height: 74)
+            Text(theme.name)
+                .font(.zorp(12, weight: selected ? .semibold : .regular))
+        }
+        .padding(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(selected ? current.primary : current.border, lineWidth: selected ? 2 : 1)
+        )
+        .contentShape(Rectangle())
     }
 }
 

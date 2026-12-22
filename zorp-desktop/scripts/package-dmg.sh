@@ -47,6 +47,12 @@ if [ -f "${REPO_ROOT}/zorp-desktop/icons/icon.icns" ]; then
   cp "${REPO_ROOT}/zorp-desktop/icons/icon.icns" "${APP_PATH}/Contents/Resources/AppIcon.icns"
 fi
 
+# Poppins, registered at launch through ATSApplicationFontsPath in Info.plist.
+# Copied here rather than shipped as a SwiftPM resource, because Bundle.module
+# does not resolve inside this hand-assembled bundle.
+mkdir -p "${APP_PATH}/Contents/Resources/Fonts"
+cp "${SWIFT_DIR}"/Fonts/*.ttf "${SWIFT_DIR}/Fonts/OFL.txt" "${APP_PATH}/Contents/Resources/Fonts/"
+
 # Ad-hoc code signing for macOS Gatekeeper compatibility
 echo "==> Signing Zorp.app (ad-hoc)..."
 codesign --force --deep --sign - "${APP_PATH}"
