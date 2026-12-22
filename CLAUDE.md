@@ -53,8 +53,8 @@ resulting artifact, deliver it in the right form.
   Poppins bundled into the DMG; see `docs/DECISIONS.md` (2026-12-21). The
   Files pane runs an `.html` file as a page with scripts on
   (`ArtifactWebView`), walled by an opaque origin, a non-persistent store and
-  a content rule list that always refuses loopback and refuses the rest of
-  the network unless the person allows it for that page, and opens addresses
+  a content rule list that refuses loopback addresses as written and the
+  rest of the network unless the person allows it for that page, and opens addresses
   a person types (`BrowserPage`); see `docs/DECISIONS.md` (2026-12-22).
 - `zorp-track/` is zorp's own research foundation (multi-track evidence
   records, git-backed pre-registration, checkpoints, DuckDB),

@@ -67,8 +67,12 @@ public struct FilesPane: View {
         }
         .onChange(of: selected) {
             allowsNetwork = false
+            preview = nil
             Task { await open() }
         }
+        // New bytes are a new page: a rewrite never inherits the network
+        // the person allowed for what was there before.
+        .onChange(of: preview) { allowsNetwork = false }
     }
 
     static func isPage(_ path: String) -> Bool {
@@ -108,7 +112,7 @@ public struct FilesPane: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
                 barButton("chevron.left", "Back", help: page.canGoBack ? "Back" : "Close the page") {
-                    if page.canGoBack { page.view.goBack() } else { self.page = nil }
+                    if page.canGoBack { page.view.goBack() } else { self.page = nil; address = "" }
                 }
                 barButton("chevron.right", "Forward", help: "Forward") { page.view.goForward() }
                     .disabled(!page.canGoForward)
@@ -121,7 +125,7 @@ public struct FilesPane: View {
                     if let url = page.url { NSWorkspace.shared.open(url) }
                 }
                 .disabled(page.url == nil)
-                barButton("xmark.circle", "Close page", help: "Close the page") { self.page = nil }
+                barButton("xmark.circle", "Close page", help: "Close the page") { self.page = nil; address = "" }
             }
             .buttonStyle(.plain)
             .font(.system(size: 11))
@@ -155,7 +159,7 @@ public struct FilesPane: View {
                 .accessibilityLabel(allowsNetwork ? "Network allowed" : "Network blocked")
                 .help(allowsNetwork
                     ? "This page may load from the internet. Click to block it again."
-                    : "This page is offline. Click to let it load scripts, fonts and images from the internet. The local Zorp server stays blocked either way.")
+                    : "This page is offline. Click to let it load scripts, fonts and images from the internet. Addresses on this Mac (localhost, 127.0.0.1) stay blocked either way.")
                 Button { reloadToken += 1 } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 22, height: 22).contentShape(Rectangle())
                 }

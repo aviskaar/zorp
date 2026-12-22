@@ -13,6 +13,15 @@ import WebKit
     }
 }
 
+@Test func onlyAWebAddressIsHandedToTheDefaultBrowser() {
+    for url in ["https://zorp.dev", "http://example.com/a"] {
+        #expect(ArtifactWebView.opensOutside(URL(string: url)!), "\(url)")
+    }
+    for url in ["file:///tmp/run.command", "file:///Applications/Calculator.app", "x-apple.systempreferences:", "mailto:a@b.c", "zorp://x"] {
+        #expect(!ArtifactWebView.opensOutside(URL(string: url)!), "\(url)")
+    }
+}
+
 @Test func theRulesAlwaysBlockLoopbackAndBlockTheRestUnlessAllowed() throws {
     func filters(_ allowing: Bool) throws -> [String] {
         let data = Data(ArtifactWebView.ruleJSON(allowingNetwork: allowing).utf8)
@@ -26,7 +35,8 @@ import WebKit
     }
     #expect(try filters(true).allSatisfy { !$0.contains("|") }, "WebKit's url-filter has no alternation")
     #expect(try filters(false).count == (try filters(true).count) + 2)
-    for url in ["http://127.0.0.1:7777/api/sessions", "http://localhost/", "ws://[::1]:9/", "https://0.0.0.0/", "http://LOCALHOST:7777/"] {
+    for url in ["http://127.0.0.1:7777/api/sessions", "http://localhost/", "ws://[::1]:9/", "https://0.0.0.0/", "http://LOCALHOST:7777/",
+                "http://localhost.:7777/", "http://x.localhost/", "http://[::ffff:7f00:1]/", "http://[::ffff:127.0.0.1]/"] {
         #expect(hits(url), "\(url)")
     }
     for url in ["https://cdn.jsdelivr.net/npm/three", "https://localhost.example.com/"] {
@@ -73,6 +83,8 @@ final class Canary: @unchecked Sendable {
         new Image().src = 'http://127.0.0.1:\(port)/i';
         const s = document.createElement('script'); s.src = 'http://localhost:\(port)/s'; document.body.appendChild(s);
         try { new WebSocket('ws://127.0.0.1:\(port)/w'); } catch (e) {}
+        for (const h of ['localhost.', 'x.localhost', '[::ffff:127.0.0.1]', '127.1', '2130706433', '0x7f.1'])
+          fetch('http://' + h + ':\(port)/v').catch(() => {});
         </script></body></html>
         """
     }

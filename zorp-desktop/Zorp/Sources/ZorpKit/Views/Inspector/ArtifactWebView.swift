@@ -90,12 +90,15 @@ public struct ArtifactWebView: NSViewRepresentable {
             decidePolicyFor action: WKNavigationAction,
             decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
         ) {
-            if let url = action.request.url, ArtifactWebView.leavesThePage(url) {
-                if action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
-                decisionHandler(.cancel)
+            // A subframe is a load like an image and the rule list already
+            // decides it; only the page itself being replaced is stopped here.
+            guard action.targetFrame?.isMainFrame ?? true,
+                  let url = action.request.url, ArtifactWebView.leavesThePage(url) else {
+                decisionHandler(.allow)
                 return
             }
-            decisionHandler(.allow)
+            if action.navigationType == .linkActivated { ArtifactWebView.openOutside(url) }
+            decisionHandler(.cancel)
         }
 
         public func webView(
@@ -105,7 +108,7 @@ public struct ArtifactWebView: NSViewRepresentable {
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
             if let url = action.request.url, ArtifactWebView.leavesThePage(url) {
-                NSWorkspace.shared.open(url)
+                ArtifactWebView.openOutside(url)
             }
             return nil
         }
@@ -118,13 +121,34 @@ public struct ArtifactWebView: NSViewRepresentable {
         return !["about", "data", "blob"].contains(scheme)
     }
 
+    /// Only a web address goes to the default browser. Anything else would
+    /// go to LaunchServices, and a `file:` link to a `.command` or an `.app`
+    /// the model also wrote would run it on one click, past every approval.
+    nonisolated static func opensOutside(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    static func openOutside(_ url: URL) {
+        if opensOutside(url) { NSWorkspace.shared.open(url) }
+    }
+
     /// The WebKit content-blocker JSON. Loopback is always refused; the rest
     /// of the network only when `allowingNetwork` is false. One rule per
     /// scheme and host, because WebKit's url-filter has no `|`: a pattern
     /// with one fails to compile, and then no page loads at all.
+    ///
+    /// The loopback rule matches the address as written, after WebKit's own
+    /// URL parsing (which turns `127.1` or `2130706433` into `127.0.0.1`). It
+    /// cannot see DNS, so a public name that resolves to 127.0.0.1 is not
+    /// caught. With the network off that request is refused anyway; with it
+    /// on, the person chose to let the page out.
     nonisolated static func ruleJSON(allowingNetwork: Bool) -> String {
         let schemes = ["https?", "wss?"]
-        let loopback = [#"localhost"#, #"127\.[0-9.]+"#, #"0\.0\.0\.0"#, #"\[::1\]"#, #"\[::\]"#]
+        let loopback = [
+            #"localhost\.?"#, #"[^/:]*\.localhost\.?"#, #"127\.[0-9.]+"#, #"0\.0\.0\.0"#,
+            #"\[::1\]"#, #"\[::\]"#, #"\[::ffff:7f[0-9a-f:]*\]"#, #"\[::ffff:127\.[0-9.]+\]"#,
+            #"\[0:0:0:0:0:0:0:1\]"#,
+        ]
         var filters = schemes.flatMap { scheme in loopback.map { "^\(scheme)://\($0)[:/?#]" } }
         if !allowingNetwork { filters += schemes.map { "^\($0)://" } }
         let rules = filters.map { filter -> [String: Any] in
