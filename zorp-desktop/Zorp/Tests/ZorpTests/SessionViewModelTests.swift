@@ -97,7 +97,7 @@ func stubClient() -> ZorpClient {
             func sessionCreated(_ id: String) {}
             func sessionsChanged() {}
             func needsWorkspace() { asked = true }
-            func turnFinished() {}
+            func filesChanged() {}
         }
         let host = Host()
         let vm = SessionViewModel(client: stubClient())
@@ -111,6 +111,23 @@ func stubClient() -> ZorpClient {
         } else {
             Issue.record("expected an error row")
         }
+    }
+
+    @Test func aFinishedToolRefreshesTheFilesBeforeTheTurnEnds() {
+        final class Host: SessionHost {
+            var refreshes = 0
+            func sessionCreated(_ id: String) {}
+            func sessionsChanged() {}
+            func needsWorkspace() {}
+            func filesChanged() { refreshes += 1 }
+        }
+        let host = Host()
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s2b")
+        vm.host = host
+        vm.apply(ServerEvent(seq: 1, kind: .toolStarted(name: "write_file", phrase: nil)))
+        #expect(host.refreshes == 0)
+        vm.apply(ServerEvent(seq: 2, kind: .tool(name: "write_file", summary: "wrote lighthouse.html", phrase: nil)))
+        #expect(host.refreshes == 1)
     }
 
     @Test func approvalsPostAllow() async {

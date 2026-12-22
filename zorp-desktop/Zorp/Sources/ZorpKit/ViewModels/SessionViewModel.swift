@@ -10,8 +10,10 @@ public protocol SessionHost: AnyObject {
     func sessionsChanged()
     /// A turn was refused because no workspace is chosen.
     func needsWorkspace()
-    /// A turn finished, so the Files pane may have something new.
-    func turnFinished()
+    /// A tool call finished or a turn ended, so the Files pane may have
+    /// something new. Every tool counts, since a shell or MCP tool can
+    /// write files as well as write_file can.
+    func filesChanged()
     /// A run produced a file worth opening, such as an investigate draft.
     func openFile(_ path: String)
 }
@@ -188,6 +190,7 @@ public final class SessionViewModel {
             } else {
                 append(.tool(name: name, phrase: phrase, summary: summary, state: state))
             }
+            host?.filesChanged()
         case .verify(let command, let passed):
             append(.verify(command: command, passed: passed))
         case .notice(let text):
@@ -359,7 +362,7 @@ public final class SessionViewModel {
                 break
             }
         }
-        host?.turnFinished()
+        host?.filesChanged()
         host?.sessionsChanged()
         if !queue.isEmpty {
             let next = queue.removeFirst()
