@@ -45,12 +45,13 @@ struct AgentMenu: View {
 struct SkillsPopover: View {
     @Bindable var app: AppState
     @State private var active: ActiveSkillListing?
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Skills").font(.headline)
             if let offer = app.skillListing?.offer, !offer.withheld.isEmpty {
-                Text(offer.reason).font(.caption).foregroundStyle(.secondary)
+                Text(offer.reason).font(.caption).foregroundStyle(theme.muted)
             }
             if let skills = app.skillListing?.skills, !skills.isEmpty {
                 ForEach(skills) { skill in
@@ -58,10 +59,10 @@ struct SkillsPopover: View {
                     let state = active?.skills.first { $0.name == skill.name }
                     HStack(alignment: .firstTextBaseline) {
                         Image(systemName: state?.active == true ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(state?.active == true ? Color.green : Color.secondary)
+                            .foregroundStyle(state?.active == true ? theme.ok : theme.muted)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(skill.name).bold()
-                            Text(skill.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Text(skill.description).font(.caption).foregroundStyle(theme.muted).lineLimit(2)
                         }
                         Spacer()
                         Text(skill.scope).font(.caption2).foregroundStyle(.tertiary)
@@ -69,9 +70,9 @@ struct SkillsPopover: View {
                     .opacity(withheld ? 0.5 : 1)
                 }
                 Text("A checkmark means the skill's instructions are in this conversation's context. The model loads skills itself when a task matches.")
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(theme.muted)
             } else {
-                Text("No skills installed.").foregroundStyle(.secondary)
+                Text("No skills installed.").foregroundStyle(theme.muted)
             }
         }
         .padding()
@@ -86,40 +87,53 @@ struct SkillsPopover: View {
 
 struct AgentsSettingsView: View {
     @Bindable var app: AppState
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
-        Form {
+        SettingsPage(
+            title: "Agents",
+            subtitle: "Flavors with a description, picked per conversation. Put a flavor file in ~/.zorp/flavors/ or the workspace's .zorp/flavors/ to add one."
+        ) {
             if let agents = app.agentListing?.agents, !agents.isEmpty {
                 ForEach(agents) { agent in
-                    Section(agent.name) {
-                        if let description = agent.description { Text(description) }
-                        LabeledContent("Scope", value: agent.scope)
-                        if let model = agent.model { LabeledContent("Model", value: model) }
+                    SettingsSectionLabel(agent.name)
+                    SettingsGroup {
+                        if let description = agent.description {
+                            SettingsRow(nil) { Text(description).font(.zorp(13)) }
+                        }
+                        SettingsValueRow(label: "Scope", value: agent.scope)
+                        if let model = agent.model { SettingsValueRow(label: "Model", value: model, mono: true) }
                         if let broken = agent.broken {
-                            Text(broken).foregroundStyle(.red)
+                            SettingsRow(nil) { Text(broken).font(.zorp(12)).foregroundStyle(theme.danger) }
                         }
                         if agent.wantsPrivilege {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(agent.trusted
-                                    ? "Trusted. Its privileged settings apply."
-                                    : "Asks for more than an ordinary agent. Its privileged settings are ignored until you trust it, and editing the file revokes that.")
-                                    .font(.caption).foregroundStyle(agent.trusted ? Color.secondary : Color.orange)
-                                ForEach(agent.privilegeSummary, id: \.self) { line in
-                                    Text("• \(line)").font(.caption)
-                                }
-                                if !agent.trusted {
-                                    Button("Trust \(agent.name)") { Task { await app.trust(agent: agent) } }
+                            SettingsRow(nil) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(agent.trusted
+                                        ? "Trusted. Its privileged settings apply."
+                                        : "Asks for more than an ordinary agent. Its privileged settings are ignored until you trust it, and editing the file revokes that.")
+                                        .font(.zorp(12)).foregroundStyle(agent.trusted ? theme.muted : theme.warning)
+                                    ForEach(agent.privilegeSummary, id: \.self) { line in
+                                        Text("\u{2022} \(line)").font(.zorp(12)).foregroundStyle(theme.muted)
+                                    }
+                                    if !agent.trusted {
+                                        Button("Trust \(agent.name)") { Task { await app.trust(agent: agent) } }
+                                            .buttonStyle(.settingsSecondary)
+                                            .padding(.top, 4)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             } else {
-                Text("No agents. Put a flavor file in ~/.zorp/flavors/ or in the workspace's .zorp/flavors/ to add one.")
-                    .foregroundStyle(.secondary)
+                SettingsGroup {
+                    SettingsRow(nil) {
+                        Text("No agents yet.").font(.zorp(13)).foregroundStyle(theme.muted)
+                    }
+                }
             }
         }
-        .formStyle(.grouped)
         .task { await app.refreshCapabilities() }
     }
 }
@@ -128,31 +142,43 @@ struct McpSettingsView: View {
     @Bindable var app: AppState
     @State private var listing: McpListing?
     @State private var error: String?
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
-        Form {
+        SettingsPage(
+            title: "MCP servers",
+            subtitle: listing?.why ?? "Tool servers Zorp can load for a conversation."
+        ) {
             if let listing {
-                Section {
-                    Text(listing.why).font(.callout)
-                    if let warning = listing.warning { Text(warning).foregroundStyle(.orange) }
-                    ForEach(listing.sources, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                if let warning = listing.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.zorp(12)).foregroundStyle(theme.warning)
+                }
+                if !listing.sources.isEmpty {
+                    SettingsGroup {
+                        ForEach(listing.sources, id: \.self) { source in
+                            SettingsRow(nil) {
+                                Text(source).font(.system(size: 12, design: .monospaced)).foregroundStyle(theme.muted).textSelection(.enabled)
+                            }
+                        }
+                    }
                 }
                 ForEach(listing.servers) { server in
-                    Section(server.name) {
-                        LabeledContent("Transport", value: server.transport)
-                        if let command = server.command { LabeledContent("Command", value: command.joined(separator: " ")) }
-                        if let url = server.url { LabeledContent("URL", value: url) }
-                        LabeledContent("Trust", value: server.trust)
-                        LabeledContent("Loaded", value: server.loaded ? "yes" : "no")
+                    SettingsSectionLabel(server.name)
+                    SettingsGroup {
+                        SettingsValueRow(label: "Transport", value: server.transport)
+                        if let command = server.command { SettingsValueRow(label: "Command", value: command.joined(separator: " "), mono: true) }
+                        if let url = server.url { SettingsValueRow(label: "URL", value: url, mono: true) }
+                        SettingsValueRow(label: "Trust", value: server.trust)
+                        SettingsValueRow(label: "Loaded", value: server.loaded ? "yes" : "no")
                     }
                 }
             } else if let error {
-                Text(error).foregroundStyle(.red)
+                Text(error).font(.zorp(13)).foregroundStyle(theme.danger)
             } else {
-                ProgressView()
+                ProgressView().controlSize(.small)
             }
         }
-        .formStyle(.grouped)
         .task {
             do { listing = try await app.client.mcp() } catch { self.error = error.localizedDescription }
         }
@@ -163,36 +189,49 @@ struct DataSettingsView: View {
     @Bindable var app: AppState
     @State private var state: DataState?
     @State private var confirm: String?
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
-        Form {
+        SettingsPage(
+            title: "Data",
+            subtitle: "What Zorp keeps on this Mac. None of these touch a file in your workspace."
+        ) {
             if let state {
-                Section("What Zorp keeps on this Mac") {
+                SettingsGroup {
                     ForEach(state.files) { file in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(file.label).bold()
-                                Spacer()
+                        SettingsRow(file.label, detail: file.what, labelWidth: nil) {
+                            VStack(alignment: .trailing, spacing: 2) {
                                 Text(file.exists ? ByteCountFormatter.string(fromByteCount: file.bytes ?? 0, countStyle: .file) : "not created")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.zorp(12)).foregroundStyle(theme.muted)
+                                Text(file.path)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(theme.muted.opacity(0.8))
+                                    .textSelection(.enabled)
+                                    .lineLimit(1).truncationMode(.middle)
                             }
-                            Text(file.what).font(.caption).foregroundStyle(.secondary)
-                            Text(file.path).font(.caption2).foregroundStyle(.tertiary).textSelection(.enabled)
+                            .frame(width: 250, alignment: .trailing)
                         }
                     }
                 }
-                Section {
-                    Button("Delete All Conversations…", role: .destructive) { confirm = "conversations" }
-                    Button("Delete the Search Index…", role: .destructive) { confirm = "index" }
-                    Button("Reset Settings…", role: .destructive) { confirm = "settings" }
-                    Text(state.resetNote).font(.caption).foregroundStyle(.secondary)
-                    Text("None of these touch a file in your workspace.").font(.caption).foregroundStyle(.secondary)
+                SettingsSectionLabel("Clear")
+                SettingsGroup {
+                    SettingsRow("Conversations", detail: "Every conversation in the store", labelWidth: nil) {
+                        Button("Delete All Conversations\u{2026}", role: .destructive) { confirm = "conversations" }
+                            .buttonStyle(.settingsDanger)
+                    }
+                    SettingsRow("Search index", detail: "Rebuilt from the conversations", labelWidth: nil) {
+                        Button("Delete the Search Index\u{2026}", role: .destructive) { confirm = "index" }
+                            .buttonStyle(.settingsDanger)
+                    }
+                    SettingsRow("Settings", detail: state.resetNote, labelWidth: nil) {
+                        Button("Reset Settings\u{2026}", role: .destructive) { confirm = "settings" }
+                            .buttonStyle(.settingsDanger)
+                    }
                 }
             } else {
-                ProgressView()
+                ProgressView().controlSize(.small)
             }
         }
-        .formStyle(.grouped)
         .task { await load() }
         .confirmationDialog("This cannot be undone.", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
             Button("Delete", role: .destructive) {
@@ -223,48 +262,56 @@ struct DoctorSettingsView: View {
     @Bindable var app: AppState
     @State private var report: DoctorReport?
     @State private var busy = false
+    @Environment(\.zorpTheme) private var theme
 
     var body: some View {
-        Form {
+        SettingsPage(
+            title: "Doctor",
+            subtitle: "What this build can do and whether it can reach anything. The report never contains a key, only whether one is set."
+        ) {
             if let report {
-                Section {
-                    LabeledContent("Version", value: report.version)
-                    LabeledContent("Endpoint", value: report.baseURL)
-                    Label(report.healthy ? "Everything checked is fine." : "Something needs attention.",
-                          systemImage: report.healthy ? "checkmark.seal" : "exclamationmark.triangle")
-                        .foregroundStyle(report.healthy ? Color.green : Color.orange)
+                SettingsGroup {
+                    SettingsValueRow(label: "Version", value: report.version, mono: true)
+                    SettingsValueRow(label: "Endpoint", value: report.baseURL, mono: true)
+                    SettingsRow(nil) {
+                        Label(report.healthy ? "Everything checked is fine." : "Something needs attention.",
+                              systemImage: report.healthy ? "checkmark.seal" : "exclamationmark.triangle")
+                            .font(.zorp(13))
+                            .foregroundStyle(report.healthy ? theme.ok : theme.warning)
+                    }
                 }
-                Section("Checks") {
+                SettingsSectionLabel("Checks")
+                SettingsGroup {
                     ForEach(Array(report.checks.enumerated()), id: \.offset) { _, check in
-                        HStack(alignment: .firstTextBaseline) {
-                            Image(systemName: symbol(check.health)).foregroundStyle(color(check.health))
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(check.label)
-                                Text(check.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        SettingsRow(nil) {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Image(systemName: symbol(check.health)).foregroundStyle(color(check.health))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(check.label).font(.zorp(13))
+                                    Text(check.detail).font(.zorp(12)).foregroundStyle(theme.muted).textSelection(.enabled)
+                                }
                             }
                         }
                     }
                 }
             } else {
-                ProgressView()
+                ProgressView().controlSize(.small)
             }
-            Section {
-                HStack {
-                    Spacer()
-                    Button("Copy Report") {
-                        guard let report else { return }
-                        let text = report.checks.map { "[\($0.health)] \($0.label): \($0.detail)" }.joined(separator: "\n")
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString("zorp \(report.version)\n\(text)", forType: .string)
-                    }
-                    .disabled(report == nil)
-                    Button(busy ? "Checking…" : "Check the Endpoint") { Task { await load(probe: true) } }
-                        .disabled(busy)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Copy report") {
+                    guard let report else { return }
+                    let text = report.checks.map { "[\($0.health)] \($0.label): \($0.detail)" }.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("zorp \(report.version)\n\(text)", forType: .string)
                 }
-                Text("The report never contains a key, only whether one is set.").font(.caption).foregroundStyle(.secondary)
+                .buttonStyle(.settingsSecondary)
+                .disabled(report == nil)
+                Button(busy ? "Checking\u{2026}" : "Check the endpoint") { Task { await load(probe: true) } }
+                    .buttonStyle(.settingsPrimary)
+                    .disabled(busy)
             }
         }
-        .formStyle(.grouped)
         .task { await load(probe: false) }
     }
 
@@ -285,9 +332,9 @@ struct DoctorSettingsView: View {
 
     private func color(_ health: String) -> Color {
         switch health {
-        case "ok": return .green
-        case "bad": return .red
-        default: return .secondary
+        case "ok": return theme.ok
+        case "bad": return theme.danger
+        default: return theme.muted
         }
     }
 }
