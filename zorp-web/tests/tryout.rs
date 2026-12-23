@@ -27,9 +27,14 @@ fn agent_binary() -> PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            // target/debug/deps/tryout-<hash> -> target/debug
-            let profile_dir = std::env::current_exe().unwrap();
-            let profile_dir = profile_dir.parent().unwrap().parent().unwrap();
+            // The test binary sits somewhere under target/debug or
+            // target/release, and how deep depends on the cargo version, so
+            // find that directory by name.
+            let test_exe = std::env::current_exe().unwrap();
+            let profile_dir = test_exe
+                .ancestors()
+                .find(|dir| dir.ends_with("debug") || dir.ends_with("release"))
+                .expect("the test binary is not under debug or release");
             let mut cargo = std::process::Command::new(env!("CARGO"));
             cargo.args(["build", "-p", "zorp-agent", "--locked", "-j", "4"]);
             // `cargo test` hands this process its own package's variables.
