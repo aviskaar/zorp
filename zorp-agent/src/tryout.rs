@@ -297,7 +297,8 @@ pub fn run_one(
     let mut agent = Command::new(exe);
     agent
         .current_dir(&work)
-        .args(["--yes", "--no-verify"])
+        // Not --yes. See `Policy::confined_to` for what this allows.
+        .args(["--confined", "--no-verify"])
         .args(["--base-url", &options.base_url])
         .args(["--model", &options.model])
         .args(["--provider", options.provider])
@@ -466,7 +467,10 @@ pub struct Report {
     pub model: String,
     pub endpoint: String,
     pub hardware: Hardware,
+    /// The `srt` mode, or `off`.
     pub sandbox: String,
+    /// What holds the shell whatever the sandbox is. Always `SHELL_RULE`.
+    pub shell: &'static str,
     pub max_steps: usize,
     pub timeout_secs: u64,
     pub repetitions: u32,
@@ -514,6 +518,20 @@ pub fn summarize(runs: &[RunResult]) -> Summary {
             n if n % 2 == 1 => Some(steps[mid] as f64),
             _ => Some((steps[mid - 1] + steps[mid]) as f64 / 2.0),
         },
+    }
+}
+
+/// What every task's shell runs under, sandbox or not: the check in
+/// `Policy::confined_to`. The words say it is a check, because it is one.
+pub const SHELL_RULE: &str = "limited to the task directory by a text check";
+
+/// The sandbox line. With `srt` off the check on the command text is all
+/// there is, and the line must not read as more than that.
+fn sandbox_label(mode: &str) -> String {
+    if mode == "off" {
+        format!("off (shell {SHELL_RULE})")
+    } else {
+        format!("{mode} (and shell {SHELL_RULE})")
     }
 }
 
@@ -566,7 +584,7 @@ pub fn render(report: &Report) -> String {
         report.endpoint,
         hw.cpu,
         hw.os,
-        report.sandbox,
+        sandbox_label(&report.sandbox),
         report.max_steps,
         report.timeout_secs,
         report.repetitions,
@@ -623,6 +641,7 @@ mod tests {
                 os: "macOS 15.6 (aarch64)".into(),
             },
             sandbox: "off".into(),
+            shell: SHELL_RULE,
             max_steps: 20,
             timeout_secs: 300,
             repetitions: 1,
@@ -811,7 +830,7 @@ mod tests {
              model     qwen3-coder:30b\n\
              endpoint  ollama, loopback\n\
              hardware  Apple M3 Pro, 36 GB RAM, macOS 15.6 (aarch64)\n\
-             sandbox   off\n\
+             sandbox   off (shell limited to the task directory by a text check)\n\
              limits    20 steps, 300s per task, 1 run(s) each\n\
              \n\
              passed    1 of 2 attempted (50%), 1 not run\n\

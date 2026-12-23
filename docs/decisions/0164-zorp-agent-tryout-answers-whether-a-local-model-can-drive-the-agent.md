@@ -39,21 +39,62 @@ check with no model and requires the check to fail.
 manifest, contracts and SQLite, and it runs tasks in place inside the
 checkout. `zorp-agent` cannot depend on `zorp-eval` without shipping all of
 that. What is reused is the contract: the same task files, the same one-shot
-agent with `--yes`, and the same `ZORP_TRACE_FILE` trace.
+agent, and the same `ZORP_TRACE_FILE` trace. It does not run with `--yes`
+as `compat` does; see the next two paragraphs.
 
 **Each run is its own process in its own directory.** The parent runs the
 binary it is (`current_exe`) once per task, in a fresh temporary directory,
 in its own process group, and kills the group at the timeout. The scripts
 and the trace sit beside the working directory, never in it, so the agent
 cannot read the check. The child gets a throwaway `ZORP_STATE_DB`, so a
-tryout leaves nothing in the conversation store. File tools are confined to
-the directory. Shell commands are confined only under `srt`. A sandbox mode
+tryout leaves nothing in the conversation store. A sandbox mode
 somebody already chose, by flag, variable, flavor or saved setting, is passed
 on as chosen. When nobody chose, the run uses `--sandbox workspace` if `srt`
-is usable and says `sandbox off` in the block if it is not. The model,
+is usable and `off` if it is not. The model,
 endpoint and provider are resolved once in the parent and passed as flags;
 `--flavor` is not forwarded, because a project flavor would not be found from
 a temporary directory.
+
+**A task run is confined without a sandbox.** Most installs have no `srt`,
+and the first draft ran the child with `--yes`, so a command a small model
+wrote ran on the person's machine behind only the hard denylist. The child
+now runs with a hidden `--confined` flag, which is
+`ApprovalMode::NonInteractive` plus `Policy::confined_to`
+(`zorp-agent/src/policy.rs`),
+applied after every flavor override so nothing loosens it. Nothing is asked:
+an ask is a no. File tools are allowed, since they already refuse a path
+outside the directory. `run_command` is allowed only when its text passes a
+check, and denied with the reason otherwise. The check is an allowlist, not
+a longer denylist, because the programs that reach a network or run other
+text cannot be listed. A command part may start one of about thirty-five
+named programs that only read or write files named in their arguments
+(`cat`, `grep`, `echo`, `cp`, `rm`, `tee`), or a script. No word may be an
+absolute path, start with `~`, hold `..` or expand a variable, and `cd` is
+not on the list, so a relative path stays under the directory. `sed`, `awk`,
+`find`, `xargs`, `env` and every interpreter are out, because each can run a
+program or write a file named inside an argument. Background processes and
+subagents are denied and MCP servers are not started. A denial is an
+ordinary tool result, and three in a row end the run as `blocked by policy`,
+a fail.
+
+**A script runs only if the setup wrote it.** A check of the command text
+cannot see `write_file evil.sh` followed by `sh evil.sh`. So the policy
+hashes every file in the directory when the child starts, and `sh FILE` runs
+only when the file's content is one of those hashes. A renamed copy still
+runs. An edited or new script does not. A command that runs a script may
+hold nothing else that writes, or the script could change between the check
+and the run.
+
+**It is a text check and the block says so.** The line reads `sandbox   off
+(shell limited to the task directory by a text check)`. It stops what a
+model does by mistake. It does not watch the process: an allowed program
+that follows a symbolic link, or reads an argument the check took for data,
+is not seen. Nothing on the list makes a link and the setup scripts make
+none. Under `srt` the same check still applies, so the same model is held to
+the same rule on every machine, and the operating system enforces the
+boundary as well. The check is stricter than a real run: a model that edits
+with `sed` is refused and must use the file tools, which costs steps, so a
+tryout pass rate is a floor on what the model does unconfined.
 
 **The parent grades, not the child.** The child runs with `--no-verify`. A
 pass needs the trace to end `complete` and `verify.sh`, run by the parent, to

@@ -1235,7 +1235,11 @@ resulting artifact, deliver it in the right form.
   nothing but a POSIX shell and stay in their directory; two tests in
   `tryout.rs` hold the list to that, so a task added later has to pass them.
   The child gets its own `ZORP_STATE_DB`, so a tryout never reaches the
-  conversation store. Run `cargo test -p zorp-agent --lib tryout` and
+  conversation store. The child never runs with `--yes`: it runs
+  `--confined`, which asks nobody and allows a shell command only when
+  `Policy::confined_to` passes its text (an allowlist of programs, no path
+  out of the directory, and only scripts the setup wrote). That is a text
+  check and not a sandbox, and the block's `sandbox` line says so. Run `cargo test -p zorp-agent --lib tryout` and
   `cargo test -p zorp-agent --test tryout_cli` whenever it changes.
 - `zorp --init` looks for a local model server first (`src/detect.rs`,
   ADR 0163): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,

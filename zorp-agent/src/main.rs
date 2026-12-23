@@ -210,6 +210,11 @@ struct Cli {
     /// Attach image file(s) to the prompt. Can be specified multiple times.
     #[arg(long = "image", global = true, value_name = "PATH")]
     images: Vec<PathBuf>,
+    /// What `tryout` runs each task under: nobody is asked anything, the
+    /// file tools are allowed, and the shell runs only what
+    /// `Policy::confined_to` lets through. It wins over --yes.
+    #[arg(long, global = true, hide = true)]
+    confined: bool,
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -638,6 +643,7 @@ fn main() {
                 cli.yes,
                 cli.no_verify,
                 use_recall,
+                cli.confined,
                 &overrides,
             );
         }
@@ -2074,6 +2080,7 @@ fn tryout(
         endpoint: tryout::endpoint_kind(&base_url, provider.name()),
         hardware: tryout::hardware(),
         sandbox,
+        shell: tryout::SHELL_RULE,
         max_steps: options.max_steps,
         timeout_secs: timeout,
         repetitions: reps,
@@ -2560,10 +2567,19 @@ fn run(
     auto_approve: bool,
     no_verify: bool,
     use_recall: bool,
+    confined: bool,
     overrides: &Overrides,
 ) {
     let cancel = install_cancel();
-    let approval = ApprovalMode::terminal(auto_approve);
+    // A confined run has nobody to ask and must never wait on a prompt, so
+    // an ask is a no whatever --yes said, and a project flavor is not
+    // trusted on its say-so either.
+    let auto_approve = auto_approve && !confined;
+    let approval = if confined {
+        ApprovalMode::NonInteractive
+    } else {
+        ApprovalMode::terminal(auto_approve)
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let (user_flavor, project_flavor) = resolve_flavor(overrides);
     let gated = gated_flavor(
@@ -2612,10 +2628,19 @@ fn run(
         approval,
     )
     .register_builtins_filtered(merged.tools.enabled.as_deref())
-    .with_policy(build_policy(overrides.approval.as_deref(), &gated, &cwd))
+    .with_policy(if confined {
+        // Last, so no override above it can loosen it.
+        build_policy(overrides.approval.as_deref(), &gated, &cwd).confined_to(&cwd)
+    } else {
+        build_policy(overrides.approval.as_deref(), &gated, &cwd)
+    })
     .with_sandbox_mode(sandbox_mode(overrides, &gated));
 
-    agent = attach_mcp_tools(agent, overrides, true);
+    // An MCP server is a program from the person's own configuration, and
+    // starting it is not something a confined run gets to do.
+    if !confined {
+        agent = attach_mcp_tools(agent, overrides, true);
+    }
 
     agent = attach_verifier(agent, no_verify, &gated);
 

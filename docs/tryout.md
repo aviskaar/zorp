@@ -12,7 +12,7 @@ zorp tryout (zorp 0.9.0)
 model     qwen3-coder:30b
 endpoint  ollama, loopback
 hardware  Apple M3 Pro, 36 GB RAM, macOS 15.6 (aarch64)
-sandbox   off
+sandbox   off (shell limited to the task directory by a text check)
 limits    20 steps, 300s per task, 1 run(s) each
 
 passed    15 of 17 attempted (88%), 1 not run
@@ -85,12 +85,41 @@ contains your home directory.
 
 ## What it runs on your machine
 
-The agent runs with `--yes`: commands the model writes are run without
-asking. Its file tools cannot leave the temporary directory. Its shell
-commands can, unless `srt` is installed, in which case `tryout` uses
-`--sandbox workspace` by default. A sandbox mode you have already chosen, by
-flag, `ZORP_SANDBOX`, flavor or saved setting, is used as it is. The block
-says which it was. The hard
+A small model makes mistakes, so a task run gets much less than a normal
+`zorp-agent` run. Nobody is asked anything and nothing waits on a prompt:
+whatever is not allowed below is refused, the model is told why, and three
+refusals in a row end the task as a fail with `blocked by policy`.
+
+- **Files.** The file tools read and write inside the task's temporary
+  directory and refuse any path that leaves it.
+- **Shell.** A command runs only if every part of it passes a check:
+  - The program is one of `ls cat head tail wc grep echo printf pwd true
+    false test [ export touch mkdir cp mv rm chmod tee sort uniq cut tr diff
+    cmp nl basename dirname seq md5sum sha256sum shasum md5`.
+  - Or it is a script (`sh FILE`, `bash FILE`, `./FILE`) whose content is
+    exactly a file the task's setup put there. A script the model wrote or
+    edited does not run. A script runs in a command of its own, with
+    nothing beside it that writes.
+  - No word is an absolute path, starts with `~`, holds `..`, or expands a
+    variable. There is no `cd`, so the shell stays in the task directory.
+  - No `sh -c`, `eval`, `source`, pipe into a shell, backticks or
+    subshell. `$(...)` is held to the same rules.
+  - `PATH`, `IFS`, `LD_*` and the like cannot be set.
+- **Everything else.** Background processes, subagents, web search and MCP
+  servers are off for a task run.
+
+This is a check on the text of a command. It is not a sandbox. It stops the
+mistakes a model makes: `rm -rf ~`, `curl ... | sh`, `pip install`, a
+write to `/etc`. It does not watch the process, so it cannot promise that an
+allowed program never touches a file outside the directory for a reason the
+check could not read from the words. It is also stricter than a real run, so
+a model that edits with `sed` or `python` is told no and has to use the file
+tools, which costs it steps.
+
+If `srt` is installed, `tryout` also uses `--sandbox workspace` by default,
+and that is a real boundary enforced by the operating system. A sandbox mode
+you have already chosen, by flag, `ZORP_SANDBOX`, flavor or saved setting, is
+used as it is. The block's `sandbox` line says which it was. The hard
 denylist applies either way. See `docs/THREAT_MODEL.md`.
 
 The setup and check scripts are zorp's own. They use a POSIX shell, write

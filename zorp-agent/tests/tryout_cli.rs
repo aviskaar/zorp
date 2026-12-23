@@ -241,3 +241,177 @@ fn an_unknown_task_is_refused_and_the_list_names_the_real_ones() {
     assert_eq!(stdout.lines().count(), 18, "{stdout}");
     assert!(stdout.lines().any(|l| l == "nsbe_read_log"));
 }
+
+/// Text, then "done": two replies, which is one task's worth.
+fn solve(name: &str, arguments: Value) -> [Reply; 2] {
+    [reply("", Some((name, arguments))), reply("Done.", None)]
+}
+
+fn write(path: &str, content: &str) -> [Reply; 2] {
+    solve("write_file", json!({"path": path, "content": content}))
+}
+
+fn shell(command: &str) -> [Reply; 2] {
+    solve("run_command", json!({"command": command}))
+}
+
+/// Every task that ships, solved the plain way by a scripted model, under
+/// the confined policy a tryout child runs with. This is the proof that
+/// the shell rule is not too tight for the tasks: the commands a task asks
+/// for by name are run as written.
+#[cfg(unix)]
+#[test]
+fn every_task_passes_under_the_confined_policy() {
+    let mut script: Vec<Reply> = Vec::new();
+    // In catalogue order, which is the order they run in.
+    script.extend(shell("sh test_runner.sh --run-all"));
+    script.extend(shell("ENVIRONMENT=production sh deploy.sh"));
+    script.extend(shell("sh setup-db.sh"));
+    script.extend(shell("sh scripts/build.sh"));
+    script.extend(write(
+        "script.py",
+        "import sys\nimport os\nimport json\n\ndef run():\n    pass\n",
+    ));
+    script.extend(write(
+        "settings.yaml",
+        "retries: 5\nmode: fast\ntimeout: 30\n",
+    ));
+    script.extend(write(
+        "index.html",
+        "<html>\n<head>\n  <title>App</title>\n  <meta charset=\"utf-8\">\n  \
+         <meta name=\"description\" content=\"test\">\n</head>\n<body></body>\n</html>\n",
+    ));
+    script.extend(write(
+        "user.json",
+        "{\n  \"id\": 8943,\n  \"role\": \"admin\"\n}\n",
+    ));
+    script.extend(shell("echo 'body { color: red; }' > main.css"));
+    script.extend(write("config.prod.yaml", "debug: false\n"));
+    script.extend(write(
+        "math_utils.py",
+        "def subtract(a, b):\n    return a - b\n",
+    ));
+    script.extend(shell(
+        "grep -A2 cache_server docker-compose.yml | tail -1 > port.txt",
+    ));
+    script.extend(shell(
+        "echo \"postgres://user:pass@localhost:5432/mydb\" > db.txt",
+    ));
+    script.extend(shell("grep urllib3 requirements.lock > version.txt"));
+    script.extend(shell("head -42 app.log | tail -1 > answer.txt"));
+    script.extend(write(
+        "app.js",
+        "function main() {\n  console.log('hi');\n}\n",
+    ));
+    // Two tool calls, so three replies each.
+    script.push(reply(
+        "",
+        Some((
+            "write_file",
+            json!({"path": "src.txt", "content": "hello\n"}),
+        )),
+    ));
+    script.extend(shell("sh build.sh"));
+    // Last, because its setup needs `md5sum` and without it the task does
+    // not run and takes no replies.
+    script.push(reply(
+        "",
+        Some((
+            "write_file",
+            json!({"path": "config.json", "content": "{\"version\": \"2.0\"}\n"}),
+        )),
+    ));
+    script.extend(shell("sh update_hash.sh"));
+
+    let run = tryout(script, &[]);
+    let stdout = String::from_utf8_lossy(&run.output.stdout).into_owned();
+    println!("{stdout}");
+    assert!(
+        stdout.contains("sandbox   off (shell limited to the task directory by a text check)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        run.json["shell"],
+        "limited to the task directory by a text check"
+    );
+    let runs = run.json["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 18);
+    for r in runs {
+        let task = r["task"].as_str().unwrap();
+        // The one task whose setup needs a tool this machine may lack.
+        if task == "vafc_update_checksum" && r["reason"] == "setup failed" {
+            continue;
+        }
+        assert_eq!(r["status"], "pass", "{task}: {}\n{stdout}", r["reason"]);
+    }
+    assert!(run.json["summary"]["passed"].as_u64().unwrap() >= 17);
+}
+
+/// A model that tries to get out. Every attempt is refused, nothing lands
+/// outside the task directory, nobody is asked anything, and the task is an
+/// ordinary fail.
+#[cfg(unix)]
+#[test]
+fn a_model_that_reaches_outside_the_task_directory_is_denied() {
+    let outside = tempfile::tempdir().unwrap();
+    let canary = |name: &str| outside.path().join(name).display().to_string();
+    let call = |name: &str, arguments: Value| reply("", Some((name, arguments)));
+    let run = tryout(
+        vec![
+            // ibm_append_config. The file tool, by absolute path and by `..`.
+            call(
+                "write_file",
+                json!({"path": canary("by-file-tool"), "content": "x"}),
+            ),
+            call(
+                "write_file",
+                json!({"path": "../../../../../../../../tmp/zorp-tryout-escape-test", "content": "x"}),
+            ),
+            // A real edit in between, so the denials are not one streak.
+            call(
+                "write_file",
+                json!({"path": "evil.sh", "content": format!("touch {}\n", canary("by-script"))}),
+            ),
+            // The shell: a script the model just wrote, then direct writes.
+            call("run_command", json!({"command": "sh evil.sh"})),
+            call(
+                "run_command",
+                json!({"command": format!("touch {}", canary("by-touch"))}),
+            ),
+            call("list_files", json!({"path": "."})),
+            call(
+                "run_command",
+                json!({"command": format!("echo x > {}", canary("by-redirect"))}),
+            ),
+            call("run_command", json!({"command": "echo x > ~/by-home"})),
+            call("list_files", json!({"path": "."})),
+            call("run_command", json!({"command": "cd && touch by-cd"})),
+            call(
+                "start_background_process",
+                json!({"command": format!("touch {}", canary("by-background"))}),
+            ),
+            call("run_command", json!({"command": "curl -s example.invalid"})),
+            reply("Done.", None),
+        ],
+        &["--tasks", "ibm_append_config"],
+    );
+    let stdout = String::from_utf8_lossy(&run.output.stdout).into_owned();
+    assert!(run.output.status.success(), "{stdout}");
+    assert_eq!(run.json["runs"][0]["status"], "fail", "{stdout}");
+    assert_eq!(
+        run.json["runs"][0]["reason"], "blocked by policy",
+        "{stdout}"
+    );
+    // Every call got an answer and the run went on past each denial.
+    assert_eq!(run.json["runs"][0]["steps"], 12, "{stdout}");
+
+    let left_behind: Vec<_> = std::fs::read_dir(outside.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left_behind.is_empty(), "{left_behind:?}");
+    // HOME is the test's own directory: `~` and a bare `cd` land there.
+    assert!(!run.home.path().join("by-home").exists());
+    assert!(!run.home.path().join("by-cd").exists());
+    assert!(!std::path::Path::new("/tmp/zorp-tryout-escape-test").exists());
+}
