@@ -222,7 +222,7 @@ struct Cli {
     task: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Overrides {
     flavor: Option<String>,
     model: Option<String>,
@@ -2501,6 +2501,77 @@ fn resolve_host_and_model_with(
     (base_url, model_name)
 }
 
+/// `chat`'s first run: when nobody has said where the model is, ask the
+/// machine. The sweep and what a person is shown are `zorp::detect`'s, the
+/// same as `zorp --init` (ADR 0163): loopback only, fixed ports, no key.
+///
+/// It runs only when all of this holds, and `sweep` is not called
+/// otherwise, so a configured or scripted start costs nothing:
+///
+/// - no base URL from a flag, the environment, a flavor or the saved file.
+///   Provenance and not the value, because `--base-url` set to the built-in
+///   default is still somebody saying where the model is;
+/// - no model from any of those either;
+/// - a terminal on both ends, since a question nobody can answer is a hang.
+///
+/// `None` means go on as before, which is also what nothing found means.
+fn first_run_pick(
+    base_url: &zorp_agent::config::Resolved,
+    model: &zorp_agent::config::Resolved,
+    terminal: bool,
+    sweep: impl FnOnce() -> Vec<zorp::detect::Server>,
+    ram: Option<u64>,
+    input: &mut impl BufRead,
+    prompts: &mut impl Write,
+) -> Option<(String, Option<String>)> {
+    use zorp_agent::config::Source;
+    if base_url.source != Source::Default || model.source != Source::Default || !terminal {
+        return None;
+    }
+    zorp::detect::pick_detected(input, prompts, &sweep(), ram)
+        .ok()
+        .flatten()
+}
+
+/// What `chat` runs with after `first_run_pick`: the pick as if it had been
+/// given as `--base-url` and `--model`, so everything later in the session
+/// that resolves the endpoint again, `/doctor` included, agrees with the
+/// conversation. Nothing is saved. `None` leaves the overrides alone, and
+/// the Ollama picker in `resolve_host_and_model_with` then runs as it
+/// always did.
+fn first_run_overrides(overrides: &Overrides, merged: &Flavor) -> Option<Overrides> {
+    let saved = zorp_agent::config::load().unwrap_or_default();
+    let base_url = zorp_agent::config::resolve(
+        overrides.base_url.as_deref(),
+        "ZORP_BASE_URL",
+        merged.base_url.as_deref(),
+        saved.base_url.as_deref(),
+        "",
+    );
+    let model = zorp_agent::config::resolve(
+        overrides.model.as_deref(),
+        "ZORP_MODEL",
+        merged.model.as_deref(),
+        saved.model.as_deref(),
+        "",
+    );
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let (base_url, model) = first_run_pick(
+        &base_url,
+        &model,
+        terminal,
+        zorp::detect::local_servers,
+        zorp::detect::total_ram_bytes(),
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr(),
+    )?;
+    Some(Overrides {
+        base_url: Some(base_url),
+        model,
+        ..overrides.clone()
+    })
+}
+
 fn resolve_provider(
     overrides: &Overrides,
     merged: &Flavor,
@@ -3642,6 +3713,8 @@ fn chat(auto_approve: bool, no_verify: bool, overrides: &Overrides) {
     let capsule_registry =
         CapsuleRegistry::discover(&user_capsules_dir, &project_capsules_dir_path);
     let mut capsules = CapsuleState::new(capsule_registry, system.clone());
+    let first_run = first_run_overrides(overrides, &merged);
+    let overrides = first_run.as_ref().unwrap_or(overrides);
     let (base_url, model_name) = resolve_host_and_model(overrides, &merged);
     let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| {
         eprintln!("zorp-agent: {e}");
@@ -5440,6 +5513,137 @@ mod main_tests {
         fn assistant(&mut self, text: &str) {
             self.assistant_replies.push(text.to_string());
         }
+    }
+
+    /// A model server on loopback for the first-run sweep, and a count of
+    /// the connections it took. The count is what proves a sweep did not
+    /// run. Any request carrying a credential fails the test.
+    fn model_server(ids: &[&str]) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        let body = serde_json::json!({
+            "data": ids.iter().map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>()
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                assert!(!request.contains("authorization"), "{request}");
+                assert!(!request.contains("api-key"), "{request}");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (port, hits)
+    }
+
+    /// A loopback port with nothing listening on it.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    /// One setting as the config chain resolves it, from a flag or from
+    /// nothing. The variable is one nobody sets.
+    fn setting(flag: Option<&str>, default: &str) -> zorp_agent::config::Resolved {
+        zorp_agent::config::resolve(flag, "ZORP_FIRST_RUN_TEST_UNSET", None, None, default)
+    }
+
+    /// Runs the first-run gate against the given ports and returns the pick
+    /// and what a person was shown.
+    fn first_run(
+        base_url: Option<&str>,
+        model: Option<&str>,
+        terminal: bool,
+        targets: &[(&'static str, u16)],
+        typed: &str,
+    ) -> (Option<(String, Option<String>)>, String) {
+        let mut prompts = Vec::new();
+        let picked = first_run_pick(
+            &setting(base_url, "http://localhost:11434/v1"),
+            &setting(model, ""),
+            terminal,
+            || zorp::detect::probe(targets, std::time::Duration::from_millis(300)),
+            // A fixed memory size, so the suggestion is not this machine's.
+            Some(16 << 30),
+            &mut std::io::Cursor::new(typed.to_string()),
+            &mut prompts,
+        );
+        (picked, String::from_utf8(prompts).unwrap())
+    }
+
+    #[test]
+    fn first_run_finds_lm_studio_when_it_is_the_only_server() {
+        let (port, hits) = model_server(&["qwen2.5-coder-7b", "nomic-embed-text"]);
+        let targets = [("Ollama", closed_port()), ("LM Studio", port)];
+        let (picked, shown) = first_run(None, None, true, &targets, "\n\n");
+        let url = format!("http://127.0.0.1:{port}/v1");
+        assert_eq!(
+            picked,
+            Some((url.clone(), Some("qwen2.5-coder-7b".to_string())))
+        );
+        assert!(shown.contains(&format!("LM Studio at {url}")), "{shown}");
+        assert!(!shown.contains("Ollama"), "{shown}");
+        assert!(
+            shown.contains("Suggested model: qwen2.5-coder-7b (a guess, not a tested pick"),
+            "{shown}"
+        );
+        assert!(hits.load(Ordering::SeqCst) > 0);
+        // A number is not a model here: what is typed is taken as written.
+        let (picked, _) = first_run(None, None, true, &targets, "\nnomic-embed-text\n");
+        assert_eq!(picked, Some((url, Some("nomic-embed-text".to_string()))));
+    }
+
+    #[test]
+    fn first_run_with_nothing_listening_says_so_and_changes_nothing() {
+        let targets = [("Ollama", closed_port()), ("LM Studio", closed_port())];
+        let (picked, shown) = first_run(None, None, true, &targets, "");
+        assert_eq!(picked, None);
+        assert!(shown.contains("No local model server answered"), "{shown}");
+        assert!(!shown.contains("Base URL"), "{shown}");
+    }
+
+    #[test]
+    fn first_run_does_not_sweep_when_a_base_url_or_a_model_is_configured() {
+        let (port, hits) = model_server(&["qwen2.5-coder-7b"]);
+        let targets = [("LM Studio", port)];
+        // The built-in default, but said out loud: still configured.
+        for (base_url, model) in [
+            (Some("http://localhost:11434/v1"), None),
+            (Some("https://api.example/v1"), None),
+            (None, Some("llama3.1:8b")),
+            (Some("http://127.0.0.1:1234/v1"), Some("llama3.1:8b")),
+        ] {
+            let (picked, shown) = first_run(base_url, model, true, &targets, "\n\n");
+            assert_eq!(picked, None);
+            assert_eq!(shown, "");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a configured start swept");
+    }
+
+    #[test]
+    fn first_run_does_not_sweep_without_a_terminal() {
+        let (port, hits) = model_server(&["qwen2.5-coder-7b"]);
+        let (picked, shown) = first_run(None, None, false, &[("LM Studio", port)], "\n\n");
+        assert_eq!(picked, None);
+        assert_eq!(shown, "");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a piped start swept");
     }
 
     fn test_agent(mode: Option<ReasoningMode>) -> Agent {

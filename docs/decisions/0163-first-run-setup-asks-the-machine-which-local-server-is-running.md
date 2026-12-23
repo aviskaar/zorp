@@ -51,10 +51,26 @@ the default, so the export lines name the server that was found and not the
 built-in 11434. Everything a person reads goes to stderr, because stdout is
 `eval`ed.
 
+**`zorp-agent chat` runs the same sweep on a bare first run.** When no base
+URL comes from a flag, the environment, a flavor or the saved file, no model
+is set either, and stdin and stdout are both a terminal, `chat` sweeps once
+before it resolves anything and shows the listing `--init` shows, from the
+same code (`pick_detected` beside `init_exports_detected`). It asks for the
+base URL and the model only, with what was found as the defaults, and the
+answer is used for that session as if it had been `--base-url` and `--model`.
+Nothing is saved, so the next bare start asks again; `zorp-agent config set`
+is how a choice is kept. Configured is decided by where the value came from
+and not by what it is: `--base-url http://localhost:11434/v1` is somebody
+saying where the model is, and gets no sweep. The sweep is not called at all
+when any of those conditions fails, so a one-shot task, a pipe, `resume` and
+every configured start cost what they did before. With nothing found it says
+so in one line and goes on as before.
+
 **Also.** `zorp-agent`'s Ollama model picker uses the same parser and marks
-the same suggestion, and Enter takes it. It still only runs for the default
-Ollama URL. `doctor` does not run the sweep: it reports on the endpoint that
-is configured, and probing other ports there would change a report people
+the same suggestion, and Enter takes it. It is unchanged, and still runs for
+the default Ollama URL whenever the sweep above did not produce a model.
+`doctor` does not run the sweep: it reports on the endpoint that is
+configured, and probing other ports there would change a report people
 script against.
 
 **Limits.** Total memory is the wrong budget on a machine with a discrete

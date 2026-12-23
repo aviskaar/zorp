@@ -1,0 +1,78 @@
+name = "a varied failing edit is corrected once and then stops"
+about = """
+A stuck model rarely repeats itself exactly. Here it patches the same missing
+file eight times with different search text each time, so no two calls match
+and the exact repeat guard never trips. The failure guard does: after the
+fourth failure the model is sent one correction as a user message, and after
+the eighth the run ends as a repeated action. The stored roles pin the single
+correction between the two halves. The step limit is raised past the
+harness's eight so that the connection count pins what stopped the run: the
+guard, at eight, and not the limit.
+"""
+
+[agent]
+prompt = "fix notes.txt"
+env = { ZORP_MAX_STEPS = "20" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nalpha\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nalpha \n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nAlpha\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nalpha.\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nthe alpha\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nalpha line\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\n  alpha\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+[[reply.tool_call]]
+name = "apply_patch"
+arguments = { patch = "------ notes.txt\n<<<<<<< SEARCH\nalpha!\n=======\nfixed\n>>>>>>> REPLACE\n" }
+
+[[reply]]
+text = "This reply is never asked for."
+
+[expect]
+exit = "failure"
+connections = 8
+transcript_roles = [
+  "system", "user",
+  "assistant", "tool",
+  "assistant", "tool",
+  "assistant", "tool",
+  "assistant", "tool",
+  "user",
+  "assistant", "tool",
+  "assistant", "tool",
+  "assistant", "tool",
+  "assistant", "tool",
+]
+
+[[expect.file]]
+path = "notes.txt"
+absent = true

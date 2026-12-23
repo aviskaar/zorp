@@ -157,7 +157,10 @@ The outbound HTTP clients in the workspace, and what each is:
   (doctor never prints a key). The CLI's interactive model picker in
   `zorp-agent/src/main.rs` lists a local Ollama's models (it runs only for a
   `localhost:11434` base URL) through the shared `zorp::http_agent`, not a
-  diagnostic timeout.
+  diagnostic timeout. `zorp-agent chat`, started on a terminal with no base URL
+  and no model configured, first runs the `zorp --init` sweep
+  (`src/detect.rs`, ADR 0163): `GET /v1/models` on four fixed `127.0.0.1`
+  ports, no key sent, 800 ms each, redirects off.
 - **Titling and compaction summaries.** Titling is on by default and fires
   from both surfaces: the logic is `zorp-agent/src/title.rs`, so a terminal
   conversation also sends a one-line model call (the first message and answer)

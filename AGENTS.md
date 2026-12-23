@@ -773,7 +773,12 @@ resulting artifact, deliver it in the right form.
   `RepeatGuard` fingerprints a call without its `description`, so wording
   cannot hide a repeat. Its first trip in a run sends the model one
   correction and the second ends the run, and a reply whose whole text is
-  a call to a registered tool is run as one (ADR 0162). The phrase survives reopen because it is in the
+  a call to a registered tool is run as one (ADR 0162). `FailureGuard`
+  shares that one correction and that stop: it trips on four failed calls
+  in a row by one tool on one target (a patched file, a command's first
+  word, a `path`) with no file change, and it reads failure from the
+  summaries the shell and `apply_patch` write, so change those and its
+  tests together. The phrase survives reopen because it is in the
   stored call's arguments, and `get_session` replays stored tool calls as
   `tool` entries with a status derived from the stored result in code.
   Recall and memory never read `tool_calls`, which is what keeps it out
@@ -1257,8 +1262,14 @@ resulting artifact, deliver it in the right form.
   no key is sent, each probe has 800 ms, and it runs only when stdin is a
   terminal, so piped answers get the old prompts. The model is "suggested",
   a guess from names, sizes and total memory; there is no tested-models
-  list and none should be implied. `zorp-agent`'s Ollama picker shares the
-  parser and the suggestion. `doctor` does not run the sweep.
+  list and none should be implied. `zorp-agent chat` runs the same sweep and
+  shows the same listing (`pick_detected`) only when no base URL is
+  configured anywhere, no model is set, and stdin and stdout are both a
+  terminal; the pick lasts the session and is not saved. A one-shot task, a
+  pipe and any configured start must not sweep, and tests in
+  `zorp-agent/src/main.rs` count connections to prove it. `zorp-agent`'s
+  Ollama picker shares the parser and the suggestion. `doctor` does not run
+  the sweep.
 - The terminal is line oriented and stays that way. No alternate screen, no
   panes, no `ratatui`: a full screen mode would cost piping, scrollback,
   selection and screen reader support, and every win it was supposed to buy

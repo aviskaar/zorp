@@ -5,10 +5,12 @@ date: 2026-12-22
 
 # A tool call written as text is recovered, and the repeat guard corrects once before it stops
 
-**Decision:** Two changes to the `zorp-agent` run loop, both for small local
+**Decision:** Three changes to the `zorp-agent` run loop, all for small local
 models. A reply whose whole text is a tool call is run as one. The repeat
 guard sends the model one correction the first time it trips, and ends the
-run the second time.
+run the second time. A second guard catches the loop the first one cannot
+see, one tool failing on one target with different arguments each time, and
+feeds the same correction and the same stop.
 
 **Why.** A small model on a local runtime (qwen2.5-coder on Ollama is the
 one this was seen with) sometimes writes its call into the reply content and
@@ -63,9 +65,47 @@ user message, like the verifier's observation, because a system message in
 the middle of a transcript breaks some chat templates. Everything that reads
 `RepeatedAction` (the CLI, `zorp-web`, the subagent tool) is unchanged.
 
+**A failure guard for the loop that varies.** A stuck model rarely repeats
+itself exactly. It retries an edit of the same file with slightly different
+search text, or runs the same failing command with one more flag, so no two
+calls match and the run burned to the step limit. `FailureGuard`
+(`zorp-agent/src/agent.rs`) trips on `FAILURE_STREAK_LIMIT`, four, calls in a
+row that all failed, by the same tool, on the same target, with no file
+change among them. Four and not three because it knows less than the exact
+guard does.
+
+- Failed is read from the summary each tool writes, because only a
+  `ToolError` is an `error`: the shell says `exited N` with N not zero or
+  `timed out`, and `apply_patch` says `0/N blocks applied`. A denial is not
+  a failure here; the denial streak owns those. Exit status 1 from `grep`,
+  `rg`, `diff`, `cmp`, `test` and `[` is an answer and not a failure.
+- The target is the files an `apply_patch` names, the first word of a
+  `run_command` (past a leading `cd dir &&`, or every command run from a
+  subdirectory would share the target `cd`), or a `path` argument. A call
+  with none of these is never counted.
+- Any other call starts the streak over: a success, another tool, another
+  target. So does a change in the file change count, which is what keeps a
+  test command that fails after every real edit from tripping it.
+
+It does not add a second mechanism. A trip of either guard takes the run's
+one correction, and the next trip of either ends it with
+`Outcome::RepeatedAction`, whose trace string is unchanged. The correction
+names what is repeating (`apply_patch has failed 4 times in a row on
+src/lib.rs ...`), with the target cut to 200 characters because it is the
+model's own text. When both guards trip on one call the exact one's wording
+is sent.
+
+It is conservative on purpose and misses real loops: one that reads the
+file between failed edits, one whose patch never parses and so names no
+file, one that pipes a failing command into `tail` and so exits zero, and
+one that edits through the shell, which the change count does not see.
+Loosen it when a transcript shows the miss, not before.
+
 **Tests.** Unit tests in `model.rs` cover the parser and the delta gate, both
 ways. In-process tests in `agent.rs` cover recovery, approval of a recovered
-call, the hidden deltas, and the guard. Harness cases 05, 06 and 07 run the
-real binary against the scripted provider for the streamed path.
+call, the hidden deltas, and both guards. The failure guard's loop tests use
+the real `apply_patch` and the real shell, since it reads the summaries
+those two write. Harness cases 05, 06, 07 and 08 run the real binary against
+the scripted provider for the streamed path.
 
-**Still open.** Neither behaviour has been run against a live local model.
+**Still open.** None of the three has been run against a live local model.
