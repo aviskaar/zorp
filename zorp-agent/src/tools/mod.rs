@@ -391,10 +391,41 @@ impl Registry {
             .collect()
     }
 
+    /// The registered tool a model meant when it called one by another
+    /// agent's name, or `None`. Nemotron calls `bash` with a `command` and
+    /// `grep` with a `pattern` and `path`, the same arguments `run_command`
+    /// and `search_text` take. Only names that mean one thing are here, and
+    /// only when the argument the real tool needs is present. The result
+    /// still goes through policy as the real tool.
+    pub fn resolve_alias(&self, call: &ToolCall) -> Option<ToolCall> {
+        if self.has_tool(&call.name) {
+            return None;
+        }
+        let has_text = |key: &str| {
+            call.arguments
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+        };
+        let name = match call.name.as_str() {
+            "bash" | "shell" | "sh" if has_text("command") => "run_command",
+            "grep" | "grep_search" if has_text("pattern") => "search_text",
+            _ => return None,
+        };
+        self.has_tool(name).then(|| ToolCall {
+            name: name.to_string(),
+            ..call.clone()
+        })
+    }
+
     pub fn dispatch(&self, call: &ToolCall, cx: &mut Context) -> ToolOutput {
         match self.tools.iter().find(|t| t.name() == call.name) {
             None => ToolOutput::new(
-                format!("error: tool '{}' is not available", call.name),
+                format!(
+                    "error: unknown tool '{}'. Available tools: {}",
+                    call.name,
+                    self.tool_names().join(", ")
+                ),
                 "unknown tool",
             ),
             Some(t) => match t.run(&call.arguments, cx) {
@@ -512,7 +543,31 @@ mod tests {
         let r = Registry::new();
         let mut cx = Context::new(PathBuf::from("."), cancel_token());
         let out = r.dispatch(&call("nope", json!({})), &mut cx);
-        assert!(out.content.contains("not available"));
+        assert!(out.content.starts_with("error: unknown tool 'nope'"));
+        assert_eq!(out.summary, "unknown tool");
+    }
+
+    #[test]
+    fn aliases_need_the_real_tool_and_its_argument() {
+        let mut r = Registry::new();
+        r.register(Box::new(shell::RunCommand));
+        let bash = call("bash", json!({"command": "ls"}));
+        let resolved = r.resolve_alias(&bash).unwrap();
+        assert_eq!(resolved.name, "run_command");
+        assert_eq!(resolved.arguments, bash.arguments);
+        assert_eq!(resolved.id, bash.id);
+        // No command, no alias: `bash` with nothing to run is still unknown.
+        assert!(r.resolve_alias(&call("sh", json!({}))).is_none());
+        assert!(r
+            .resolve_alias(&call("shell", json!({"command": " "})))
+            .is_none());
+        // `search_text` is not registered here, so `grep` stays unknown.
+        assert!(r
+            .resolve_alias(&call("grep", json!({"pattern": "x"})))
+            .is_none());
+        assert!(r
+            .resolve_alias(&call("edit", json!({"path": "a"})))
+            .is_none());
     }
 
     #[test]
