@@ -20,7 +20,7 @@
 //!   URL, key, path, hostname or username is printed, and the raw text of a
 //!   provider error (which carries the URL) is never copied anywhere.
 
-use crate::sandbox::{shell, ProcessGroup};
+use crate::sandbox::{self, shell, ProcessGroup};
 use serde::Serialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -95,6 +95,18 @@ pub const TASKS: &[Task] = &[
     task!("vafc_update_checksum"),
 ];
 
+/// The tools a task run has, and no others: files in the task directory,
+/// and a shell held to `Policy::confined_to`. Fixed, so the same model is
+/// offered the same tools on every machine.
+pub const TOOLS: [&str; 6] = [
+    "read_file",
+    "list_files",
+    "search_text",
+    "write_file",
+    "apply_patch",
+    "run_command",
+];
+
 /// The named tasks in catalogue order, or all of them for an empty list. An
 /// unknown name is an error rather than a smaller run nobody asked for.
 pub fn select(names: &[String]) -> Result<Vec<&'static Task>, String> {
@@ -123,8 +135,9 @@ pub struct RunResult {
     pub task: String,
     pub repetition: u32,
     pub status: Status,
-    /// Why, from a fixed vocabulary chosen in code. Empty for a pass.
-    pub reason: &'static str,
+    /// Why, in one of a fixed set of shapes chosen in code, with at most
+    /// numbers this program counted filled in. Empty for a pass.
+    pub reason: String,
     /// Model replies in the run. `None` when it never ran.
     pub steps: Option<u64>,
     pub wall_secs: f64,
@@ -143,6 +156,8 @@ pub struct Trace {
     pub output_tokens: Option<u64>,
     pub timed_ms: u64,
     pub termination: Option<String>,
+    /// One hash per tool call, in order. Equal hashes were the same call.
+    pub calls: Vec<String>,
 }
 
 /// Read the agent's JSONL trace. A line that does not parse is skipped: the
@@ -162,6 +177,11 @@ pub fn read_trace(text: &str) -> Trace {
                     trace.timed_ms += event["duration_ms"].as_u64().unwrap_or(0);
                 }
             }
+            Some("tool.call") => {
+                if let Some(hash) = event["call_hash"].as_str() {
+                    trace.calls.push(hash.to_string());
+                }
+            }
             Some("termination") => {
                 trace.termination = event["reason"].as_str().map(str::to_string);
             }
@@ -179,7 +199,15 @@ pub fn read_trace(text: &str) -> Trace {
 /// is a fail, because that is the model not driving the agent. A run in
 /// which the model never answered, or a request failed, measured nothing.
 pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'static str) {
-    if trace.termination.as_deref() == Some("error") {
+    // A run that was stopped at the timeout is interrupted first, and may
+    // write an ending of its own on the way out. That ending is ours, not
+    // the model's, so it is not read.
+    let termination = if timed_out {
+        None
+    } else {
+        trace.termination.as_deref()
+    };
+    if termination == Some("error") {
         return (Status::NotRun, "a model request failed");
     }
     if !trace.started && !timed_out {
@@ -193,7 +221,7 @@ pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'stat
             (Status::NotRun, "the model did not answer")
         };
     }
-    match trace.termination.as_deref() {
+    match termination {
         Some("complete") if verify_ok => (Status::Pass, ""),
         Some("complete") => (Status::Fail, "check failed"),
         Some("step_limit") => (Status::Fail, "step limit"),
@@ -231,6 +259,58 @@ pub fn sandbox_for(asked: Option<String>) -> String {
     })
 }
 
+/// What a run that hit the timeout after the model had answered was
+/// doing, as far as the trace can say. A timeout alone cannot tell a slow
+/// machine from a model going round in circles, and they call for
+/// different fixes: a longer `--timeout`, or a different model.
+///
+/// `repeating` when the last calls were the same one or two over and over.
+/// The agent's own repeat guard ends a run on three identical calls with
+/// identical results, so what is left for this to catch is a model
+/// alternating between two calls, or repeating one whose output changes.
+/// Otherwise `slow`, with the count and the time, and the rate when the
+/// provider reported usage. Every word here is chosen in code, and the
+/// numbers are this program's own.
+pub fn timeout_reason(trace: &Trace, timeout: Duration) -> String {
+    const WINDOW: usize = 6;
+    let recent = &trace.calls[trace.calls.len().saturating_sub(WINDOW)..];
+    let mut distinct: Vec<&String> = recent.iter().collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if recent.len() >= 4 && distinct.len() <= 2 {
+        return "timeout (repeating)".to_string();
+    }
+    // Floored at a millisecond, as the summary's rate is.
+    let rate = trace.output_tokens.map_or(String::new(), |tokens| {
+        format!(
+            ", {:.1} tokens/sec",
+            tokens as f64 * 1000.0 / trace.timed_ms.max(1) as f64
+        )
+    });
+    format!(
+        "timeout (slow: {} steps in {}s{rate})",
+        trace.turns,
+        timeout.as_secs()
+    )
+}
+
+/// Record SIGTERM and SIGHUP instead of dying of them, so the task that is
+/// running can be killed first. Call once before the first `run_one`.
+pub fn watch_termination() {
+    sandbox::watch_termination();
+}
+
+/// Whether one of those signals has arrived. `run_one` returns promptly
+/// once it has, and the caller should then stop and call `die_terminated`.
+pub fn terminated() -> bool {
+    sandbox::terminated()
+}
+
+/// End as the signal would have ended this process.
+pub fn die_terminated() -> ! {
+    sandbox::die_terminated()
+}
+
 /// What every run in a tryout shares.
 pub struct Options {
     pub base_url: String,
@@ -252,8 +332,13 @@ pub struct Options {
 /// files the agent wrote, so it does not get to wait forever either.
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a run that is being stopped gets to end its own command before
+/// it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// Wait for `command` in its own process group, and kill the whole group at
-/// the deadline or when `cancel` is raised. `Some(success)` when it exited by
+/// the deadline, when `cancel` is raised, or when this process is told to
+/// end. `Some(success)` when it exited by
 /// itself, `None` when it was killed or could not start.
 fn wait_bounded(mut command: Command, timeout: Duration, cancel: &AtomicBool) -> Option<bool> {
     command
@@ -268,7 +353,19 @@ fn wait_bounded(mut command: Command, timeout: Duration, cancel: &AtomicBool) ->
         if let Ok(Some(status)) = child.try_wait() {
             return Some(status.success());
         }
-        if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) {
+        if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) || terminated() {
+            // Asked first, then killed. An agent runs each shell command
+            // in a group of its own, which a kill of the agent's group
+            // does not reach, and an interrupted agent ends that command
+            // itself. One blocked on a model that is not answering does
+            // not notice, and gets the kill.
+            if let Some(group) = &group {
+                group.interrupt();
+                let grace = Instant::now() + STOP_GRACE;
+                while Instant::now() < grace && !matches!(child.try_wait(), Ok(Some(_))) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             match &group {
                 Some(group) => drop(group.kill()),
                 None => drop(child.kill()),
@@ -298,7 +395,7 @@ pub fn run_one(
         task: task.id.to_string(),
         repetition,
         status: Status::NotRun,
-        reason,
+        reason: reason.to_string(),
         steps: None,
         wall_secs: started.elapsed().as_secs_f64(),
         output_tokens: None,
@@ -328,7 +425,8 @@ pub fn run_one(
     let mut agent = Command::new(exe);
     agent
         .current_dir(&work)
-        .args(["--yes", "--no-verify"])
+        // Not --yes. See `Policy::confined_to` for what this allows.
+        .args(["--confined", "--no-verify"])
         .args(["--base-url", &options.base_url])
         .args(["--model", &options.model])
         .args(["--provider", options.provider])
@@ -361,7 +459,7 @@ pub fn run_one(
         agent.env("ZORP_API_KEY", key);
     }
     let exited = wait_bounded(agent, options.timeout, cancel);
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.load(Ordering::SeqCst) || terminated() {
         return not_run("cancelled", started);
     }
 
@@ -372,6 +470,11 @@ pub fn run_one(
         wait_bounded(verify, VERIFY_TIMEOUT, cancel) == Some(true)
     };
     let (status, reason) = grade(&trace, exited.is_none(), verify_ok);
+    let reason = if reason == "timeout" {
+        timeout_reason(&trace, options.timeout)
+    } else {
+        reason.to_string()
+    };
     RunResult {
         task: task.id.to_string(),
         repetition,
@@ -439,9 +542,8 @@ pub fn hardware() -> Hardware {
     }
 }
 
-/// What kind of endpoint a base URL is, without the URL: the wire format or
-/// runtime, and how far away it is. A remote host is never named.
-pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
+/// The host, lowercased, and the port as written, of a base URL.
+fn host_and_port(base_url: &str) -> (String, Option<&str>) {
     let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     // Anything before an `@` is a username and maybe a password.
@@ -456,7 +558,13 @@ pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
             None => (host_port, None),
         },
     };
-    let host = host.to_ascii_lowercase();
+    (host.to_ascii_lowercase(), port)
+}
+
+/// What kind of endpoint a base URL is, without the URL: the wire format or
+/// runtime, and how far away it is. A remote host is never named.
+pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
+    let (host, port) = host_and_port(base_url);
     let ip = host.parse::<std::net::IpAddr>().ok();
     let distance =
         if host == "localhost" || ip.is_some_and(|ip| ip.is_loopback() || ip.is_unspecified()) {
@@ -492,15 +600,136 @@ pub fn model_label(model: &str) -> String {
     model.to_string()
 }
 
+/// How the model's weights were squeezed and how many there are, with
+/// where that was learned. Two runs of one model name at different
+/// quantizations are different models, and a pass rate means little
+/// without it. A guess is never written down as a fact: what a server
+/// stated says `ollama`, what was read off the name says `name`, and
+/// anything else is `unknown` with both fields empty.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Weights {
+    pub quantization: Option<String>,
+    pub parameter_size: Option<String>,
+    /// `ollama`, `name` or `unknown`.
+    pub source: &'static str,
+}
+
+/// A quantization named in a model id, in the spellings runtimes use:
+/// GGUF's `Q4_K_M` and `IQ3_XS`, MLX's `4bit`, and a few fixed words. Only
+/// a whole run of the id counts, so the `q4` in `seq4` is not one.
+fn quantization_in_name(model: &str) -> Option<String> {
+    let gguf = |text: &str| {
+        let rest = text.strip_prefix('i').unwrap_or(text);
+        let mut parts = rest.split('_');
+        let head = parts.next().unwrap_or("").as_bytes();
+        let tail: Vec<&str> = parts.collect();
+        head.len() == 2
+            && head[0] == b'q'
+            && (b'2'..=b'8').contains(&head[1])
+            && tail.len() <= 2
+            && tail.iter().all(|part| {
+                (1..=3).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+    };
+    let bits = |text: &str| {
+        text.strip_suffix("bit")
+            .is_some_and(|n| (1..=2).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let lower = model.to_ascii_lowercase();
+    for run in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        // `name_q4_k_m` holds it after an underscore, so try every tail.
+        let mut tail = Some(run);
+        while let Some(text) = tail {
+            if gguf(text) {
+                return Some(text.to_ascii_uppercase());
+            }
+            let fixed = [
+                "nvfp4", "fp4", "fp8", "fp16", "fp32", "f16", "f32", "bf16", "int4", "int8",
+            ];
+            if bits(text) || fixed.contains(&text) {
+                return Some(text.to_string());
+            }
+            tail = text.split_once('_').map(|(_, after)| after);
+        }
+    }
+    None
+}
+
+/// What can be said about the weights from the model id alone.
+pub fn weights_from_name(model: &str) -> Weights {
+    let quantization = quantization_in_name(model);
+    let parameter_size =
+        crate::skill_routing::parse_size_billions(model).map(|billions| format!("{billions}B"));
+    let source = if quantization.is_some() || parameter_size.is_some() {
+        "name"
+    } else {
+        "unknown"
+    };
+    Weights {
+        quantization,
+        parameter_size,
+        source,
+    }
+}
+
+/// The weights behind `model` at `base_url`.
+///
+/// When the endpoint is plain HTTP on this machine, the server there is
+/// asked the way Ollama is asked for its list, and what it states for
+/// exactly this model is used as it stands. One GET to `127.0.0.1`, with
+/// no key and a short timeout. Any failure, any other kind of server, and
+/// any endpoint that is not this machine falls back to the name.
+pub fn weights(base_url: &str, model: &str) -> Weights {
+    let (host, port) = host_and_port(base_url);
+    let port = port.and_then(|port| port.parse::<u16>().ok());
+    let here = host == "localhost" || host == "127.0.0.1";
+    if let (true, true, Some(port)) = (here, base_url.starts_with("http://"), port) {
+        if let Some(stated) = zorp::detect::ollama_weights(port, model, zorp::detect::PROBE_TIMEOUT)
+        {
+            if stated.quantization.is_some() || stated.parameter_size.is_some() {
+                return Weights {
+                    quantization: stated.quantization,
+                    parameter_size: stated.parameter_size,
+                    source: "ollama",
+                };
+            }
+        }
+    }
+    // The printed name, so a model named by a path is read by its file
+    // name and no directory can lend it a size.
+    weights_from_name(&model_label(model))
+}
+
+/// The weights line. `from name` is said every time it is true.
+fn weights_label(weights: &Weights) -> String {
+    let from = match weights.source {
+        "ollama" => "from ollama",
+        "name" => "from name",
+        _ => return "unknown".to_string(),
+    };
+    format!(
+        "{}, {} ({from})",
+        weights
+            .quantization
+            .as_deref()
+            .unwrap_or("quantization unknown"),
+        weights.parameter_size.as_deref().unwrap_or("size unknown"),
+    )
+}
+
 /// The whole result. What is serialized is what is printed, plus the
 /// per-run numbers the block rounds.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub zorp_version: String,
     pub model: String,
+    pub weights: Weights,
     pub endpoint: String,
     pub hardware: Hardware,
+    /// The `srt` mode, or `off`.
     pub sandbox: String,
+    /// What holds the shell whatever the sandbox is. Always `SHELL_RULE`.
+    pub shell: &'static str,
     pub max_steps: usize,
     pub timeout_secs: u64,
     pub repetitions: u32,
@@ -587,7 +816,7 @@ pub fn run_all(
             let run = run_one(exe, task, repetition, options, cancel);
             on_progress(Progress::Finished(&run));
             runs.push(run);
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) || terminated() {
                 break 'all;
             }
         }
@@ -595,15 +824,32 @@ pub fn run_all(
     Report {
         zorp_version: env!("CARGO_PKG_VERSION").to_string(),
         model: model_label(&options.model),
+        // Asked after the tasks, so it cannot change what they measured.
+        weights: weights(&options.base_url, &options.model),
         endpoint: endpoint_kind(&options.base_url, options.provider),
         hardware: hardware(),
         sandbox: options.sandbox.clone(),
+        shell: SHELL_RULE,
         max_steps: options.max_steps,
         timeout_secs: options.timeout.as_secs(),
         repetitions: reps,
         total_wall_secs: started.elapsed().as_secs_f64(),
         summary: summarize(&runs),
         runs,
+    }
+}
+
+/// What every task's shell runs under, sandbox or not: the check in
+/// `Policy::confined_to`. The words say it is a check, because it is one.
+pub const SHELL_RULE: &str = "limited to the task directory by a text check";
+
+/// The sandbox line. With `srt` off the check on the command text is all
+/// there is, and the line must not read as more than that.
+fn sandbox_label(mode: &str) -> String {
+    if mode == "off" {
+        format!("off (shell {SHELL_RULE})")
+    } else {
+        format!("{mode} (and shell {SHELL_RULE})")
     }
 }
 
@@ -642,6 +888,7 @@ pub fn render(report: &Report) -> String {
     let mut out = format!(
         "zorp tryout (zorp {})\n\
          model     {}\n\
+         weights   {}\n\
          endpoint  {}\n\
          hardware  {}, {ram}, {}\n\
          sandbox   {}\n\
@@ -653,10 +900,11 @@ pub fn render(report: &Report) -> String {
          time      {} total\n\n",
         report.zorp_version,
         report.model,
+        weights_label(&report.weights),
         report.endpoint,
         hw.cpu,
         hw.os,
-        report.sandbox,
+        sandbox_label(&report.sandbox),
         report.max_steps,
         report.timeout_secs,
         report.repetitions,
@@ -694,7 +942,7 @@ mod tests {
             task: task.to_string(),
             repetition: 0,
             status,
-            reason,
+            reason: reason.to_string(),
             steps,
             wall_secs: 2.0,
             output_tokens: None,
@@ -706,6 +954,7 @@ mod tests {
         Report {
             zorp_version: "9.9.9".into(),
             model: model_label("qwen3-coder:30b"),
+            weights: weights_from_name("qwen3-coder:30b"),
             endpoint: endpoint_kind("http://localhost:11434/v1", "openai"),
             hardware: Hardware {
                 cpu: "Apple M3 Pro".into(),
@@ -713,6 +962,7 @@ mod tests {
                 os: "macOS 15.6 (aarch64)".into(),
             },
             sandbox: "off".into(),
+            shell: SHELL_RULE,
             max_steps: 20,
             timeout_secs: 300,
             repetitions: 1,
@@ -812,6 +1062,10 @@ mod tests {
             "\n",
             r#"{"event_type":"turn","seq":2,"tokens_used":0,"duration_ms":9000}"#,
             "\n",
+            r#"{"event_type":"tool.call","seq":3,"tool_name":"read_file","call_hash":"aa"}"#,
+            "\n",
+            r#"{"event_type":"tool.call","seq":4,"tool_name":"read_file","call_hash":"bb"}"#,
+            "\n",
             r#"{"event_type":"termination","seq":3,"reason":"complete"}"#,
             "\n",
             r#"{"event_type":"tur"#,
@@ -826,6 +1080,7 @@ mod tests {
                 output_tokens: Some(50),
                 timed_ms: 2000,
                 termination: Some("complete".into()),
+                calls: vec!["aa".into(), "bb".into()],
             }
         );
         assert_eq!(read_trace(""), Trace::default());
@@ -850,6 +1105,16 @@ mod tests {
             grade(&trace(4, None), true, false),
             (Status::Fail, "timeout")
         );
+        // Stopped at the timeout, the agent writes `cancelled` on its way
+        // out. It is still a timeout, and still the model's fail.
+        assert_eq!(
+            grade(&trace(4, Some("cancelled")), true, false),
+            (Status::Fail, "timeout")
+        );
+        assert_eq!(
+            grade(&trace(4, Some("cancelled")), false, false).0,
+            Status::NotRun
+        );
         // The model never answered: nothing was measured, whatever else.
         assert_eq!(grade(&trace(0, None), true, false).0, Status::NotRun);
         assert_eq!(
@@ -866,6 +1131,44 @@ mod tests {
         assert_eq!(
             grade(&Trace::default(), false, false),
             (Status::NotRun, "the agent did not start")
+        );
+    }
+
+    #[test]
+    fn a_timeout_says_whether_the_model_was_slow_or_going_in_circles() {
+        let trace = |turns, calls: &[&str]| Trace {
+            started: true,
+            turns,
+            calls: calls.iter().map(|c| c.to_string()).collect(),
+            ..Trace::default()
+        };
+        let limit = Duration::from_secs(300);
+        // Two calls, back and forth. The agent's own guard misses this.
+        assert_eq!(
+            timeout_reason(&trace(9, &["r", "w", "a", "b", "a", "b", "a", "b"]), limit),
+            "timeout (repeating)"
+        );
+        assert_eq!(
+            timeout_reason(&trace(4, &["a", "a", "a", "a"]), limit),
+            "timeout (repeating)"
+        );
+        // Different calls each time is work, however long it took.
+        assert_eq!(
+            timeout_reason(&trace(5, &["a", "b", "c", "d", "e"]), limit),
+            "timeout (slow: 5 steps in 300s)"
+        );
+        // Too few calls to call it a loop.
+        assert_eq!(
+            timeout_reason(&trace(3, &["a", "a", "a"]), limit),
+            "timeout (slow: 3 steps in 300s)"
+        );
+        // One long reply and no call at all, with the rate that explains it.
+        let mut slow = trace(1, &[]);
+        slow.output_tokens = Some(450);
+        slow.timed_ms = 290_000;
+        assert_eq!(
+            timeout_reason(&slow, limit),
+            "timeout (slow: 1 steps in 300s, 1.6 tokens/sec)"
         );
     }
 
@@ -906,9 +1209,10 @@ mod tests {
             text,
             "zorp tryout (zorp 9.9.9)\n\
              model     qwen3-coder:30b\n\
+             weights   quantization unknown, 30B (from name)\n\
              endpoint  ollama, loopback\n\
              hardware  Apple M3 Pro, 36 GB RAM, macOS 15.6 (aarch64)\n\
-             sandbox   off\n\
+             sandbox   off (shell limited to the task directory by a text check)\n\
              limits    20 steps, 300s per task, 1 run(s) each\n\
              \n\
              passed    1 of 2 attempted (50%), 1 not run\n\
@@ -1004,6 +1308,78 @@ mod tests {
             model_label("qwen/qwen3-coder:free"),
             "qwen/qwen3-coder:free"
         );
+    }
+
+    #[test]
+    fn weights_read_off_a_name_say_so_and_a_name_that_says_nothing_is_unknown() {
+        let named = |model: &str| {
+            let w = weights_from_name(model);
+            (w.quantization, w.parameter_size, w.source)
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            named("qwen2.5-coder-7b-instruct-q4_k_m"),
+            (some("Q4_K_M"), some("7B"), "name")
+        );
+        assert_eq!(
+            named("Qwen3_Coder_30B_Q8_0.gguf"),
+            (some("Q8_0"), some("30B"), "name")
+        );
+        assert_eq!(
+            named("mlx-community/Qwen3-4B-4bit"),
+            (some("4bit"), some("4B"), "name")
+        );
+        assert_eq!(named("model-IQ3_XS"), (some("IQ3_XS"), None, "name"));
+        assert_eq!(named("nemotron-nvfp4"), (some("nvfp4"), None, "name"));
+        // A size alone. Ollama's default for this tag is not ours to assume.
+        assert_eq!(named("qwen3-coder:30b"), (None, some("30B"), "name"));
+        // Nothing in the name, and letters that only look like a suffix.
+        for model in [
+            "gpt-4o",
+            "stub-model",
+            "seq4-base",
+            "q4all",
+            "habit",
+            "claude-opus-5",
+        ] {
+            assert_eq!(named(model), (None, None, "unknown"), "{model}");
+        }
+
+        let line = |model: &str| weights_label(&weights_from_name(model));
+        assert_eq!(line("gpt-4o"), "unknown");
+        assert_eq!(
+            line("qwen3-coder:30b"),
+            "quantization unknown, 30B (from name)"
+        );
+        assert_eq!(line("phi-q4_k_m"), "Q4_K_M, size unknown (from name)");
+        assert_eq!(
+            weights_label(&Weights {
+                quantization: some("Q4_K_M"),
+                parameter_size: some("30.5B"),
+                source: "ollama",
+            }),
+            "Q4_K_M, 30.5B (from ollama)"
+        );
+    }
+
+    /// Only this machine is ever asked. A remote host, a LAN host, HTTPS
+    /// and a URL with no port all go straight to the name, with no request.
+    #[test]
+    fn weights_are_never_asked_of_another_machine() {
+        for url in [
+            "https://openrouter.ai/api/v1",
+            "http://192.168.1.20:11434/v1",
+            "http://studio.local:11434/v1",
+            "https://localhost:11434/v1",
+            "http://localhost/v1",
+            "http://localhost.evil.example:11434/v1",
+        ] {
+            assert_eq!(
+                weights(url, "qwen3-coder:30b-q4_K_M"),
+                weights_from_name("qwen3-coder:30b-q4_K_M"),
+                "{url}"
+            );
+        }
     }
 
     /// The real probe, on whatever machine runs the tests: it must say

@@ -210,6 +210,12 @@ struct Cli {
     /// Attach image file(s) to the prompt. Can be specified multiple times.
     #[arg(long = "image", global = true, value_name = "PATH")]
     images: Vec<PathBuf>,
+    /// What `tryout` runs each task under: nobody is asked anything, the
+    /// file tools are allowed, and the shell runs only what
+    /// `Policy::confined_to` lets through. It wins over --yes. Only a
+    /// one-shot run takes it; with a subcommand it is refused, not ignored.
+    #[arg(long, global = true, hide = true)]
+    confined: bool,
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -517,6 +523,10 @@ enum Command {
 
 fn main() {
     let cli = Cli::parse();
+    if cli.confined && cli.command.is_some() {
+        eprintln!("zorp-agent: --confined is for a one-shot task run only");
+        std::process::exit(2);
+    }
 
     #[cfg(feature = "otel")]
     let _otel_guard = match &cli.command {
@@ -629,7 +639,7 @@ fn main() {
                     .exit();
             }
             #[cfg(feature = "memory")]
-            let use_recall = cli.recall;
+            let use_recall = cli.recall && !cli.confined;
             #[cfg(not(feature = "memory"))]
             let use_recall = false;
             run(
@@ -638,6 +648,7 @@ fn main() {
                 cli.yes,
                 cli.no_verify,
                 use_recall,
+                cli.confined,
                 &overrides,
             );
         }
@@ -2046,6 +2057,9 @@ fn tryout(
     let exe = std::env::current_exe()
         .unwrap_or_else(|e| fail(format!("cannot find this program to run it again: {e}")));
     let cancel = install_cancel();
+    // A task runs in a process group of its own, so a SIGTERM or SIGHUP
+    // sent here does not reach it. Catch both, kill the group, then die.
+    tryout::watch_termination();
 
     let report = tryout::run_all(
         &exe,
@@ -2068,6 +2082,10 @@ fn tryout(
             ),
         },
     );
+    if tryout::terminated() {
+        // `run_one` has killed the task and removed its directory.
+        tryout::die_terminated();
+    }
     println!("{}", tryout::render(&report));
 
     // Outside the block, because the path has a home directory in it.
@@ -2547,10 +2565,19 @@ fn run(
     auto_approve: bool,
     no_verify: bool,
     use_recall: bool,
+    confined: bool,
     overrides: &Overrides,
 ) {
     let cancel = install_cancel();
-    let approval = ApprovalMode::terminal(auto_approve);
+    // A confined run has nobody to ask and must never wait on a prompt, so
+    // an ask is a no whatever --yes said, and a project flavor is not
+    // trusted on its say-so either.
+    let auto_approve = auto_approve && !confined;
+    let approval = if confined {
+        ApprovalMode::NonInteractive
+    } else {
+        ApprovalMode::terminal(auto_approve)
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let (user_flavor, project_flavor) = resolve_flavor(overrides);
     let gated = gated_flavor(
@@ -2560,7 +2587,10 @@ fn run(
         auto_approve,
     );
     let merged = user_flavor.merge(project_flavor);
-    let system = compose_system_with_persona(&cwd, persona(&cwd, &merged).as_deref());
+    // A confined run is a measurement of the model, so it gets the plain
+    // agent on every machine: no persona from the person's own flavor.
+    let persona = persona(&cwd, &merged).filter(|_| !confined);
+    let system = compose_system_with_persona(&cwd, persona.as_deref());
     let (base_url, model_name) = resolve_host_and_model(overrides, &merged);
     let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| {
         eprintln!("zorp-agent: {e}");
@@ -2589,6 +2619,7 @@ fn run(
         .or(merged.max_steps)
         .unwrap_or(20);
 
+    let confined_tools = zorp_agent::tryout::TOOLS.map(str::to_string);
     let session_id = new_session_id();
     let mut agent = Agent::new(
         Box::new(model),
@@ -2598,11 +2629,28 @@ fn run(
         cancel,
         approval,
     )
-    .register_builtins_filtered(merged.tools.enabled.as_deref())
-    .with_policy(build_policy(overrides.approval.as_deref(), &gated, &cwd))
+    .register_builtins_filtered(if confined {
+        // The same six tools on every machine, whatever skills are
+        // installed and whatever a flavor lists. `skill` reads files from
+        // the person's own directories and the git tools walk up out of
+        // the working directory, and no task needs either.
+        Some(&confined_tools)
+    } else {
+        merged.tools.enabled.as_deref()
+    })
+    .with_policy(if confined {
+        // Last, so no override above it can loosen it.
+        build_policy(overrides.approval.as_deref(), &gated, &cwd).confined_to(&cwd)
+    } else {
+        build_policy(overrides.approval.as_deref(), &gated, &cwd)
+    })
     .with_sandbox_mode(sandbox_mode(overrides, &gated));
 
-    agent = attach_mcp_tools(agent, overrides, true);
+    // An MCP server is a program from the person's own configuration, and
+    // starting it is not something a confined run gets to do.
+    if !confined {
+        agent = attach_mcp_tools(agent, overrides, true);
+    }
 
     agent = attach_verifier(agent, no_verify, &gated);
 

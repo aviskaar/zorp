@@ -169,6 +169,65 @@ pub fn parse_ollama_tags(body: &Value) -> Vec<Model> {
         .collect()
 }
 
+/// What a server states about one model's weights. A field it did not
+/// state is `None`, which is not the same as a guess.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Weights {
+    /// For example `Q4_K_M`.
+    pub quantization: Option<String>,
+    /// For example `30.5B`.
+    pub parameter_size: Option<String>,
+}
+
+/// A short label from another process, fit to print and to paste: letters,
+/// digits, `.`, `_` and `-`, at most 16 of them. Anything else is dropped
+/// whole, because half a label is a different label.
+fn label(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    let plain = text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    (!text.is_empty() && text.len() <= 16 && plain).then(|| text.to_string())
+}
+
+/// The weights Ollama's `/api/tags` body states for `model`. `None` when
+/// the body is not Ollama's, or lists no model of exactly that name. A tag
+/// left off means `latest`, as it does to Ollama.
+pub fn parse_ollama_weights(body: &Value, model: &str) -> Option<Weights> {
+    let items = body.get("models")?.as_array()?;
+    let latest = format!("{model}:latest");
+    let details = items
+        .iter()
+        .find(|item| {
+            let name = item.get("name").and_then(Value::as_str);
+            name == Some(model) || name == Some(latest.as_str())
+        })?
+        .get("details")?;
+    Some(Weights {
+        quantization: label(details.get("quantization_level")),
+        parameter_size: label(details.get("parameter_size")),
+    })
+}
+
+/// Ask the Ollama on `127.0.0.1:port` what it holds for `model`. One GET of
+/// `/api/tags`: no key, no body, no redirect, and `timeout` for all of it.
+/// The host is a constant, as it is for the sweep. `None` for any failure,
+/// and for a server that is not Ollama.
+pub fn ollama_weights(port: u16, model: &str, timeout: Duration) -> Option<Weights> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(timeout)
+        .timeout(timeout)
+        .redirects(0)
+        .build();
+    let body = agent
+        .get(&format!("http://127.0.0.1:{port}/api/tags"))
+        .call()
+        .ok()?
+        .into_json::<Value>()
+        .ok()?;
+    parse_ollama_weights(&body, model)
+}
+
 /// Total physical memory, or `None` where there is no cheap way to ask.
 /// Read from the OS directly so this crate does not take a dependency for
 /// one number: `/proc/meminfo` on Linux, `sysctl hw.memsize` on macOS.
@@ -462,6 +521,61 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn weights_are_what_ollama_states_for_that_exact_model_and_nothing_else() {
+        let tags = json!({"models": [
+            {"name": "qwen3-coder:30b", "size": 18u64 * GIB,
+             "details": {"parameter_size": "30.5B", "quantization_level": "Q4_K_M"}},
+            {"name": "phi4:latest", "details": {"parameter_size": "14.7B"}},
+            {"name": "odd:1", "details": {
+                "parameter_size": "http://gpu.corp.example/x",
+                "quantization_level": "Q4\u{1b}[31m"}},
+            {"name": "bare:1"},
+        ]})
+        .to_string();
+        let port = stub(vec![("/api/tags", 200, tags)]);
+        let ask = |model: &str| ollama_weights(port, model, Duration::from_secs(2));
+        assert_eq!(
+            ask("qwen3-coder:30b"),
+            Some(Weights {
+                quantization: Some("Q4_K_M".into()),
+                parameter_size: Some("30.5B".into()),
+            })
+        );
+        // No tag means `latest`. A field the server left out stays unknown.
+        assert_eq!(
+            ask("phi4"),
+            Some(Weights {
+                quantization: None,
+                parameter_size: Some("14.7B".into()),
+            })
+        );
+        // Text that is not a plain label is dropped, never printed.
+        assert_eq!(ask("odd:1"), Some(Weights::default()));
+        // A near miss is a different model, and no details is no answer.
+        assert_eq!(ask("qwen3-coder"), None);
+        assert_eq!(ask("qwen3-coder:30"), None);
+        assert_eq!(ask("bare:1"), None);
+
+        // Not Ollama, not JSON, and nothing listening: all just unknown.
+        let other = stub(vec![("/v1/models", 200, models_body(&["qwen3-coder:30b"]))]);
+        assert_eq!(
+            ollama_weights(other, "qwen3-coder:30b", Duration::from_secs(2)),
+            None
+        );
+        let junk = stub(vec![("/api/tags", 200, "<html>".to_string())]);
+        assert_eq!(ollama_weights(junk, "x", Duration::from_secs(2)), None);
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert_eq!(
+            ollama_weights(closed, "x", Duration::from_millis(300)),
+            None
+        );
     }
 
     fn models_body(ids: &[&str]) -> String {

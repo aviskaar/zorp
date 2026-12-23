@@ -39,26 +39,102 @@ check with no model and requires the check to fail.
 manifest, contracts and SQLite, and it runs tasks in place inside the
 checkout. `zorp-agent` cannot depend on `zorp-eval` without shipping all of
 that. What is reused is the contract: the same task files, the same one-shot
-agent with `--yes`, and the same `ZORP_TRACE_FILE` trace.
+agent, and the same `ZORP_TRACE_FILE` trace. It does not run with `--yes`
+as `compat` does; see the next two paragraphs.
 
 **Each run is its own process in its own directory.** The parent runs the
 binary it is (`current_exe`) once per task, in a fresh temporary directory,
 in its own process group, and kills the group at the timeout. The scripts
 and the trace sit beside the working directory, never in it, so the agent
 cannot read the check. The child gets a throwaway `ZORP_STATE_DB`, so a
-tryout leaves nothing in the conversation store. File tools are confined to
-the directory. Shell commands are confined only under `srt`. A sandbox mode
+tryout leaves nothing in the conversation store. A sandbox mode
 somebody already chose, by flag, variable, flavor or saved setting, is passed
 on as chosen. When nobody chose, the run uses `--sandbox workspace` if `srt`
-is usable and says `sandbox off` in the block if it is not. The model,
+is usable and `off` if it is not. The model,
 endpoint and provider are resolved once in the parent and passed as flags;
 `--flavor` is not forwarded, because a project flavor would not be found from
 a temporary directory.
 
+**A task run is confined without a sandbox.** Most installs have no `srt`,
+and the first draft ran the child with `--yes`, so a command a small model
+wrote ran on the person's machine behind only the hard denylist. The child
+now runs with a hidden `--confined` flag, which is
+`ApprovalMode::NonInteractive` plus `Policy::confined_to`
+(`zorp-agent/src/policy.rs`),
+applied after every flavor override so nothing loosens it. Nothing is asked:
+an ask is a no. File tools are allowed, since they already refuse a path
+outside the directory. `run_command` is allowed only when its text passes a
+check, and denied with the reason otherwise. The check is an allowlist, not
+a longer denylist, because the programs that reach a network or run other
+text cannot be listed. A command part may start one of about thirty named
+programs that only read or write files named in their arguments (`cat`,
+`grep`, `echo`, `cp`, `rm`, `tee`), or a script. No word may be an absolute
+path, start with `~`, hold `..`, expand a variable or be a brace list
+(`{..,x}` expands to `..`), and `cd` is not on the list, so a relative path
+stays under the directory. `sed`, `awk`, `find`, `xargs`, `env`, `sort`
+(GNU's `--compress-program` runs a file) and every interpreter are out,
+because each can run a program or write a file named inside an argument.
+The child also registers six tools and no others (`tryout::TOOLS`: read,
+list, search, write, patch, run), so skills, the git tools, notes,
+background processes and subagents are not there to call, MCP servers are
+not started, and the person's flavor persona is left out. The same model is
+offered the same tools on every machine. A denial is an
+ordinary tool result, and three in a row end the run as `blocked by policy`,
+a fail.
+
+**A script runs only if the setup wrote it.** A check of the command text
+cannot see `write_file evil.sh` followed by `sh evil.sh`. So the policy
+hashes every file in the directory when the child starts, and `sh FILE` runs
+only when the file's content is one of those hashes. A renamed copy still
+runs. An edited or new script does not. A command that runs a script may
+hold nothing else that writes, or the script could change between the check
+and the run.
+
+**It is a text check and the block says so.** The line reads `sandbox   off
+(shell limited to the task directory by a text check)`. It stops what a
+model does by mistake. It does not watch the process: an allowed program
+that follows a symbolic link, or reads an argument the check took for data,
+is not seen. Nothing on the list makes a link and the setup scripts make
+none. Shell syntax the check does not model is refused when it cannot be
+parsed, and is a risk when it can. Under `srt` the same check still applies, so the same model is held to
+the same rule on every machine, and the operating system enforces the
+boundary as well. The check is stricter than a real run: a model that edits
+with `sed` is refused and must use the file tools, which costs steps, so a
+tryout pass rate is a floor on what the model does unconfined.
+
 **The parent grades, not the child.** The child runs with `--no-verify`. A
 pass needs the trace to end `complete` and `verify.sh`, run by the parent, to
-exit zero. A step limit, a repeated action, a failed check, or a timeout
-after the model answered is a fail.
+exit zero. A step limit, a repeated action, a failed check, three denials
+in a row, or a timeout after the model answered is a fail.
+
+**A timeout says what it interrupted.** A slow machine and a looping model
+both end at the timeout, and only one of them is helped by a longer one. The
+trace's `tool.call` event gains a `call_hash`, a hash of the tool name and
+arguments with no argument text in it. When the last six calls hold at most
+two distinct hashes, and there are at least four, the reason is `timeout
+(repeating)`. The agent's own repeat guard already ends a run on three
+identical calls with identical results, so this catches what it does not: two
+calls in alternation, or one call whose output keeps changing. Otherwise the
+reason is `timeout (slow: N steps in Ts)`, with tokens per second when the
+provider reported usage. Both are shapes fixed in code with this program's
+own numbers in them.
+
+**A tryout told to end takes its task with it.** The task is in its own
+process group, so a SIGTERM or SIGHUP sent to the parent never reached it.
+The parent now records both signals (`sandbox/group.rs`, Unix only), the
+wait loop kills the group within 50 ms, the temporary directory is removed,
+and the parent then dies of the same signal. It does not use `ctrlc`'s
+`termination` feature, which would change what SIGTERM means for every
+other command in the binary.
+
+**A stopped task is interrupted before it is killed.** The agent runs each
+shell command in a process group of its own, so killing the agent's group,
+at the timeout or on a signal, left a command that was still running
+behind. The parent now sends the group SIGINT, which the agent already
+answers by ending its command, waits up to two seconds, and then kills. An
+agent blocked on a model that is not answering does not notice and gets the
+kill. The agent writes `cancelled` to its trace on the way out, so a run
+stopped at the timeout is graded without reading the trace's ending.
 
 **A measurement that did not happen is not a zero.** A failed setup, a model
 that never answered, a failed request and a cancelled run are `not run`.
@@ -76,8 +152,26 @@ the CPU model, RAM and OS version. Tests feed the formatter a URL with
 credentials and a model path under a home directory, and grep the whole
 binary's output for the address, the key and the home directory.
 
+**The block says which weights, and never guesses.** The same model name at
+`Q4_K_M` and at `Q8_0` is two models, and a pass rate without that cannot be
+compared. The `weights` line and JSON object hold a quantization, a
+parameter size and a source. `ollama`: the endpoint is plain HTTP on
+`localhost` or `127.0.0.1`, and a GET of `/api/tags` there lists exactly
+this model with `details` (`zorp::detect::ollama_weights`, beside the parser
+`zorp --init` uses). `/api/tags` and not `/api/show`, because it is a GET
+that sends nothing. `name`: a known suffix in the model id (`q4_K_M`,
+`IQ3_XS`, `4bit`, `nvfp4`) and the size `skill_routing` already reads, shown
+as `from name` every time. Otherwise `unknown`. Ollama's default
+quantization for a tag is not assumed, so `qwen3-coder:30b` on a remote
+Ollama reads `quantization unknown, 30B (from name)`. The request goes to
+the constant `127.0.0.1`, sends no key, follows no redirect, has 800 ms, is
+made after the tasks so it cannot change them, and its failure changes
+nothing. What the server returns is kept only if it is a short plain label,
+because it lands in a block people paste.
+
 **Not done.** No run against a live model has been made yet, and none under
-`srt` or on Windows. A parent killed by a signal other than Ctrl-C leaves its
-current child running until that child's step limit. Windows
-reports no RAM. A timeout cannot tell a slow machine from a looping model
-once the model has answered; both are a fail labelled `timeout`.
+`srt` or on Windows. The shell check is text and not a boundary; see above.
+SIGKILL cannot be caught, so a parent killed that way still leaves its task
+running until that task's step limit, and on Windows only Ctrl-C is handled.
+Windows reports no RAM. `timeout (repeating)` reads the last six calls only,
+so a loop longer than two calls reads as slow.
