@@ -129,35 +129,35 @@ impl Report {
     }
 }
 
+/// Every feature in `zorp-agent/Cargo.toml`, and whether this build has it.
+///
+/// `cfg!` is evaluated at compile time, so this is the build answering
+/// about itself. A feature added to the manifest and not to this table
+/// fails `every_cargo_feature_is_in_the_table` below, which reads the
+/// manifest.
+const FEATURES: &[(&str, bool)] = &[
+    ("otel", cfg!(feature = "otel")),
+    ("mcp", cfg!(feature = "mcp")),
+    ("search", cfg!(feature = "search")),
+    ("research", cfg!(feature = "research")),
+    ("recall", cfg!(feature = "recall")),
+    ("memory", cfg!(feature = "memory")),
+    ("clipboard", cfg!(feature = "clipboard")),
+    ("ensemble", cfg!(feature = "ensemble")),
+    ("systemone", cfg!(feature = "systemone")),
+    ("code", cfg!(feature = "code")),
+];
+
 /// The Cargo features this binary was actually built with.
 ///
-/// Read from `cfg!` rather than from a hand written list, so a feature
-/// added to `Cargo.toml` cannot be forgotten here and quietly reported as
-/// absent. The names are the feature names, because those are what somebody
-/// puts after `--features`.
+/// The names are the feature names, because those are what somebody puts
+/// after `--features`.
 pub fn features() -> Vec<&'static str> {
-    let mut on = Vec::new();
-    // One line per feature in `zorp-agent/Cargo.toml`. `cfg!` is evaluated
-    // at compile time, so this is the build answering about itself.
-    if cfg!(feature = "otel") {
-        on.push("otel");
-    }
-    if cfg!(feature = "mcp") {
-        on.push("mcp");
-    }
-    if cfg!(feature = "search") {
-        on.push("search");
-    }
-    if cfg!(feature = "research") {
-        on.push("research");
-    }
-    if cfg!(feature = "clipboard") {
-        on.push("clipboard");
-    }
-    if cfg!(feature = "systemone") {
-        on.push("systemone");
-    }
-    on
+    FEATURES
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| *name)
+        .collect()
 }
 
 /// Whether an API key is set. **The key itself never leaves this function.**
@@ -363,6 +363,32 @@ mod tests {
         assert_eq!(on.contains(&"research"), cfg!(feature = "research"));
         assert_eq!(on.contains(&"search"), cfg!(feature = "search"));
         assert_eq!(on.contains(&"mcp"), cfg!(feature = "mcp"));
+        assert_eq!(on.contains(&"recall"), cfg!(feature = "recall"));
+        assert_eq!(on.contains(&"memory"), cfg!(feature = "memory"));
+        assert_eq!(on.contains(&"code"), cfg!(feature = "code"));
+        assert_eq!(on.contains(&"ensemble"), cfg!(feature = "ensemble"));
+    }
+
+    /// The table is written by hand, so the manifest is read here. A
+    /// feature added to `Cargo.toml` and left out of the table would be
+    /// reported as absent from a build that has it. `recall`, `memory`,
+    /// `code` and `ensemble` were, until this test existed.
+    #[test]
+    fn every_cargo_feature_is_in_the_table() {
+        let manifest = include_str!("../Cargo.toml")
+            .parse::<toml::Table>()
+            .expect("zorp-agent/Cargo.toml parses");
+        let mut declared: Vec<&str> = manifest["features"]
+            .as_table()
+            .expect("a [features] table")
+            .keys()
+            .map(String::as_str)
+            .filter(|name| *name != "default")
+            .collect();
+        declared.sort_unstable();
+        let mut listed: Vec<&str> = FEATURES.iter().map(|(name, _)| *name).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, declared);
     }
 
     #[test]
