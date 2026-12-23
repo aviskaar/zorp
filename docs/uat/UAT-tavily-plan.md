@@ -238,7 +238,7 @@ earlier areas already produced, so they cost nothing.
 Two backstops worth knowing about, and not confusing with the guarantee.
 `secret_values()` in `zorp-agent/src/sandbox/mod.rs:268` redacts the value
 of any environment variable whose name contains `KEY`, `TOKEN`, `SECRET`,
-or `PASSWORD`, and `ZORP_TAVILY_API_KEY` matches on `KEY`. The provider
+or `PASSWORD` and whose value is at least eight bytes long, and `ZORP_TAVILY_API_KEY` matches on `KEY`. The provider
 also strips its own key out of any text that came back over the wire,
 because Tavily echoes a rejected key in some error bodies. Both are nets
 under the trapeze. The requirement is that the key never gets into those

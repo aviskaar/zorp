@@ -13,11 +13,27 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+const MARKER: &[u8] = b"[REDACTED]";
+
 #[derive(Debug)]
 pub(super) struct BoundedCapture {
     head: Vec<u8>,
     tail: VecDeque<u8>,
+    /// Bytes pushed, after redaction. This is what the windows, the spill
+    /// file and the "N bytes truncated" marker count.
     total: usize,
+    /// Bytes the command wrote, before redaction.
+    raw: usize,
+    /// Bytes redaction has added: the marker is longer than a secret of
+    /// under ten bytes. The cap is a promise about the command's own
+    /// output, so the tail window, the spill trigger and the render cap are
+    /// all widened by this much, and output that was under the cap as
+    /// written is never cut because a secret in it was replaced (#327).
+    /// It only grows while `raw` is within the cap, so it stays a small
+    /// multiple of the cap (at most ten bytes per secret that fit in it),
+    /// and a large output full of short secrets cannot keep growing the
+    /// tail.
+    slack: usize,
     cap: usize,
     /// The whole (redacted) stream, opened the moment it outgrows the cap,
     /// so the middle the head and tail windows drop can still be read.
@@ -48,15 +64,33 @@ impl BoundedCapture {
             head: Vec::with_capacity(cap / 2),
             tail: VecDeque::with_capacity(cap - cap / 2),
             total: 0,
+            raw: 0,
+            slack: 0,
             cap,
             spill: None,
         }
     }
 
+    /// A run of the command's own bytes, kept as written.
     fn push(&mut self, bytes: &[u8]) {
+        self.raw = self.raw.saturating_add(bytes.len());
+        self.push_redacted(bytes);
+    }
+
+    /// The marker, standing in for a secret of `secret_len` bytes.
+    fn push_marker(&mut self, secret_len: usize) {
+        self.raw = self.raw.saturating_add(secret_len);
+        if self.raw <= self.cap {
+            self.slack += MARKER.len().saturating_sub(secret_len);
+        }
+        self.push_redacted(MARKER);
+    }
+
+    fn push_redacted(&mut self, bytes: &[u8]) {
+        let cap = self.cap + self.slack;
         // Until the cap is passed the windows hold every byte, so they are
         // the file's start; after that every byte goes to the file too.
-        if self.spill.is_none() && self.total + bytes.len() > self.cap {
+        if self.spill.is_none() && self.total + bytes.len() > cap {
             if let Some((path, mut file)) = open_spill() {
                 let (front, back) = self.tail.as_slices();
                 let ok = file.write_all(&self.head).is_ok()
@@ -72,8 +106,10 @@ impl BoundedCapture {
                 self.spill = None;
             }
         }
+        // The head never grows after it fills, or later bytes would land
+        // ahead of earlier ones in the tail: the slack goes to the tail.
         let head_cap = self.cap / 2;
-        let tail_cap = self.cap - head_cap;
+        let tail_cap = cap - head_cap;
         self.total = self.total.saturating_add(bytes.len());
         let mut bytes = bytes;
         if self.head.len() < head_cap {
@@ -188,7 +224,7 @@ fn redact_pending(
                 if run_start < position {
                     capture.push(&pending[run_start..position]);
                 }
-                capture.push(b"[REDACTED]");
+                capture.push_marker(secret.len());
                 position += secret.len();
                 run_start = position;
                 continue;
@@ -210,7 +246,7 @@ pub(super) fn render_capture(capture: &BoundedCapture, cap: usize) -> String {
             .copied()
             .chain(capture.tail.iter().copied())
             .collect();
-        return cap_output_head_tail(&String::from_utf8_lossy(&bytes), cap);
+        return cap_output_head_tail(&String::from_utf8_lossy(&bytes), cap + capture.slack);
     }
     let head = decode_truncated_head(&capture.head);
     let tail_bytes: Vec<u8> = capture.tail.iter().copied().collect();
@@ -355,6 +391,61 @@ mod tests {
         )
         .unwrap();
         assert!(small.spill.is_none(), "an uncut stream made a file");
+    }
+
+    // #327: a secret shorter than the marker makes redacted output longer
+    // than what the command wrote. Output that fit the cap as written must
+    // come back whole, redacted, with no spill file and no truncation.
+    #[test]
+    fn output_under_the_cap_is_not_cut_because_redaction_grew_it() {
+        let secret = b"hunter22";
+        let mut input = Vec::new();
+        for i in 0..8 {
+            input.extend_from_slice(format!("{i}:").as_bytes());
+            input.extend_from_slice(secret);
+            input.push(b'\n');
+        }
+        let cap = input.len();
+        let capture = capture_stream(
+            Cursor::new(input),
+            cap,
+            Arc::new(vec![secret.to_vec()]),
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        assert_eq!(capture.omitted(), 0);
+        assert!(capture.spill.is_none());
+        let expected: String = (0..8).map(|i| format!("{i}:[REDACTED]\n")).collect();
+        assert!(expected.len() > cap);
+        assert_eq!(render_capture(&capture, cap), expected);
+    }
+
+    // The allowance stops growing once the command's own output is past the
+    // cap, so short secrets cannot buy an unbounded window.
+    #[test]
+    fn output_over_the_cap_is_still_bounded_when_full_of_short_secrets() {
+        let input = b"hunter22\n".repeat(10_000);
+        let cap = 90;
+        let capture = capture_stream(
+            Cursor::new(input),
+            cap,
+            Arc::new(vec![b"hunter22".to_vec()]),
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        assert!(capture.omitted() > 0);
+        // Ten 8-byte secrets fit in the cap as written, two bytes each.
+        assert!(capture.slack <= 20, "{}", capture.slack);
+        assert!(capture.retained_len() <= cap + capture.slack);
+        let shown = render_capture(&capture, cap);
+        assert!(!shown.contains("hunter22"), "{shown}");
+        if let Some((path, _)) = &capture.spill {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]
