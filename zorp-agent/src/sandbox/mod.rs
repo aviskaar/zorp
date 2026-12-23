@@ -485,13 +485,28 @@ pub(crate) fn kill_process_group(pgid: i32) -> io::Result<()> {
 // redaction path down. Values stay raw bytes so a non-UTF-8 secret is still
 // redacted from the byte stream. The lossy view of the name keeps every ASCII
 // byte as it was, so the keyword match is exactly the old byte match.
+//
+// The name match alone sweeps in flags and limits that are not secrets:
+// `..._KEYS_FACT=1`, `TOKENIZERS_PARALLELISM=false`, `MAX_TOKENS=128000`.
+// Treating such a value as a secret replaces every `1` or `false` in command
+// output, and in the task text and replies `redact_secrets` covers, with the
+// marker (#327). So a value under `MIN_SECRET_LEN` bytes is not a secret.
+// Eight because it is the shortest length a real credential has in practice:
+// it is the usual minimum a password policy accepts, and issued API keys
+// and tokens are several times longer, while booleans, flags and counts up
+// to seven digits fall under it. A value shorter than that has too little
+// entropy for hiding it to protect anything, and redacting it mostly tells
+// the reader what it was. The rule is length only, on purpose: any value of
+// eight bytes or more under a matching name is redacted exactly as before.
+const MIN_SECRET_LEN: usize = 8;
+
 fn secret_values() -> Vec<Vec<u8>> {
     let mut seen = HashSet::new();
     let mut values = Vec::new();
     for (name, value) in std::env::vars_os() {
         let name = name.to_string_lossy().to_ascii_uppercase();
         let value = value.into_encoded_bytes();
-        if !value.is_empty()
+        if value.len() >= MIN_SECRET_LEN
             && ["KEY", "TOKEN", "SECRET", "PASSWORD"]
                 .iter()
                 .any(|pattern| name.contains(pattern))
@@ -604,7 +619,7 @@ mod tests {
     #[test]
     fn snapshots_non_unicode_environment_best_effort() {
         let _env_lock = ENV_LOCK.lock().unwrap();
-        let invalid = std::ffi::OsString::from_vec(vec![b'a', 0xff, b'b']);
+        let invalid = std::ffi::OsString::from_vec(b"non-\xffunicode".to_vec());
         let _env = EnvVarGuard::set_os("ZORP_TEST_SECRET", &invalid);
         let dir = tempfile::tempdir().unwrap();
 
@@ -646,15 +661,78 @@ mod tests {
         }
     }
 
+    // This is about the cap, so it runs with no secrets at all rather than
+    // whatever the host's environment happens to hold (#327).
     #[test]
     fn output_below_cap_is_not_dropped_after_head_fills() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path().to_path_buf(), cancel_token()).with_output_cap(10);
+        sandbox.secrets.set(Arc::new(Vec::new())).unwrap();
+        let out = sandbox.run("printf 12345678").unwrap();
+
+        assert_eq!(out.stdout, "12345678");
+    }
+
+    // #327: a flag under a secret-looking name is not a secret. These are the
+    // shapes that were swept in, through the real environment.
+    #[test]
+    fn short_value_under_a_secret_looking_name_is_not_redacted() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _flag = EnvVarGuard::set("ZORP_TEST_ENV_KEYS_FACT", "1");
+        let _bool = EnvVarGuard::set("ZORP_TEST_TOKENIZERS_PARALLELISM", "false");
+        let _limit = EnvVarGuard::set("ZORP_TEST_MAX_TOKENS", "128000");
+        let _seven = EnvVarGuard::set("ZORP_TEST_SECRET", "1234567");
+
+        let values = secret_values();
+        assert!(values.iter().all(|value| value.len() >= MIN_SECRET_LEN));
+
         let dir = tempfile::tempdir().unwrap();
         let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
             .with_output_cap(10)
             .run("printf 12345678")
             .unwrap();
-
         assert_eq!(out.stdout, "12345678");
+        assert_eq!(
+            redact_secrets("1 false 128000 1234567"),
+            "1 false 128000 1234567"
+        );
+    }
+
+    // The other side of the same line: eight bytes is a secret, in command
+    // output and in text, and so is a key of ordinary length.
+    #[test]
+    fn value_at_the_minimum_length_and_an_ordinary_key_are_still_redacted() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let key = "sk-test-0123456789abcdefghijklmnopqrstuv";
+        let _password = EnvVarGuard::set("ZORP_TEST_PASSWORD", "hunter22");
+        let _key = EnvVarGuard::set("ZORP_TEST_API_KEY", key);
+        let dir = tempfile::tempdir().unwrap();
+
+        let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
+            .run("printf '%s %s' \"$ZORP_TEST_PASSWORD\" \"$ZORP_TEST_API_KEY\"")
+            .unwrap();
+
+        assert_eq!(out.stdout, "[REDACTED] [REDACTED]");
+        assert_eq!(
+            redact_secrets(&format!("a hunter22 b {key} c")),
+            "a [REDACTED] b [REDACTED] c"
+        );
+    }
+
+    // Output that fit the cap as the command wrote it comes back whole even
+    // though the marker is longer than the secret it replaces.
+    #[test]
+    fn redaction_does_not_truncate_output_that_was_under_the_cap() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _password = EnvVarGuard::set("ZORP_TEST_PASSWORD", "hunter22");
+        let dir = tempfile::tempdir().unwrap();
+
+        let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
+            .with_output_cap(21)
+            .run("printf 'a:hunter22 b:hunter22'")
+            .unwrap();
+
+        assert_eq!(out.stdout, "a:[REDACTED] b:[REDACTED]");
     }
 
     #[test]
@@ -808,15 +886,15 @@ mod tests {
     fn redacts_longest_overlapping_secret_before_truncation() {
         let _env_lock = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let _short = EnvVarGuard::set("ZORP_TEST_TOKEN", "abc");
-        let _long = EnvVarGuard::set("ZORP_TEST_SECRET", "abcdef");
+        let _short = EnvVarGuard::set("ZORP_TEST_TOKEN", "abcdefgh");
+        let _long = EnvVarGuard::set("ZORP_TEST_SECRET", "abcdefghijklmnop");
         let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
             .with_output_cap(40)
-            .run("printf xxabcdef0123456789")
+            .run("printf xxabcdefghijklmnop0123456789")
             .unwrap();
 
-        assert!(!out.stdout.contains("abc"));
-        assert!(!out.stdout.contains("def"));
+        assert!(!out.stdout.contains("abcdefgh"));
+        assert!(!out.stdout.contains("ijklmnop"));
         assert!(out.stdout.contains("[REDACTED]"));
     }
 

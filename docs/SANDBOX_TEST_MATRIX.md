@@ -186,11 +186,11 @@ tests, and the Windows job runs the `sandbox::` filter explicitly
 (where the `#[cfg(unix)]` enforcement and refuse tests do not compile, so
 only the cross-platform ones run there). Each named test below asserted and
 passed in this container; use the exact command in the Reproducing section
-at the end, which skips the one environment-dependent test. One other member of `sandbox::tests`,
-`output_below_cap_is_not_dropped_after_head_fills`, fails here for a reason
-that is about output redaction and this container's environment, not about
-any `srt` mode; it is not in the list below, and it is analyzed in full at
-the end of this section.
+at the end. One other member of `sandbox::tests`,
+`output_below_cap_is_not_dropped_after_head_fills`, failed here when this
+was written, for a reason that was about output redaction and this
+container's environment, not about any `srt` mode. That is fixed (issue
+#327); the analysis is kept at the end of this section.
 
 - `sandbox::srt::tests` (10 tests, all pass): modes parse and round-trip;
   the strictness ordering `off < build < workspace < read-only`; `off`
@@ -208,12 +208,21 @@ the end of this section.
   (`timeout_kills_descendant_process_group`); cancellation kills the running
   group (`cancellation_kills_running_group`); output is capped and secrets
   redacted (`caps_and_redacts_output`,
-  `redacts_longest_overlapping_secret_before_truncation`); secrets are
+  `redacts_longest_overlapping_secret_before_truncation`); a value under
+  eight bytes is not a secret and one of eight or more is
+  (`short_value_under_a_secret_looking_name_is_not_redacted`,
+  `value_at_the_minimum_length_and_an_ordinary_key_are_still_redacted`);
+  redaction does not cut output that fit the cap
+  (`redaction_does_not_truncate_output_that_was_under_the_cap`); secrets are
   snapshotted before the child runs (`snapshots_secrets_before_the_child_runs`).
 - `sandbox::capture::tests` redaction (pass): a secret inside large output is
   still redacted (`secret_inside_large_output_is_still_redacted`), large
   output with no secret bytes passes through unchanged
-  (`large_output_without_secret_bytes_passes_through_unchanged`), and
+  (`large_output_without_secret_bytes_passes_through_unchanged`), output
+  under the cap is kept whole when redaction grows it and the allowance for
+  that stops at the cap
+  (`output_under_the_cap_is_not_cut_because_redaction_grew_it`,
+  `output_over_the_cap_is_still_bounded_when_full_of_short_secrets`), and
   streaming redaction holds across chunk boundaries
   (`streaming_redaction_retains_bounded_output_and_cross_chunk_secrets`).
 
@@ -260,24 +269,31 @@ automated test today.** They rest on the generated settings being correct,
 which is tested, and on `srt` enforcing those settings, which is `srt`'s own
 contract and is not re-tested here.
 
-One capture test fails in this environment, and the honest finding is that
-it is not about any `srt` mode and not the timing flake it first looks like.
-`output_below_cap_is_not_dropped_after_head_fills` runs `printf 12345678`
-with an output cap of 10 and expects `12345678` back. It fails here
-deterministically (three identical runs), and the cause is secret redaction,
-not timing or root. `secret_values` treats any environment variable whose
-name contains `KEY`, `TOKEN`, `SECRET` or `PASSWORD` as holding a secret and
-redacts its value from command output. This container sets
+One capture test used to fail in this environment, and the finding was that
+it was not about any `srt` mode and not the timing flake it first looked
+like. `output_below_cap_is_not_dropped_after_head_fills` runs
+`printf 12345678` with an output cap of 10 and expects `12345678` back. It
+failed here deterministically (three identical runs), and the cause was
+secret redaction, not timing or root. `secret_values` treated any
+environment variable whose name contains `KEY`, `TOKEN`, `SECRET` or
+`PASSWORD` as holding a secret, whatever its value. This container sets
 `CCR_AUTO_MODE_USER_ENV_KEYS_FACT=1`: the name matches `KEY`, so the one byte
-`1` is treated as a secret, the `1` in `12345678` is replaced with
-`[REDACTED]`, and the expanded output runs past the cap and is truncated.
-The test passes in an environment with no such short secret-named variable.
-This is a test-isolation and heuristic problem in the capture layer: the
-heuristic (`secret_values` and its `KEY`/`TOKEN`/`SECRET`/`PASSWORD` name
-match) lives in `sandbox/mod.rs`, and `capture.rs` applies whatever secrets
-it is handed. It is unrelated to the sandbox modes this document is about,
-is tracked as issue #327, and is left out of this change to keep it to one
-subject.
+`1` was treated as a secret, the `1` in `12345678` was replaced with
+`[REDACTED]`, and the expanded output ran past the cap and was truncated.
+
+Issue #327 fixed the three things under that. A value shorter than eight
+bytes is no longer a secret (`MIN_SECRET_LEN` in `sandbox/mod.rs`, with the
+reasoning beside it), so flags and limits under secret-looking names are
+left alone, while anything of eight bytes or more under a matching name is
+redacted as before. The capture no longer cuts output that fit the cap as
+the command wrote it because the marker is longer than the secret it
+replaced. And the test seeds its sandbox with an empty secret set, so it
+tests the cap and nothing about the host. It passes with that variable set
+and unset, and
+`short_value_under_a_secret_looking_name_is_not_redacted`,
+`value_at_the_minimum_length_and_an_ordinary_key_are_still_redacted` and
+`redaction_does_not_truncate_output_that_was_under_the_cap` pin the rule
+through the real environment.
 
 ## Gaps and remediation status
 
@@ -294,10 +310,7 @@ subject.
 
 ```
 # Settings generation, supervision, capture, refuse-when-missing, off.
-# Skip the one test that is environment-dependent (issue #327): it fails
-# wherever a short secret-named env var matches the test output.
-cargo test -p zorp-agent --lib sandbox:: -- \
-  --skip output_below_cap_is_not_dropped_after_head_fills
+cargo test -p zorp-agent --lib sandbox::
 
 # With srt present (closes the main gap), as a non-root user on Linux:
 #   install srt + ripgrep + bwrap on PATH, then run the same command;
