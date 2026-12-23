@@ -4,6 +4,8 @@
 //! `zorp --init` used to ask for a base URL and a model name with nothing to
 //! go on. A person who had just installed Ollama or LM Studio had to know the
 //! port and type a model tag from memory. This asks the machine instead.
+//! `zorp-agent chat` asks the same way when it starts with nothing
+//! configured ([`pick_detected`]).
 //!
 //! Four rules hold it up (ADR 0163).
 //!
@@ -310,6 +312,113 @@ fn same_endpoint(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
+/// What the sweep found, once a person has been shown it, and the defaults
+/// that follow from it. One suggestion per server, and the best of those
+/// decides which server is the default, so the two defaults always belong
+/// together.
+struct Offer<'a> {
+    found: Vec<&'a Server>,
+    per_server: Vec<Option<&'a Model>>,
+    default_server: usize,
+}
+
+impl<'a> Offer<'a> {
+    fn default_url(&self) -> &'a str {
+        self.found[self.default_server].base_url.as_str()
+    }
+
+    /// The model default follows the URL actually chosen: a model from one
+    /// server is not offered for another, or for a URL nobody probed.
+    fn model_for(&self, base_url: &str) -> Option<&'a Model> {
+        self.found
+            .iter()
+            .position(|s| same_endpoint(&s.base_url, base_url))
+            .and_then(|i| self.per_server[i])
+    }
+}
+
+/// List the servers that answered and their installed models, name the
+/// suggested model as the guess it is, and return the defaults. `None`, with
+/// nothing written, when no server is usable. Shared by `zorp --init` and
+/// `zorp-agent chat` so the two show the same thing.
+fn show_found<'a>(
+    prompts: &mut impl Write,
+    servers: &'a [Server],
+    ram: Option<u64>,
+) -> std::io::Result<Option<Offer<'a>>> {
+    let found: Vec<&Server> = servers.iter().filter(|s| !s.needs_key).collect();
+    if found.is_empty() {
+        return Ok(None);
+    }
+
+    writeln!(prompts, "Found on this machine:")?;
+    for server in &found {
+        writeln!(prompts, "  {} at {}", server.name, server.base_url)?;
+        if server.models.is_empty() {
+            writeln!(prompts, "    (no models installed)")?;
+        }
+        for model in server.models.iter().take(LIST_LIMIT) {
+            match model.bytes {
+                Some(bytes) => writeln!(prompts, "    {} ({})", model.id, gb(bytes))?,
+                None => writeln!(prompts, "    {}", model.id)?,
+            }
+        }
+        if server.models.len() > LIST_LIMIT {
+            writeln!(prompts, "    and {} more", server.models.len() - LIST_LIMIT)?;
+        }
+    }
+
+    let per_server: Vec<Option<&Model>> = found.iter().map(|s| suggest(&s.models, ram)).collect();
+    let best = suggest(per_server.iter().flatten().copied(), ram);
+    let default_server = per_server
+        .iter()
+        .position(|m| matches!((m, best), (Some(m), Some(b)) if std::ptr::eq(*m, b)))
+        .unwrap_or(0);
+    if let Some(model) = best {
+        writeln!(
+            prompts,
+            "Suggested model: {} ({})",
+            model.id,
+            why(model, ram)
+        )?;
+    }
+    writeln!(
+        prompts,
+        "Press Enter to accept a [default], or type your own."
+    )?;
+    Ok(Some(Offer {
+        found,
+        per_server,
+        default_server,
+    }))
+}
+
+/// One question. A blank line is the default, when there is one.
+fn ask(
+    input: &mut impl BufRead,
+    prompts: &mut impl Write,
+    prompt: &str,
+    default: Option<&str>,
+) -> std::io::Result<Option<String>> {
+    write!(prompts, "{prompt}")?;
+    prompts.flush()?;
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    let typed = line.trim();
+    Ok(if typed.is_empty() {
+        default.map(str::to_string)
+    } else {
+        Some(typed.to_string())
+    })
+}
+
+fn model_prompt(default: Option<&Model>) -> String {
+    match default {
+        Some(model) => format!("Model [{}]: ", model.id),
+        None => "Model: ".to_string(),
+    }
+}
+
 /// [`crate::init_exports`] with what the sweep found. Shows the servers and
 /// their installed models, then asks the same four questions with the base
 /// URL and a suggested model as defaults, so Enter accepts them and typing
@@ -331,91 +440,83 @@ pub fn init_exports_detected(
             server.base_url, server.name
         )?;
     }
-    let found: Vec<&Server> = servers.iter().filter(|s| !s.needs_key).collect();
-    if found.is_empty() {
+    let Some(offer) = show_found(prompts, servers, ram)? else {
         writeln!(
             prompts,
             "No local model server answered on this machine. To use one, start it first (for example `ollama serve`, then `ollama pull <model>`), or enter any OpenAI-compatible endpoint below."
         )?;
         return crate::init_exports(input, prompts);
-    }
-
-    writeln!(prompts, "Found on this machine:")?;
-    for server in &found {
-        writeln!(prompts, "  {} at {}", server.name, server.base_url)?;
-        if server.models.is_empty() {
-            writeln!(prompts, "    (no models installed)")?;
-        }
-        for model in server.models.iter().take(LIST_LIMIT) {
-            match model.bytes {
-                Some(bytes) => writeln!(prompts, "    {} ({})", model.id, gb(bytes))?,
-                None => writeln!(prompts, "    {}", model.id)?,
-            }
-        }
-        if server.models.len() > LIST_LIMIT {
-            writeln!(prompts, "    and {} more", server.models.len() - LIST_LIMIT)?;
-        }
-    }
-
-    // One suggestion per server, and the best of those decides which server
-    // is the default, so the two defaults always belong together.
-    let per_server: Vec<Option<&Model>> = found.iter().map(|s| suggest(&s.models, ram)).collect();
-    let best = suggest(per_server.iter().flatten().copied(), ram);
-    let default_server = per_server
-        .iter()
-        .position(|m| matches!((m, best), (Some(m), Some(b)) if std::ptr::eq(*m, b)))
-        .unwrap_or(0);
-    if let Some(model) = best {
-        writeln!(
-            prompts,
-            "Suggested model: {} ({})",
-            model.id,
-            why(model, ram)
-        )?;
-    }
-    writeln!(
-        prompts,
-        "Press Enter to accept a [default], or type your own."
-    )?;
-
-    let mut ask = |prompt: String, default: Option<&str>| -> std::io::Result<Option<String>> {
-        write!(prompts, "{prompt}")?;
-        prompts.flush()?;
-        let mut line = String::new();
-        input.read_line(&mut line)?;
-        let typed = line.trim();
-        Ok(if typed.is_empty() {
-            default.map(str::to_string)
-        } else {
-            Some(typed.to_string())
-        })
     };
 
     let mut out = Vec::new();
-    let default_url = found[default_server].base_url.as_str();
-    let base_url = ask(format!("Base URL [{default_url}]: "), Some(default_url))?
-        .unwrap_or_else(|| default_url.to_string());
+    let default_url = offer.default_url();
+    let base_url = ask(
+        input,
+        prompts,
+        &format!("Base URL [{default_url}]: "),
+        Some(default_url),
+    )?
+    .unwrap_or_else(|| default_url.to_string());
     out.push(("ZORP_BASE_URL".to_string(), base_url.clone()));
-    if let Some(key) = ask("API key (blank for none): ".to_string(), None)? {
+    if let Some(key) = ask(input, prompts, "API key (blank for none): ", None)? {
         out.push(("ZORP_API_KEY".to_string(), key));
     }
-    // The model default follows the URL actually chosen: a model from one
-    // server is not offered for another, or for a URL nobody probed.
-    let model_default = found
-        .iter()
-        .position(|s| same_endpoint(&s.base_url, &base_url))
-        .and_then(|i| per_server[i]);
-    let model_prompt = match model_default {
-        Some(model) => format!("Model [{}]: ", model.id),
-        None => "Model: ".to_string(),
-    };
-    if let Some(model) = ask(model_prompt, model_default.map(|m| m.id.as_str()))? {
+    let model_default = offer.model_for(&base_url);
+    if let Some(model) = ask(
+        input,
+        prompts,
+        &model_prompt(model_default),
+        model_default.map(|m| m.id.as_str()),
+    )? {
         out.push(("ZORP_MODEL".to_string(), model));
     }
-    if let Some(system) = ask("System prompt (blank for none): ".to_string(), None)? {
+    if let Some(system) = ask(input, prompts, "System prompt (blank for none): ", None)? {
         out.push(("ZORP_SYSTEM".to_string(), system));
     }
     Ok(out)
+}
+
+/// The same listing for `zorp-agent chat` when nothing is configured: the
+/// base URL and the model for this session, with what the sweep found as the
+/// defaults. It asks for no key and no system prompt, because a chat that is
+/// starting is not a setup script. `None` when no usable server answered; the
+/// caller goes on as it would have with no sweep.
+pub fn pick_detected(
+    input: &mut impl BufRead,
+    prompts: &mut impl Write,
+    servers: &[Server],
+    ram: Option<u64>,
+) -> std::io::Result<Option<(String, Option<String>)>> {
+    for server in servers.iter().filter(|s| s.needs_key) {
+        writeln!(
+            prompts,
+            "Something at {} ({}'s usual port) wants an API key. If it is your model server, set ZORP_BASE_URL and ZORP_API_KEY.",
+            server.base_url, server.name
+        )?;
+    }
+    let Some(offer) = show_found(prompts, servers, ram)? else {
+        writeln!(
+            prompts,
+            "No local model server answered on this machine. To use one, start it first (for example `ollama serve`, then `ollama pull <model>`), or set ZORP_BASE_URL and ZORP_MODEL."
+        )?;
+        return Ok(None);
+    };
+    let default_url = offer.default_url();
+    let base_url = ask(
+        input,
+        prompts,
+        &format!("Base URL [{default_url}]: "),
+        Some(default_url),
+    )?
+    .unwrap_or_else(|| default_url.to_string());
+    let model_default = offer.model_for(&base_url);
+    let model = ask(
+        input,
+        prompts,
+        &model_prompt(model_default),
+        model_default.map(|m| m.id.as_str()),
+    )?;
+    Ok(Some((base_url, model)))
 }
 
 #[cfg(test)]
@@ -705,6 +806,64 @@ mod tests {
         let (pairs, shown) = run(&two_servers(), "https://api.example/v1\n\n\n\n");
         assert_eq!(pairs, vec![pair("ZORP_BASE_URL", "https://api.example/v1")]);
         assert!(shown.contains("Model: "));
+    }
+
+    fn pick(servers: &[Server], typed: &str) -> (Option<(String, Option<String>)>, String) {
+        let mut prompts = Vec::new();
+        let picked = pick_detected(
+            &mut Cursor::new(typed.to_string()),
+            &mut prompts,
+            servers,
+            Some(16 * GIB),
+        )
+        .unwrap();
+        (picked, String::from_utf8(prompts).unwrap())
+    }
+
+    #[test]
+    fn the_chat_picker_shows_what_init_shows_and_asks_only_for_url_and_model() {
+        let (picked, shown) = pick(&two_servers(), "\n\n");
+        assert_eq!(
+            picked,
+            Some((
+                "http://127.0.0.1:1234/v1".to_string(),
+                Some("qwen2.5-coder-7b".to_string())
+            ))
+        );
+        // The listing is the one `--init` writes, to the byte.
+        let (_, init_shown) = run(&two_servers(), "\n\n\n\n");
+        let listing = &init_shown[..init_shown.find("Base URL [").unwrap()];
+        assert!(shown.starts_with(listing), "{shown}");
+        assert!(shown.contains("a guess, not a tested pick"));
+        assert!(!shown.contains("API key (blank"));
+        assert!(!shown.contains("System prompt"));
+        // Typing picks the other server and one of its models.
+        let (picked, _) = pick(&two_servers(), "http://localhost:11434/v1\n\n");
+        assert_eq!(
+            picked,
+            Some((
+                "http://localhost:11434/v1".to_string(),
+                Some("llama3.1:8b".to_string())
+            ))
+        );
+    }
+
+    #[test]
+    fn the_chat_picker_offers_nothing_when_nothing_usable_answered() {
+        let locked = [Server {
+            name: "oMLX",
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            models: Vec::new(),
+            needs_key: true,
+        }];
+        for servers in [&[][..], &locked[..]] {
+            // Nothing is read: there is no question to answer.
+            let (picked, shown) = pick(servers, "");
+            assert_eq!(picked, None);
+            assert!(shown.contains("No local model server answered"));
+            assert!(!shown.contains("Base URL ["));
+            assert_eq!(shown.contains("wants an API key"), !servers.is_empty());
+        }
     }
 
     #[test]
