@@ -5,7 +5,7 @@
 //! go on. A person who had just installed Ollama or LM Studio had to know the
 //! port and type a model tag from memory. This asks the machine instead.
 //!
-//! Four rules hold it up (ADR 0162).
+//! Four rules hold it up (ADR 0163).
 //!
 //! **Loopback only, and the addresses are written here.** Every probe goes
 //! to `127.0.0.1` on a port from [`LOCAL_SERVERS`]. No address comes from

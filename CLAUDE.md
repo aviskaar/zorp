@@ -1210,7 +1210,7 @@ resulting artifact, deliver it in the right form.
   reported and never counted as a failure, or every default build would exit
   non-zero.
 - `zorp --init` looks for a local model server first (`src/detect.rs`,
-  ADR 0162): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,
+  ADR 0163): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,
   llama.cpp and oMLX for `/v1/models`, lists what answered, and offers that
   base URL and one installed model as defaults. The addresses are constants,
   no key is sent, each probe has 800 ms, and it runs only when stdin is a
