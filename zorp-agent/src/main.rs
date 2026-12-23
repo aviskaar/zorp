@@ -394,8 +394,9 @@ enum Command {
     /// pass rate, speed and hardware, with no URL, key, hostname or path.
     /// A task that could not run is reported as not run, never as a fail.
     /// The same result is written as JSON. Uses --model, --base-url,
-    /// --provider, --flavor, --max-steps (20) and --sandbox like a plain
-    /// run. Commands the model writes run on this machine, auto-approved.
+    /// --provider, --max-steps (20) and --sandbox like a plain run, and a
+    /// flavor's model settings. Commands the model writes run on this
+    /// machine, auto-approved.
     Tryout {
         /// Only these tasks, comma separated. --list shows the names.
         #[arg(long, value_delimiter = ',')]
@@ -2023,10 +2024,13 @@ fn tryout(
     }
     let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| fail(e.to_string()));
     // Sandboxed when it can be, and the block says which it was. A mode
-    // somebody asked for is passed on as asked, so a missing `srt` refuses
-    // there rather than running unsandboxed here.
+    // somebody asked for, by flag, variable, flavor or saved setting, is
+    // passed on as asked, so a missing `srt` refuses there rather than
+    // running unsandboxed here. Only "nobody said" is upgraded.
+    let asked = sandbox_mode(overrides, &merged);
     let sandbox = match &overrides.sandbox {
         Some(mode) => mode.clone(),
+        None if !asked.is_off() => asked.as_str().to_string(),
         None if zorp_agent::srt::detect().usable() => "workspace".to_string(),
         None => "off".to_string(),
     };
@@ -2034,7 +2038,6 @@ fn tryout(
         base_url: base_url.clone(),
         model: model.clone(),
         provider: provider.name(),
-        flavor: overrides.flavor.clone(),
         sandbox: sandbox.clone(),
         max_steps: overrides.max_steps.unwrap_or(20),
         timeout: std::time::Duration::from_secs(timeout),

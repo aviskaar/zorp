@@ -137,6 +137,8 @@ pub struct RunResult {
 /// What a trace file says about a run.
 #[derive(Debug, Default, PartialEq)]
 pub struct Trace {
+    /// The agent got as far as starting a run.
+    pub started: bool,
     pub turns: u64,
     pub output_tokens: Option<u64>,
     pub timed_ms: u64,
@@ -152,6 +154,7 @@ pub fn read_trace(text: &str) -> Trace {
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
     {
         match event["event_type"].as_str() {
+            Some("run.start") => trace.started = true,
             Some("turn") => {
                 trace.turns += 1;
                 if let Some(tokens) = event["output_tokens"].as_u64() {
@@ -179,6 +182,10 @@ pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'stat
     if trace.termination.as_deref() == Some("error") {
         return (Status::NotRun, "a model request failed");
     }
+    if !trace.started && !timed_out {
+        // It exited before a run began: a bad flag, a refused setting.
+        return (Status::NotRun, "the agent did not start");
+    }
     if trace.turns == 0 {
         return if timed_out {
             (Status::NotRun, "no answer before the timeout")
@@ -204,7 +211,6 @@ pub struct Options {
     pub model: String,
     /// The wire name, `openai` or `anthropic`.
     pub provider: &'static str,
-    pub flavor: Option<String>,
     /// `off`, or the `srt` mode shell commands run under.
     pub sandbox: String,
     pub max_steps: usize,
@@ -297,9 +303,8 @@ pub fn run_one(
         .args(["--provider", options.provider])
         .args(["--max-steps", &options.max_steps.to_string()])
         .args(["--sandbox", &options.sandbox]);
-    if let Some(flavor) = &options.flavor {
-        agent.args(["--flavor", flavor]);
-    }
+    // No --flavor: the model, endpoint and provider it set are already in
+    // the flags above, and a project flavor would not be found from here.
     agent.arg(task.prompt.trim());
     // Nothing the shell happened to carry may change what a run means or
     // where it is recorded. The key and the tuning variables stay.
@@ -318,6 +323,8 @@ pub fn run_one(
     agent
         .env("ZORP_TRACE_FILE", &trace_path)
         .env("ZORP_STATE_DB", root.path().join("state.db"))
+        // A build with `recall` feeds a finished turn to the search index.
+        .env("ZORP_RECALL_DB", root.path().join("recall.db"))
         .env("ZORP_SESSION_TITLES", "0");
     let exited = wait_bounded(agent, options.timeout, cancel);
     if cancel.load(Ordering::SeqCst) {
@@ -496,7 +503,12 @@ pub fn summarize(runs: &[RunResult]) -> Summary {
         passed,
         attempted: runs.len() - not_run,
         not_run,
-        output_tokens_per_sec: (timed_ms > 0).then(|| tokens as f64 * 1000.0 / timed_ms as f64),
+        // Reported tokens over no measurable time is still a report, so the
+        // divisor is floored at a millisecond rather than read as no usage.
+        output_tokens_per_sec: runs
+            .iter()
+            .any(|r| r.output_tokens.is_some())
+            .then(|| tokens as f64 * 1000.0 / timed_ms.max(1) as f64),
         median_steps: match steps.len() {
             0 => None,
             n if n % 2 == 1 => Some(steps[mid] as f64),
@@ -710,6 +722,7 @@ mod tests {
         assert_eq!(
             read_trace(text),
             Trace {
+                started: true,
                 turns: 2,
                 // Only the reply that reported usage is timed, so a reply
                 // with no usage cannot drag the rate toward zero.
@@ -724,6 +737,7 @@ mod tests {
     #[test]
     fn grading_keeps_what_did_not_happen_apart_from_what_failed() {
         let trace = |turns, termination: Option<&str>| Trace {
+            started: true,
             turns,
             termination: termination.map(str::to_string),
             ..Trace::default()
@@ -751,6 +765,11 @@ mod tests {
             Status::NotRun
         );
         assert_eq!(grade(&trace(2, None), false, false).0, Status::NotRun);
+        // No trace at all is the agent refusing to start, not a silent model.
+        assert_eq!(
+            grade(&Trace::default(), false, false),
+            (Status::NotRun, "the agent did not start")
+        );
     }
 
     #[test]

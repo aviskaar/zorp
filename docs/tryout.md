@@ -36,8 +36,9 @@ the prompt, and then runs the check. There is no Docker. The tasks are
 compiled into the binary and nothing is downloaded.
 
 The model, endpoint and provider are the ones a plain `zorp-agent "..."` run
-would use, so `--model`, `--base-url`, `--provider` and `--flavor` work the
-same way. `zorp-agent config` shows what is set.
+would use, so `--model`, `--base-url` and `--provider` work the same way, and
+so do the model settings of a flavor. A flavor's persona and tool list are not
+carried into the task runs. `zorp-agent config` shows what is set.
 
 ## What the lines mean
 
@@ -45,8 +46,9 @@ same way. `zorp-agent config` shows what is set.
 - **fail**: the model answered and the task was not done. The reason is one
   of `check failed`, `step limit`, `repeated one action`, `blocked by policy`
   or `timeout`.
-- **not run**: nothing was measured. The setup failed, the model never
-  answered, a request to the model failed, or you pressed Ctrl-C. These are
+- **not run**: nothing was measured. The setup failed, the agent did not
+  start, the model never answered, a request to the model failed, or you
+  pressed Ctrl-C. These are
   never counted as fails, and the pass rate is over attempted tasks only. If
   nothing could be attempted, the rate reads n/a and the exit code is 1; run
   `zorp-agent doctor` to see whether the endpoint answers.
@@ -86,7 +88,9 @@ contains your home directory.
 The agent runs with `--yes`: commands the model writes are run without
 asking. Its file tools cannot leave the temporary directory. Its shell
 commands can, unless `srt` is installed, in which case `tryout` uses
-`--sandbox workspace` by default. The block says which it was. The hard
+`--sandbox workspace` by default. A sandbox mode you have already chosen, by
+flag, `ZORP_SANDBOX`, flavor or saved setting, is used as it is. The block
+says which it was. The hard
 denylist applies either way. See `docs/THREAT_MODEL.md`.
 
 The setup and check scripts are zorp's own. They use a POSIX shell, write

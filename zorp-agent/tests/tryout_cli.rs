@@ -138,8 +138,8 @@ fn a_pass_a_fail_and_a_task_that_did_not_run_are_three_different_things() {
         stdout.contains("passed    1 of 2 attempted (50%), 1 not run"),
         "{stdout}"
     );
-    // Two replies of 40 tokens and one of 40: usage was reported, so a rate
-    // is printed, whatever the stub's speed made it.
+    // Usage was reported, so a rate is printed, whatever the stub's speed
+    // made it. The token count itself is checked in the JSON below.
     assert!(stdout.contains("output tokens/sec"), "{stdout}");
     assert!(stdout.contains("steps     1.5 median per task"), "{stdout}");
     let line = |task: &str| {

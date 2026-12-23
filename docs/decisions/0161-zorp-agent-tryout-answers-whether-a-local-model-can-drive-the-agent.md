@@ -47,9 +47,13 @@ in its own process group, and kills the group at the timeout. The scripts
 and the trace sit beside the working directory, never in it, so the agent
 cannot read the check. The child gets a throwaway `ZORP_STATE_DB`, so a
 tryout leaves nothing in the conversation store. File tools are confined to
-the directory. Shell commands are confined only under `srt`, so the run uses
-`--sandbox workspace` when `srt` is usable and says `sandbox off` in the
-block when it is not.
+the directory. Shell commands are confined only under `srt`. A sandbox mode
+somebody already chose, by flag, variable, flavor or saved setting, is passed
+on as chosen. When nobody chose, the run uses `--sandbox workspace` if `srt`
+is usable and says `sandbox off` in the block if it is not. The model,
+endpoint and provider are resolved once in the parent and passed as flags;
+`--flavor` is not forwarded, because a project flavor would not be found from
+a temporary directory.
 
 **The parent grades, not the child.** The child runs with `--no-verify`. A
 pass needs the trace to end `complete` and `verify.sh`, run by the parent, to
@@ -72,6 +76,8 @@ the CPU model, RAM and OS version. Tests feed the formatter a URL with
 credentials and a model path under a home directory, and grep the whole
 binary's output for the address, the key and the home directory.
 
-**Not done.** No run against a live model has been made yet. Windows
+**Not done.** No run against a live model has been made yet, and none under
+`srt` or on Windows. A parent killed by a signal other than Ctrl-C leaves its
+current child running until that child's step limit. Windows
 reports no RAM. A timeout cannot tell a slow machine from a looping model
 once the model has answered; both are a fail labelled `timeout`.
