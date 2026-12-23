@@ -123,6 +123,27 @@ func stubClient() -> ZorpClient {
         #expect(vm.items[0].kind == .approval(tool: "run_command", arguments: "{}", decision: true))
     }
 
+    /// The server stops waiting after five minutes and denies the call.
+    /// A click after that gets a 409, and the card must not then say
+    /// Approved over a call that never ran.
+    @Test func aLateApprovalIsNotShownAsApproved() async {
+        StubProtocol.reset(["POST /api/sessions/s3late/approve": (409, "nothing is awaiting approval")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s3late")
+        vm.apply(ServerEvent(seq: 1, kind: .approvalRequest(id: "r", tool: "write_file", arguments: #"{"path":"a.html"}"#)))
+        let id = vm.items[0].id
+        await vm.answerApproval(id, allow: true)
+        #expect(vm.items[0].kind == .approval(tool: "write_file", arguments: #"{"path":"a.html"}"#, decision: false))
+    }
+
+    /// The denial the timeout produces arrives as the tool's result. The
+    /// card it belongs to settles then, so there is nothing left to click.
+    @Test func aTimedOutApprovalSettlesWhenTheDenialArrives() {
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s3timeout")
+        vm.apply(ServerEvent(seq: 1, kind: .approvalRequest(id: "r", tool: "write_file", arguments: "{}")))
+        vm.apply(ServerEvent(seq: 2, kind: .tool(name: "write_file", summary: "denied", phrase: nil)))
+        #expect(vm.items[0].kind == .approval(tool: "write_file", arguments: "{}", decision: false))
+    }
+
     @Test func aStreamedAnswerSettlesAndCountsForBranching() {
         let vm = SessionViewModel(client: stubClient(), sessionId: "s4")
         vm.apply(ServerEvent(seq: 1, kind: .working))

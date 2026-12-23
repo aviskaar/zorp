@@ -175,8 +175,16 @@ public final class SessionViewModel {
         case .workingDone:
             isThinking = false
         case .toolStarted(let name, let phrase):
+            // A call only starts once its approval let it through.
+            settlePendingApprovals(allowed: true)
             append(.tool(name: name, phrase: phrase, summary: nil, state: .running))
         case .tool(let name, let summary, let phrase):
+            // A card still waiting here means the server gave up on it,
+            // after five minutes with no answer. Settle it now, so nobody
+            // can press Approve on a call that is already over.
+            if summary.hasPrefix("denied"), settlePendingApprovals(allowed: false) {
+                append(.notice(text: "This call was declined before an answer came from here. An approval waits five minutes, then counts as no."))
+            }
             let state = ActivityLine.state(for: summary)
             if let index = items.lastIndex(where: {
                 if case .tool(let n, _, _, .running) = $0.kind { return n == name }
@@ -349,10 +357,9 @@ public final class SessionViewModel {
         isThinking = false
         streamingItem = nil
         // A pending card nobody answered is settled by the turn ending.
+        settlePendingApprovals(allowed: false)
         for index in items.indices {
             switch items[index].kind {
-            case .approval(let tool, let arguments, nil):
-                items[index].kind = .approval(tool: tool, arguments: arguments, decision: false)
             case .checkpoint(let kind, let prompt, nil):
                 items[index].kind = .checkpoint(kind: kind, prompt: prompt, decision: false)
             default:
@@ -365,6 +372,20 @@ public final class SessionViewModel {
             let next = queue.removeFirst()
             Task { await self.send(next) }
         }
+    }
+
+    /// Give every unanswered approval card the outcome the server already
+    /// reached. Returns whether there was one.
+    @discardableResult
+    private func settlePendingApprovals(allowed: Bool) -> Bool {
+        var settled = false
+        for index in items.indices {
+            if case .approval(let tool, let arguments, nil) = items[index].kind {
+                items[index].kind = .approval(tool: tool, arguments: arguments, decision: allowed)
+                settled = true
+            }
+        }
+        return settled
     }
 
     /// Text before a tool call and text after it are two things the model
@@ -461,7 +482,11 @@ public final class SessionViewModel {
         do {
             try await client.approve(id: id, allow: allow)
         } catch let error as APIError where error.status == 409 {
-            // Nothing was waiting any more; the turn moved on.
+            // Nothing was waiting any more, so this answer changed nothing
+            // and the call did not run on it. Showing Approved here is how a
+            // call the server had already declined looked approved.
+            items[index].kind = .approval(tool: tool, arguments: arguments, decision: false)
+            append(.notice(text: "That approval arrived after Zorp had stopped waiting, so the call did not run."))
         } catch {
             append(.error(text: error.localizedDescription))
         }
