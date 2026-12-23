@@ -32,6 +32,24 @@ fn agent_binary() -> PathBuf {
             let profile_dir = profile_dir.parent().unwrap().parent().unwrap();
             let mut cargo = std::process::Command::new(env!("CARGO"));
             cargo.args(["build", "-p", "zorp-agent", "--locked", "-j", "4"]);
+            // `cargo test` hands this process its own package's variables.
+            // Passed on, they read as a changed environment to build scripts
+            // that watch them, and this build and the next one from a shell
+            // would each undo the other's.
+            for (name, _) in std::env::vars() {
+                if [
+                    "CARGO_PKG_",
+                    "CARGO_MANIFEST_",
+                    "CARGO_CRATE_",
+                    "CARGO_BIN_",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+                    || name == "CARGO_PRIMARY_PACKAGE"
+                {
+                    cargo.env_remove(&name);
+                }
+            }
             if profile_dir.ends_with("release") {
                 cargo.arg("--release");
             }
@@ -210,7 +228,7 @@ async fn a_run_reports_each_task_and_then_the_cli_block() {
     assert_eq!(before["available"], true);
     assert_eq!(before["running"], false);
     assert_eq!(before["run"], Value::Null);
-    assert_eq!(before["quick"].as_array().unwrap().len(), 5);
+    assert_eq!(before["quick"].as_array().unwrap().len(), 6);
     assert_eq!(before["catalogue"].as_array().unwrap().len(), 18);
     assert_eq!(before["timeout_secs"], 300);
     assert_eq!(before["sandbox"], "off");
@@ -218,7 +236,7 @@ async fn a_run_reports_each_task_and_then_the_cli_block() {
     let frames = server.frames();
     let (status, body) = server.post("/api/tryout/start", Some(json!({}))).await;
     assert_eq!(status, 202, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["total"], 5);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["total"], 6);
 
     let done = server
         .wait("the run to finish", Duration::from_secs(120), |s| {
@@ -228,7 +246,7 @@ async fn a_run_reports_each_task_and_then_the_cli_block() {
     let run = &done["run"];
     assert_eq!(run["full"], false);
     assert_eq!(run["cancelled"], false);
-    assert_eq!(run["tasks"].as_array().unwrap().len(), 5);
+    assert_eq!(run["tasks"].as_array().unwrap().len(), 6);
     let statuses: Vec<_> = run["runs"]
         .as_array()
         .unwrap()
@@ -242,13 +260,14 @@ async fn a_run_reports_each_task_and_then_the_cli_block() {
             ("ibm_append_config", "pass"),
             ("lms_css_only", "fail"),
             ("nsbe_read_log", "not_run"),
+            ("saa_format_one_file", "not_run"),
             ("vafc_build_output", "not_run"),
         ]
     );
     let summary = &run["report"]["summary"];
     assert_eq!(summary["passed"], 1);
     assert_eq!(summary["attempted"], 3);
-    assert_eq!(summary["not_run"], 2);
+    assert_eq!(summary["not_run"], 3);
     assert_eq!(run["report"]["model"], "stub-model");
     assert_eq!(run["report"]["endpoint"], "openai-compatible, loopback");
 
@@ -256,7 +275,7 @@ async fn a_run_reports_each_task_and_then_the_cli_block() {
     let text = run["text"].as_str().unwrap();
     assert!(text.starts_with("zorp tryout (zorp "), "{text}");
     assert!(
-        text.contains("passed    1 of 3 attempted (33%), 2 not run"),
+        text.contains("passed    1 of 3 attempted (33%), 3 not run"),
         "{text}"
     );
     assert!(text.contains("model     stub-model"), "{text}");
@@ -268,10 +287,10 @@ async fn a_run_reports_each_task_and_then_the_cli_block() {
     }
     let frames = frames.lock().unwrap().clone();
     assert_eq!(frames.matches("tryout_started").count(), 1, "{frames}");
-    assert_eq!(frames.matches("tryout_task_started").count(), 5, "{frames}");
+    assert_eq!(frames.matches("tryout_task_started").count(), 6, "{frames}");
     assert_eq!(
         frames.matches("tryout_task_finished").count(),
-        5,
+        6,
         "{frames}"
     );
     assert_eq!(frames.matches("tryout_done").count(), 1, "{frames}");

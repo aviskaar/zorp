@@ -32,9 +32,10 @@ public struct TryoutStatus: Decodable, Equatable, Sendable {
     public func estimate(full: Bool) -> String {
         let count = full ? catalogue.count : quick.count
         let minutes = Int((Double(count * timeoutSecs) / 60).rounded(.up))
-        return "Runs \(count) of \(catalogue.count) small agent tasks, one at a time. "
+        return "Tests the saved model, \(model). "
+            + "Runs \(count) of \(catalogue.count) small agent tasks, one at a time. "
             + "Each task is stopped after \(timeoutSecs) seconds, so this takes at most "
-            + "\(minutes) minutes and usually far less. The model is busy until it ends. "
+            + "\(minutes) minutes. The model is busy until it ends. "
             + "Commands the model writes run on this Mac without asking (sandbox: \(sandbox))."
     }
 

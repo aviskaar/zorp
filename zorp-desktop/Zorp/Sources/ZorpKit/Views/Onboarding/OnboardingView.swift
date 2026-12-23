@@ -327,7 +327,7 @@ private struct StartStep: View {
             // Answering is not the same as driving the agent, so the last
             // step offers the test before the first real message.
             if state == .current, app.settings?.configured == true {
-                TryoutSection(client: app.client)
+                TryoutSection(client: app.client, quietWhenUnavailable: true)
             }
         }
     }

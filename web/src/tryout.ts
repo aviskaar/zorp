@@ -105,9 +105,10 @@ export function estimateText(status: TryoutStatus, full: boolean): string {
   const count = full ? status.catalogue.length : status.quick.length;
   const minutes = Math.ceil((count * status.timeout_secs) / 60);
   return (
+    `Tests the saved model, ${status.model}. ` +
     `Runs ${count} of ${status.catalogue.length} small agent tasks, one at a time. ` +
     `Each task is stopped after ${status.timeout_secs} seconds, so this takes at most ` +
-    `${minutes} minutes and usually far less. The model is busy until it ends. ` +
+    `${minutes} minutes. The model is busy until it ends. ` +
     `Commands the model writes run on this machine without asking (sandbox: ${status.sandbox}).`
   );
 }

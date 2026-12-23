@@ -242,6 +242,7 @@ test("a model name with markup in it lands as text", () => {
 
 test("the estimate states the task count, the timeout and that the model is busy", () => {
   const quick = estimateText(status(), false);
+  assert.ok(quick.startsWith("Tests the saved model, stub-model."), quick);
   assert.ok(quick.includes("Runs 3 of 6 small agent tasks"), quick);
   assert.ok(quick.includes("300 seconds"), quick);
   assert.ok(quick.includes("at most 15 minutes"), quick);

@@ -60,6 +60,7 @@ private func decode(_ json: String) throws -> TryoutStatus {
 @Test func theEstimateSaysHowLongAndThatCommandsRunUnasked() throws {
     let status = try decode(nothingYet)
     let quick = status.estimate(full: false)
+    #expect(quick.hasPrefix("Tests the saved model, stub-model."))
     #expect(quick.contains("Runs 3 of 6 small agent tasks"))
     #expect(quick.contains("300 seconds"))
     #expect(quick.contains("at most 15 minutes"))

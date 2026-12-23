@@ -122,15 +122,16 @@ fn refuse(status: StatusCode, message: &str) -> Response {
 /// last one finished.
 pub async fn status(State(state): State<AppState>) -> Json<Value> {
     let job = &state.tryout;
-    let (sandbox, model, configured) = {
+    let (asked, model, configured) = {
         let settings = state.settings.lock().unwrap();
         let effective = settings.effective_model();
         (
-            sandbox(&settings),
+            sandbox_asked(&settings),
             tryout::model_label(&effective.model),
             effective.configured,
         )
     };
+    let sandbox = tryout::sandbox_for(asked);
     let available = job.agent_binary().is_some();
     let guard = job.state.lock().unwrap();
     let run = guard.run.as_ref().map(|run| {
@@ -163,11 +164,13 @@ pub async fn status(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-/// The mode a run would use: what the person chose, or the tryout's own
-/// default when they chose nothing.
-fn sandbox(settings: &crate::settings::SettingsState) -> String {
+/// The sandbox mode the person chose, or `None` when they chose nothing and
+/// the tryout picks its own default. Read under the settings lock;
+/// `tryout::sandbox_for` runs `srt` to see if it is there, so it is called
+/// after the lock is gone.
+fn sandbox_asked(settings: &crate::settings::SettingsState) -> Option<String> {
     let (mode, source) = settings.sandbox_resolved();
-    tryout::sandbox_for((source != crate::settings::Source::Default).then_some(mode))
+    (source != crate::settings::Source::Default).then_some(mode)
 }
 
 #[derive(Deserialize, Default)]
@@ -184,10 +187,11 @@ pub struct StartBody {
 /// `GET /api/tryout`.
 pub async fn start(State(state): State<AppState>, Json(body): Json<StartBody>) -> Response {
     let job = state.tryout.clone();
-    let (effective, sandbox) = {
+    let (effective, asked) = {
         let settings = state.settings.lock().unwrap();
-        (settings.effective_model(), sandbox(&settings))
+        (settings.effective_model(), sandbox_asked(&settings))
     };
+    let sandbox = tryout::sandbox_for(asked);
     if effective.model.trim().is_empty() {
         return refuse(StatusCode::CONFLICT, "No model is set. Connect one first.");
     }

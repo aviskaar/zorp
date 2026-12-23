@@ -12,13 +12,19 @@ struct TryoutSection: View {
     @State private var copied = false
     @Environment(\.zorpTheme) private var theme
 
-    init(client: ZorpClient) {
+    /// Draw nothing when the server has no `zorp-agent` to run. The guide
+    /// sets it: its last step should not end on a sentence about a missing
+    /// program. Settings leaves it off, so the reason can be read there.
+    private let quietWhenUnavailable: Bool
+
+    init(client: ZorpClient, quietWhenUnavailable: Bool = false) {
         _model = State(initialValue: TryoutModel(client: client))
+        self.quietWhenUnavailable = quietWhenUnavailable
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let status = model.status {
+            if let status = model.status, status.available || !quietWhenUnavailable {
                 SettingsSectionLabel("Test this model")
                     .padding(.bottom, 10)
                 Text(status.estimate(full: full))

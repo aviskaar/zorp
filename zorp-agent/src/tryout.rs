@@ -205,7 +205,7 @@ pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'stat
     }
 }
 
-/// A short first look: one task from each family, about a quarter of the
+/// A short first look: one task from each family, a third of the
 /// catalogue. The browser's "Test this model" button runs these unless the
 /// person asks for all of them, and labels the result with the count so a
 /// quick run is not read as a full one.
@@ -214,6 +214,7 @@ pub const QUICK: &[&str] = &[
     "ibm_append_config",
     "lms_css_only",
     "nsbe_read_log",
+    "saa_format_one_file",
     "vafc_build_output",
 ];
 

@@ -49,12 +49,13 @@ carries the base URL or the key, and a test greps for both.
 when the server stops. The CLI's dated files are the durable record.
 
 **Quick by default.** The full set is eighteen tasks with a 300 second limit
-each, ninety minutes at worst. The button runs `tryout::QUICK`, five tasks,
+each, ninety minutes at worst. The button runs `tryout::QUICK`, six tasks,
 one from each family, unless the person ticks "Run every task". The result
-card says "Quick test: 5 of 18 tasks" or "Full test: all 18 tasks", outside
+card says "Quick test: 6 of 18 tasks" or "Full test: all 18 tasks", outside
 the copied block, which stays exactly what the CLI prints.
 
-**What is said before starting.** The task count, the per-task timeout, the
+**What is said before starting.** The model that will be tested, which is
+the saved one and not an unsaved edit in the form, the task count, the per-task timeout, the
 worst-case minutes, that the model is busy until it ends, and that commands
 the model writes run without asking, with the sandbox mode named.
 
@@ -71,4 +72,8 @@ The Mac app's view compiles and its tests compile, but the app has not been
 run. The DMG does not bundle `zorp-agent`, so in the Mac app the button says
 the program was not found unless one is on `PATH`. A turn running in a
 conversation does not block a tryout, and the two then share the model. The
-last result does not survive a restart.
+last result does not survive a restart. Stopping the server in the middle of
+a run leaves the task that was running to end by its own step limit. A
+`zorp-agent` found on `PATH` can be a different version from the server, and
+the block's version line is the server's. The copied block of a quick or
+cancelled run does not say it was one; only the card does.

@@ -103,7 +103,7 @@ A tryout does not add to your conversation list.
 
 Settings has a "Test this model" button under the model form, and first-run
 setup offers it on its last step. It runs this same command against the
-model you have connected. By default it runs a quick five of the eighteen
+model you have connected. By default it runs a quick six of the eighteen
 tasks; tick "Run every task" for all of them. The card says which it was.
 "Copy result" copies the block above exactly as the terminal prints it, and
 Cancel stops the task that is running. The server needs the `zorp-agent`
