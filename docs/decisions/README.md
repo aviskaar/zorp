@@ -11,7 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
-| 0161 | 2026-12-22 | [`zorp-agent tryout` answers whether a local model can drive the agent](0161-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md) | accepted |
+| 0163 | 2026-12-22 | [`zorp-agent tryout` answers whether a local model can drive the agent](0163-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md) | accepted |
 | 0155 | 2026-12-17 | [Zorp is a local-first model platform, and v1 is the Android slice](0155-zorp-is-a-local-first-model-platform-android-slice-first.md) | accepted |
 | 0154 | 2026-12-03 | [Code Intelligence: our own tree-sitter crate, read only, structure in code](0154-code-intelligence.md) | accepted |
 | 0150 | 2026-11-02 | [a System One decision model is a tool the model reads, not a gate code reads](0150-a-system-one-decision-model-is-a-tool-the-model-reads-not-a-gate.md) | accepted |

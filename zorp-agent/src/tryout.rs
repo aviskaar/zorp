@@ -8,7 +8,7 @@
 //! It is not `zorp-eval bench`, which scores public quiz benchmarks, and it
 //! is not `zorp-eval compat`, which needs a source checkout and a manifest.
 //! The tasks are a curated subset of `compat`'s, compiled into the binary,
-//! so an installed user has them. See ADR 0161.
+//! so an installed user has them. See ADR 0163.
 //!
 //! Two rules decide the rest:
 //!
