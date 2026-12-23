@@ -772,7 +772,12 @@ resulting artifact, deliver it in the right form.
   `RepeatGuard` fingerprints a call without its `description`, so wording
   cannot hide a repeat. Its first trip in a run sends the model one
   correction and the second ends the run, and a reply whose whole text is
-  a call to a registered tool is run as one (ADR 0162). The phrase survives reopen because it is in the
+  a call to a registered tool is run as one (ADR 0162). `FailureGuard`
+  shares that one correction and that stop: it trips on four failed calls
+  in a row by one tool on one target (a patched file, a command's first
+  word, a `path`) with no file change, and it reads failure from the
+  summaries the shell and `apply_patch` write, so change those and its
+  tests together. The phrase survives reopen because it is in the
   stored call's arguments, and `get_session` replays stored tool calls as
   `tool` entries with a status derived from the stored result in code.
   Recall and memory never read `tool_calls`, which is what keeps it out
