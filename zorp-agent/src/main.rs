@@ -3937,6 +3937,20 @@ fn chat(auto_approve: bool, no_verify: bool, overrides: &Overrides) {
                                     .iter()
                                     .map(|name| format!("{before}{name}:"))
                                     .collect()
+                            } else if let Some(skills) =
+                                zorp_agent::line_editor::complete_skill(&flat, || {
+                                    // Read now, as `/skill` itself does, so
+                                    // a name Tab offers is one it accepts.
+                                    zorp_skill::SkillRegistry::discover(
+                                        &zorp_skill::scope_dirs_from_env(&cwd),
+                                    )
+                                    .0
+                                    .iter()
+                                    .map(|skill| skill.name.clone())
+                                    .collect()
+                                })
+                            {
+                                skills
                             } else {
                                 zorp_agent::line_editor::complete(
                                     &flat,
@@ -4525,17 +4539,25 @@ fn handle_chat_command(
                 if registry.get(&name).is_none() {
                     out.notice(&format!("unknown skill: '{name}' is not installed"));
                 } else {
-                    // The browser's shape (ADR 0147): one zorp-authored sentence
-                    // naming the skill, which the model sees and the store never
-                    // keeps, and the person's words sent as typed. The body
+                    // The browser's shape (ADR 0147, 0165): one zorp-authored
+                    // sentence naming the skill, on this turn's requests and
+                    // never in the transcript or the store, and the person's
+                    // words stored the way the browser stores them. The body
                     // travels only through the `skill` tool, gated as always.
-                    agent.append_unrecorded(zorp_agent::Message::user(format!(
-                        "The person chose the skill `{name}` for this message. \
-                         Load it with the `skill` tool before doing anything else."
-                    )));
-                    let prompt = prompt.unwrap_or_default();
-                    run_and_render(agent, &format!("/{name} {prompt}"), out);
+                    let prompt = zorp_agent::emoji::expand(prompt.as_deref().unwrap_or_default());
+                    let (outcome, turn_start) = agent.run_with_note(
+                        &zorp_agent::chosen_skill_note(&name),
+                        &format!("/{name} {prompt}"),
+                    );
+                    render_outcome(outcome, out);
+                    // Derived from the turn's tool calls, the way the
+                    // browser's line is: the person asked for something and
+                    // can see whether it happened.
+                    if !zorp_agent::called_skill(&agent.transcript()[turn_start..], &name) {
+                        out.notice(&format!("The model did not load `{name}`"));
+                    }
                     feed_recall(session_id);
+                    spawn_titling(session_id, agent.config().model);
                 }
             }
         }
@@ -4744,7 +4766,11 @@ fn title_now(session_id: &str, model: Box<dyn zorp_agent::Model>) {
 }
 
 fn run_and_render(agent: &mut Agent, text: &str, out: &mut dyn Renderer) {
-    match agent.run(text) {
+    render_outcome(agent.run(text), out);
+}
+
+fn render_outcome(outcome: Outcome, out: &mut dyn Renderer) {
+    match outcome {
         Outcome::Complete(answer) => out.assistant(&answer),
         Outcome::StepLimit => out.notice("(step limit reached)"),
         Outcome::VerificationFailed { attempts } => out.notice(&format!(

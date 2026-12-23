@@ -51,6 +51,31 @@ pub fn mock_script(bodies: Vec<&str>) -> String {
     format!("http://{addr}")
 }
 
+/// `mock_script` that also hands back every request it was sent, in order.
+#[allow(dead_code)]
+pub fn mock_script_capture(bodies: Vec<&str>) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let owned: Vec<String> = bodies.into_iter().map(|s| s.to_string()).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for body in owned {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = tx.send(read_request_capture(&mut stream));
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
 #[allow(dead_code)]
 pub fn mock_capture(
     status: u16,
