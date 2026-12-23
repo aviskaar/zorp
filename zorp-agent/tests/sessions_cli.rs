@@ -193,6 +193,76 @@ fn a_unique_prefix_resolves_and_says_which_one_it_took() {
     assert!(text.contains("the only one"), "{text}");
 }
 
+/// Two conversations started back to back used to list under one short id,
+/// because the short id was the slow end of a clock. Each now lists under
+/// its own, and `resume` with what the listing printed finds the right one.
+#[test]
+fn back_to_back_sessions_list_under_different_short_ids_and_each_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("s.db");
+    let first = zorp_agent::new_session_id();
+    let second = zorp_agent::new_session_id();
+    assert_eq!(
+        first[..8],
+        second[..8],
+        "the old short ids would not collide"
+    );
+    seed(
+        &db,
+        &[
+            (first.as_str(), "the first one", None),
+            (second.as_str(), "the second one", None),
+        ],
+    );
+    let (short_first, short_second) = (
+        zorp_agent::sessions::short(&first),
+        zorp_agent::sessions::short(&second),
+    );
+    assert_ne!(short_first, short_second);
+
+    let listing = out(&run(&db, &["sessions"]));
+    assert!(listing.contains(&short_first), "{listing}");
+    assert!(listing.contains(&short_second), "{listing}");
+
+    let text = err(&run(&db, &["resume", &short_first]));
+    assert!(text.contains("the first one"), "{text}");
+    assert!(!text.contains("the second one"), "{text}");
+    // A full id is not a pick, so it is not named back, only resumed.
+    let text = err(&run(&db, &["resume", &second]));
+    assert!(
+        text.contains(&format!("resuming session {second}")),
+        "{text}"
+    );
+}
+
+/// A store written before the short id changed holds ids whose first eight
+/// characters collide. That old short id still gets an answer: both
+/// candidates and a non-zero exit, never a pick. The full id still resumes.
+#[test]
+fn an_old_colliding_short_id_names_both_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("s.db");
+    let (a, b) = ("18a5f3c2100f4e00-1f4a", "18a5f3c2459a9e00-1f4b");
+    seed(
+        &db,
+        &[(a, "the first one", None), (b, "the second one", None)],
+    );
+
+    let o = run(&db, &["resume", "18a5f3c2"]);
+    let text = err(&o);
+    assert!(
+        !o.status.success(),
+        "an ambiguous prefix was resolved anyway"
+    );
+    assert!(text.contains("matches 2 conversations"), "{text}");
+    assert!(text.contains(a) && text.contains(b), "{text}");
+
+    let text = err(&run(&db, &["resume", a]));
+    assert!(text.contains(&format!("resuming session {a}")), "{text}");
+    let text = err(&run(&db, &["resume", "459a9e00"]));
+    assert!(text.contains("the second one"), "{text}");
+}
+
 /// The single most common thing anybody wants, and it needs no id at all.
 #[test]
 fn resume_with_no_id_takes_the_most_recent() {

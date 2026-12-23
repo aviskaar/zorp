@@ -1571,7 +1571,7 @@ fn resolve_project<'a>(
     }
     let prefixed: Vec<&zorp_agent::ProjectRow> = projects
         .iter()
-        .filter(|p| p.id.starts_with(wanted))
+        .filter(|p| zorp_agent::sessions::matches(&p.id, wanted))
         .collect();
     if prefixed.len() == 1 {
         return Some(prefixed[0]);
@@ -1686,7 +1686,7 @@ fn resolve_suggestion(
     let rows = store.list_suggestions(None, 100_000).unwrap_or_default();
     let matches: Vec<zorp_agent::SuggestionRow> = rows
         .into_iter()
-        .filter(|r| r.id.starts_with(prefix))
+        .filter(|r| zorp_agent::sessions::matches(&r.id, prefix))
         .collect();
     match matches.len() {
         1 => Some(matches.into_iter().next().unwrap()),
