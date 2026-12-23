@@ -104,4 +104,4 @@ A tryout does not add to your conversation list.
 `zorp-eval compat`, `harness` and `bench` are for people working on zorp from
 a source checkout. `bench` scores public quiz benchmarks. `tryout` ships in
 the installed binary and answers one question about your machine. See
-[ADR 0163](decisions/0163-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md).
+[ADR 0164](decisions/0164-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md).

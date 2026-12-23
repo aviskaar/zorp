@@ -1209,7 +1209,7 @@ resulting artifact, deliver it in the right form.
   `zorp-search` each build and bound their own. A feature that is off is
   reported and never counted as a failure, or every default build would exit
   non-zero.
-- `zorp-agent tryout` (`zorp-agent/src/tryout.rs`, ADR 0163,
+- `zorp-agent tryout` (`zorp-agent/src/tryout.rs`, ADR 0164,
   `docs/tryout.md`) answers "can the model on this machine drive this
   agent" for an installed user: eighteen of `compat-pilot`'s tasks, compiled
   in with `include_str!`, each run by the binary spawning itself in a fresh
