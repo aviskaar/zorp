@@ -1,5 +1,3 @@
-name: Research notes
-description: Share a calibration run, an anomaly the ledger surfaced, or a write-up using zorp
 title: "[Research]: "
 body:
   - type: markdown
