@@ -83,6 +83,9 @@ import the adapter by path.
 Inside the container the agent runs from `/`, so the path policy's root is
 the whole filesystem and a task may write to `/results` or `/root/results`
 as its instruction says. The file tools take absolute paths as a result.
+The adapter reads the image's `WORKDIR` and names it at the top of the
+instruction, so a task that says `hello.txt` and tests `/app/hello.txt`
+finds the file where it looks.
 
 One task:
 
@@ -122,6 +125,12 @@ zero, not an exception. Per trial output lands under
 `jobs/<job>/<task>__<id>/`, with `result.json` holding the reward and
 `agent/zorp-agent.txt` holding what the agent printed. `harbor view jobs`
 opens a browser over the lot.
+
+Each trial also keeps `agent/sessions.db`, Zorp's session store for the
+run: every message, the model's reasoning, each tool call and its full
+result. The adapter points `ZORP_STATE_DB` there, because the container's
+own copy is deleted with the trial. Read it with
+`sqlite3 agent/sessions.db 'select role, reasoning_content, content from messages'`.
 
 ## Approval, and what `--yes` does not wave through
 
