@@ -418,6 +418,11 @@ pub fn run_one(
     let mut setup = Command::new(&sh);
     setup.arg(root.path().join("setup.sh")).current_dir(&work);
     if wait_bounded(setup, VERIFY_TIMEOUT, cancel) != Some(true) {
+        // A cancel that lands during setup kills the setup script. That is
+        // a cancelled run, not a broken task.
+        if cancel.load(Ordering::SeqCst) || terminated() {
+            return not_run("cancelled", started);
+        }
         return not_run("setup failed", started);
     }
 
@@ -936,6 +941,24 @@ pub fn render(report: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_during_setup_is_cancelled_not_a_broken_task() {
+        let options = Options {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            model: "none".into(),
+            provider: "openai",
+            sandbox: "off".into(),
+            max_steps: 1,
+            timeout: Duration::from_secs(5),
+            api_key: None,
+        };
+        let cancel = AtomicBool::new(true);
+        let run = run_one(Path::new("/nonexistent"), &TASKS[0], 0, &options, &cancel);
+        assert_eq!(run.status, Status::NotRun);
+        assert_eq!(run.reason, "cancelled");
+    }
 
     fn run(task: &str, status: Status, reason: &'static str, steps: Option<u64>) -> RunResult {
         RunResult {
