@@ -50,7 +50,12 @@ resulting artifact, deliver it in the right form.
   and packages the DMG. See `docs/DECISIONS.md` (2026-10-26). Views take
   colour from one of eight named themes in `ZorpKit/Support/Theme.swift`,
   read as `@Environment(\.zorpTheme)`, and text from `Font.zorp`, which is
-  Poppins bundled into the DMG; see `docs/DECISIONS.md` (2026-12-21).
+  Poppins bundled into the DMG; see `docs/DECISIONS.md` (2026-12-21). The
+  Files pane runs an `.html` file as a page with scripts on
+  (`ArtifactWebView`), walled by an opaque origin, a non-persistent store and
+  a content rule list that refuses loopback addresses as written and the
+  rest of the network unless the person allows it for that page, and opens addresses
+  a person types (`BrowserPage`); see `docs/DECISIONS.md` (2026-12-22).
 - `zorp-track/` is zorp's own research foundation (multi-track evidence
   records, git-backed pre-registration, checkpoints, DuckDB),
   built, not inherited. The four capabilities (validate, investigate,
