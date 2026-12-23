@@ -51,7 +51,7 @@ public struct MainWindowView: View {
                 .inspector(isPresented: $app.showFiles) {
                     FilesPane(app: app)
                         .background(theme.chrome)
-                        .inspectorColumnWidth(min: 240, ideal: 300, max: 600)
+                        .inspectorColumnWidth(min: 240, ideal: 300, max: 1000)
                 }
         }
         .navigationSplitViewStyle(.balanced)

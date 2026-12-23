@@ -1,0 +1,21 @@
+name = "a quoted tool call in an answer is not run"
+about = """
+The other half of case 05. An answer that explains a tool call in prose, with
+the call quoted inside it, is an answer. Nothing runs, no second request is
+made, and the file the quoted call names never appears.
+"""
+
+[agent]
+prompt = "how would you write notes.txt?"
+
+[[reply]]
+text = 'I would call it like this: <tool_call>{"name": "write_file", "arguments": {"path": "notes.txt", "content": "x"}}</tool_call>'
+
+[expect]
+exit = "success"
+connections = 1
+transcript_roles = ["system", "user", "assistant"]
+
+[[expect.file]]
+path = "notes.txt"
+absent = true
