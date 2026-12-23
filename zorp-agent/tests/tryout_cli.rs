@@ -56,33 +56,39 @@ struct Run {
     address: String,
 }
 
-fn tryout(script: Vec<Reply>, args: &[&str]) -> Run {
-    let (address, _connections) = scripted_server(Framing::CloseDelimited, script);
-    let home = tempfile::tempdir().unwrap();
-    let out = home.path().join("result.json");
+/// The command for one tryout against `address`, with nothing inherited
+/// that could point it at a real model or a real home directory.
+fn tryout_command(address: &str, home: &std::path::Path, args: &[&str]) -> Command {
     let mut command = Command::new(bin());
     for (key, _) in std::env::vars() {
         if key.starts_with("ZORP_") {
             command.env_remove(&key);
         }
     }
-    let output = command
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env("XDG_STATE_HOME", home.path().join("state"))
-        .env("XDG_CONFIG_HOME", home.path().join("config"))
-        .env("ZORP_CONFIG", home.path().join("zorp.toml"))
-        .env("ZORP_TRUST_FILE", home.path().join("trust"))
+    command
+        .current_dir(home)
+        .env("HOME", home)
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("ZORP_CONFIG", home.join("zorp.toml"))
+        .env("ZORP_TRUST_FILE", home.join("trust"))
         .env("ZORP_API_KEY", "sk-tryout-test-secret")
         .env("ZORP_RETRY_ATTEMPTS", "1")
         .args(["--base-url", &format!("http://{address}/v1")])
         .args(["--model", "stub-model", "--sandbox", "off", "tryout"])
         .arg("--out")
-        .arg(&out)
-        .args(args)
+        .arg(home.join("result.json"))
+        .args(args);
+    command
+}
+
+fn tryout(script: Vec<Reply>, args: &[&str]) -> Run {
+    let (address, _connections) = scripted_server(Framing::CloseDelimited, script);
+    let home = tempfile::tempdir().unwrap();
+    let output = tryout_command(&address.to_string(), home.path(), args)
         .output()
         .unwrap();
-    let json = std::fs::read_to_string(&out)
+    let json = std::fs::read_to_string(home.path().join("result.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null);
@@ -414,4 +420,110 @@ fn a_model_that_reaches_outside_the_task_directory_is_denied() {
     assert!(!run.home.path().join("by-home").exists());
     assert!(!run.home.path().join("by-cd").exists());
     assert!(!std::path::Path::new("/tmp/zorp-tryout-escape-test").exists());
+}
+
+/// A timeout after the model has answered is a fail, and the reason says
+/// which kind: the same two calls over and over, or simply not done yet.
+#[test]
+fn a_timeout_is_labelled_as_repeating_or_as_slow() {
+    let read = |path: &str| reply("", Some(("read_file", json!({"path": path}))));
+    let list = || reply("", Some(("list_files", json!({"path": "."}))));
+    let circles = tryout(
+        vec![
+            read("settings.yaml"),
+            list(),
+            read("settings.yaml"),
+            list(),
+            Reply::Quiet { after: 0 },
+        ],
+        &["--tasks", "ibm_append_config", "--timeout", "3"],
+    );
+    let stdout = String::from_utf8_lossy(&circles.output.stdout).into_owned();
+    assert_eq!(circles.json["runs"][0]["status"], "fail", "{stdout}");
+    assert_eq!(
+        circles.json["runs"][0]["reason"], "timeout (repeating)",
+        "{stdout}"
+    );
+
+    let slow = tryout(
+        vec![read("settings.yaml"), list(), Reply::Quiet { after: 0 }],
+        &["--tasks", "ibm_append_config", "--timeout", "3"],
+    );
+    let stdout = String::from_utf8_lossy(&slow.output.stdout).into_owned();
+    assert_eq!(slow.json["runs"][0]["status"], "fail", "{stdout}");
+    let reason = slow.json["runs"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("timeout (slow: 2 steps in 3s, ") && reason.ends_with(" tokens/sec)"),
+        "{stdout}"
+    );
+}
+
+/// The task's process, found as the child of the tryout that carries the
+/// flag only a task run gets.
+#[cfg(unix)]
+fn task_process(parent: u32) -> Option<i32> {
+    let output = Command::new("pgrep")
+        .args(["-P", &parent.to_string(), "-f", "confined"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// SIGTERM and SIGHUP to the tryout end the task it was running too. The
+/// task is in a process group of its own, so without a handler it would
+/// run on until its step limit with nobody waiting for it.
+#[cfg(unix)]
+#[test]
+fn a_tryout_that_is_told_to_end_takes_its_task_with_it() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+    let wait_for = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // `kill`, the program: this crate's tests may not use `unsafe`.
+    let kill = |signal: &str, pid: i32| {
+        Command::new("kill")
+            .args([&format!("-{signal}"), &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    for (signal, number) in [("TERM", 15), ("HUP", 1)] {
+        // A model that never answers, so the task is still running.
+        let (address, _connections) =
+            scripted_server(Framing::CloseDelimited, vec![Reply::Quiet { after: 0 }]);
+        let home = tempfile::tempdir().unwrap();
+        let mut parent = tryout_command(
+            &address.to_string(),
+            home.path(),
+            &["--tasks", "dbr_wrong_dir", "--timeout", "120"],
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+        let mut task = None;
+        wait_for("the task to start", &mut || {
+            task = task_process(parent.id());
+            task.is_some()
+        });
+        let task = task.unwrap();
+
+        assert!(kill(signal, parent.id() as i32));
+        let status = parent.wait().unwrap();
+        // It died of the signal it was sent, not of an exit code.
+        assert_eq!(status.signal(), Some(number), "{status:?}");
+        // And the task went first: it was killed and reaped before that.
+        wait_for("the task to be gone", &mut || !kill("0", task));
+        assert!(!home.path().join("result.json").exists());
+    }
 }

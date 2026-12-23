@@ -11,7 +11,7 @@ pub mod srt;
 
 use crate::tools::ToolError;
 use capture::{capture_stream, render_capture};
-pub(crate) use group::{shell, ProcessGroup};
+pub(crate) use group::{die_terminated, shell, terminated, watch_termination, ProcessGroup};
 pub use srt::{SandboxMode, SrtStatus};
 use std::collections::HashSet;
 #[cfg(unix)]

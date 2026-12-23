@@ -94,6 +94,9 @@ pub enum TraceEvent {
     ToolCall {
         seq: u64,
         tool_name: String,
+        /// A hash of the name and arguments. Two calls with the same one
+        /// were the same call. It carries no argument text.
+        call_hash: String,
         #[serde(flatten)]
         identity: TraceIdentity,
     },
@@ -277,6 +280,35 @@ pub trait Summarizer: Send {
     fn summarize(&mut self, older: &[Message], focus: Option<&str>) -> Result<String, String>;
 }
 
+/// A call as the name and arguments that make it the same call again.
+///
+/// A shell call's `description` is display only, so the same command under
+/// a fresh sentence is the same call. Left in, a model could repeat itself
+/// forever by rewording what it says it is doing.
+fn call_identity(call: &crate::model::ToolCall) -> String {
+    let stripped;
+    let arguments = match &call.arguments {
+        serde_json::Value::Object(map) if map.contains_key("description") => {
+            let mut map = map.clone();
+            map.remove("description");
+            stripped = serde_json::Value::Object(map);
+            &stripped
+        }
+        other => other,
+    };
+    format!("{}\n{}", call.name, canonical_to_string(arguments))
+}
+
+/// `call_identity` as sixteen hex digits, for the trace: enough to tell
+/// whether two calls were the same one, and nothing of what they said.
+fn call_hash(call: &crate::model::ToolCall) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(call_identity(call).as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[derive(Default)]
 struct RepeatGuard {
     fingerprint: Option<String>,
@@ -286,25 +318,7 @@ struct RepeatGuard {
 
 impl RepeatGuard {
     fn observe(&mut self, call: &crate::model::ToolCall, result: &str, changes: usize) -> bool {
-        // A shell call's `description` is display only, so the same command
-        // under a fresh sentence is the same call. Left in, a model could
-        // repeat itself forever by rewording what it says it is doing.
-        let stripped;
-        let arguments = match &call.arguments {
-            serde_json::Value::Object(map) if map.contains_key("description") => {
-                let mut map = map.clone();
-                map.remove("description");
-                stripped = serde_json::Value::Object(map);
-                &stripped
-            }
-            other => other,
-        };
-        let fingerprint = format!(
-            "{}\n{}\n{}",
-            call.name,
-            canonical_to_string(arguments),
-            result
-        );
+        let fingerprint = format!("{}\n{}", call_identity(call), result);
         if self.fingerprint.as_deref() == Some(&fingerprint) && self.changes == changes {
             self.streak += 1;
         } else {
@@ -1567,6 +1581,7 @@ impl Agent {
                 self.trace(|seq, identity| TraceEvent::ToolCall {
                     seq,
                     tool_name: call.name.clone(),
+                    call_hash: call_hash(call),
                     identity,
                 });
 

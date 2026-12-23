@@ -45,7 +45,10 @@ carried into the task runs. `zorp-agent config` shows what is set.
 - **pass**: the agent said it was done and the check agrees.
 - **fail**: the model answered and the task was not done. The reason is one
   of `check failed`, `step limit`, `repeated one action`, `blocked by policy`
-  or `timeout`.
+  or a timeout. A timeout says what the run was doing when it was cut off:
+  `timeout (repeating)` when its last calls were the same one or two over
+  and over, which a longer timeout will not fix, and otherwise
+  `timeout (slow: 4 steps in 300s, 3.1 tokens/sec)`, which one might.
 - **not run**: nothing was measured. The setup failed, the agent did not
   start, the model never answered, a request to the model failed, or you
   pressed Ctrl-C. These are
@@ -125,6 +128,11 @@ denylist applies either way. See `docs/THREAT_MODEL.md`.
 The setup and check scripts are zorp's own. They use a POSIX shell, write
 only inside the task directory, and need no network, root or package. On
 Windows they run under Git Bash, like every other command.
+
+Ctrl-C stops the run and prints what finished. If the `tryout` process is
+ended with SIGTERM or by closing its terminal (SIGHUP), it kills the task it
+was running first and then ends. `kill -9` cannot be caught, so the task
+then runs on until its own step limit.
 
 A tryout does not add to your conversation list.
 

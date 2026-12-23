@@ -98,8 +98,28 @@ tryout pass rate is a floor on what the model does unconfined.
 
 **The parent grades, not the child.** The child runs with `--no-verify`. A
 pass needs the trace to end `complete` and `verify.sh`, run by the parent, to
-exit zero. A step limit, a repeated action, a failed check, or a timeout
-after the model answered is a fail.
+exit zero. A step limit, a repeated action, a failed check, three denials
+in a row, or a timeout after the model answered is a fail.
+
+**A timeout says what it interrupted.** A slow machine and a looping model
+both end at the timeout, and only one of them is helped by a longer one. The
+trace's `tool.call` event gains a `call_hash`, a hash of the tool name and
+arguments with no argument text in it. When the last six calls hold at most
+two distinct hashes, and there are at least four, the reason is `timeout
+(repeating)`. The agent's own repeat guard already ends a run on three
+identical calls with identical results, so this catches what it does not: two
+calls in alternation, or one call whose output keeps changing. Otherwise the
+reason is `timeout (slow: N steps in Ts)`, with tokens per second when the
+provider reported usage. Both are shapes fixed in code with this program's
+own numbers in them.
+
+**A tryout told to end takes its task with it.** The task is in its own
+process group, so a SIGTERM or SIGHUP sent to the parent never reached it.
+The parent now records both signals (`sandbox/group.rs`, Unix only), the
+wait loop kills the group within 50 ms, the temporary directory is removed,
+and the parent then dies of the same signal. It does not use `ctrlc`'s
+`termination` feature, which would change what SIGTERM means for every
+other command in the binary.
 
 **A measurement that did not happen is not a zero.** A failed setup, a model
 that never answered, a failed request and a cancelled run are `not run`.
@@ -118,7 +138,8 @@ credentials and a model path under a home directory, and grep the whole
 binary's output for the address, the key and the home directory.
 
 **Not done.** No run against a live model has been made yet, and none under
-`srt` or on Windows. A parent killed by a signal other than Ctrl-C leaves its
-current child running until that child's step limit. Windows
-reports no RAM. A timeout cannot tell a slow machine from a looping model
-once the model has answered; both are a fail labelled `timeout`.
+`srt` or on Windows. The shell check is text and not a boundary; see above.
+SIGKILL cannot be caught, so a parent killed that way still leaves its task
+running until that task's step limit, and on Windows only Ctrl-C is handled.
+Windows reports no RAM. `timeout (repeating)` reads the last six calls only,
+so a loop longer than two calls reads as slow.

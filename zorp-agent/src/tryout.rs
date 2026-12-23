@@ -20,7 +20,7 @@
 //!   URL, key, path, hostname or username is printed, and the raw text of a
 //!   provider error (which carries the URL) is never copied anywhere.
 
-use crate::sandbox::{shell, ProcessGroup};
+use crate::sandbox::{self, shell, ProcessGroup};
 use serde::Serialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -123,8 +123,9 @@ pub struct RunResult {
     pub task: String,
     pub repetition: u32,
     pub status: Status,
-    /// Why, from a fixed vocabulary chosen in code. Empty for a pass.
-    pub reason: &'static str,
+    /// Why, in one of a fixed set of shapes chosen in code, with at most
+    /// numbers this program counted filled in. Empty for a pass.
+    pub reason: String,
     /// Model replies in the run. `None` when it never ran.
     pub steps: Option<u64>,
     pub wall_secs: f64,
@@ -143,6 +144,8 @@ pub struct Trace {
     pub output_tokens: Option<u64>,
     pub timed_ms: u64,
     pub termination: Option<String>,
+    /// One hash per tool call, in order. Equal hashes were the same call.
+    pub calls: Vec<String>,
 }
 
 /// Read the agent's JSONL trace. A line that does not parse is skipped: the
@@ -160,6 +163,11 @@ pub fn read_trace(text: &str) -> Trace {
                 if let Some(tokens) = event["output_tokens"].as_u64() {
                     *trace.output_tokens.get_or_insert(0) += tokens;
                     trace.timed_ms += event["duration_ms"].as_u64().unwrap_or(0);
+                }
+            }
+            Some("tool.call") => {
+                if let Some(hash) = event["call_hash"].as_str() {
+                    trace.calls.push(hash.to_string());
                 }
             }
             Some("termination") => {
@@ -205,6 +213,60 @@ pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'stat
     }
 }
 
+/// What a run that hit the timeout after the model had answered was
+/// doing, as far as the trace can say. A timeout alone cannot tell a slow
+/// machine from a model going round in circles, and they call for
+/// different fixes: a longer `--timeout`, or a different model.
+///
+/// `repeating` when the last calls were the same one or two over and over.
+/// The agent's own repeat guard ends a run on three identical calls with
+/// identical results, so what is left for this to catch is a model
+/// alternating between two calls, or repeating one whose output changes.
+/// Otherwise `slow`, with the count and the time, and the rate when the
+/// provider reported usage. Every word here is chosen in code, and the
+/// numbers are this program's own.
+pub fn timeout_reason(trace: &Trace, timeout: Duration) -> String {
+    const WINDOW: usize = 6;
+    let recent = &trace.calls[trace.calls.len().saturating_sub(WINDOW)..];
+    let mut distinct: Vec<&String> = recent.iter().collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if recent.len() >= 4 && distinct.len() <= 2 {
+        return "timeout (repeating)".to_string();
+    }
+    let rate = match trace.output_tokens {
+        Some(tokens) if trace.timed_ms > 0 => {
+            format!(
+                ", {:.1} tokens/sec",
+                tokens as f64 * 1000.0 / trace.timed_ms as f64
+            )
+        }
+        _ => String::new(),
+    };
+    format!(
+        "timeout (slow: {} steps in {}s{rate})",
+        trace.turns,
+        timeout.as_secs()
+    )
+}
+
+/// Record SIGTERM and SIGHUP instead of dying of them, so the task that is
+/// running can be killed first. Call once before the first `run_one`.
+pub fn watch_termination() {
+    sandbox::watch_termination();
+}
+
+/// Whether one of those signals has arrived. `run_one` returns promptly
+/// once it has, and the caller should then stop and call `die_terminated`.
+pub fn terminated() -> bool {
+    sandbox::terminated()
+}
+
+/// End as the signal would have ended this process.
+pub fn die_terminated() -> ! {
+    sandbox::die_terminated()
+}
+
 /// What every run in a tryout shares.
 pub struct Options {
     pub base_url: String,
@@ -222,7 +284,8 @@ pub struct Options {
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Wait for `command` in its own process group, and kill the whole group at
-/// the deadline or when `cancel` is raised. `Some(success)` when it exited by
+/// the deadline, when `cancel` is raised, or when this process is told to
+/// end. `Some(success)` when it exited by
 /// itself, `None` when it was killed or could not start.
 fn wait_bounded(mut command: Command, timeout: Duration, cancel: &AtomicBool) -> Option<bool> {
     command
@@ -237,7 +300,7 @@ fn wait_bounded(mut command: Command, timeout: Duration, cancel: &AtomicBool) ->
         if let Ok(Some(status)) = child.try_wait() {
             return Some(status.success());
         }
-        if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) {
+        if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) || terminated() {
             match &group {
                 Some(group) => drop(group.kill()),
                 None => drop(child.kill()),
@@ -267,7 +330,7 @@ pub fn run_one(
         task: task.id.to_string(),
         repetition,
         status: Status::NotRun,
-        reason,
+        reason: reason.to_string(),
         steps: None,
         wall_secs: started.elapsed().as_secs_f64(),
         output_tokens: None,
@@ -328,7 +391,7 @@ pub fn run_one(
         .env("ZORP_RECALL_DB", root.path().join("recall.db"))
         .env("ZORP_SESSION_TITLES", "0");
     let exited = wait_bounded(agent, options.timeout, cancel);
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.load(Ordering::SeqCst) || terminated() {
         return not_run("cancelled", started);
     }
 
@@ -339,6 +402,11 @@ pub fn run_one(
         wait_bounded(verify, VERIFY_TIMEOUT, cancel) == Some(true)
     };
     let (status, reason) = grade(&trace, exited.is_none(), verify_ok);
+    let reason = if reason == "timeout" {
+        timeout_reason(&trace, options.timeout)
+    } else {
+        reason.to_string()
+    };
     RunResult {
         task: task.id.to_string(),
         repetition,
@@ -622,7 +690,7 @@ mod tests {
             task: task.to_string(),
             repetition: 0,
             status,
-            reason,
+            reason: reason.to_string(),
             steps,
             wall_secs: 2.0,
             output_tokens: None,
@@ -734,6 +802,10 @@ mod tests {
             "\n",
             r#"{"event_type":"turn","seq":2,"tokens_used":0,"duration_ms":9000}"#,
             "\n",
+            r#"{"event_type":"tool.call","seq":3,"tool_name":"read_file","call_hash":"aa"}"#,
+            "\n",
+            r#"{"event_type":"tool.call","seq":4,"tool_name":"read_file","call_hash":"bb"}"#,
+            "\n",
             r#"{"event_type":"termination","seq":3,"reason":"complete"}"#,
             "\n",
             r#"{"event_type":"tur"#,
@@ -748,6 +820,7 @@ mod tests {
                 output_tokens: Some(50),
                 timed_ms: 2000,
                 termination: Some("complete".into()),
+                calls: vec!["aa".into(), "bb".into()],
             }
         );
         assert_eq!(read_trace(""), Trace::default());
@@ -788,6 +861,44 @@ mod tests {
         assert_eq!(
             grade(&Trace::default(), false, false),
             (Status::NotRun, "the agent did not start")
+        );
+    }
+
+    #[test]
+    fn a_timeout_says_whether_the_model_was_slow_or_going_in_circles() {
+        let trace = |turns, calls: &[&str]| Trace {
+            started: true,
+            turns,
+            calls: calls.iter().map(|c| c.to_string()).collect(),
+            ..Trace::default()
+        };
+        let limit = Duration::from_secs(300);
+        // Two calls, back and forth. The agent's own guard misses this.
+        assert_eq!(
+            timeout_reason(&trace(9, &["r", "w", "a", "b", "a", "b", "a", "b"]), limit),
+            "timeout (repeating)"
+        );
+        assert_eq!(
+            timeout_reason(&trace(4, &["a", "a", "a", "a"]), limit),
+            "timeout (repeating)"
+        );
+        // Different calls each time is work, however long it took.
+        assert_eq!(
+            timeout_reason(&trace(5, &["a", "b", "c", "d", "e"]), limit),
+            "timeout (slow: 5 steps in 300s)"
+        );
+        // Too few calls to call it a loop.
+        assert_eq!(
+            timeout_reason(&trace(3, &["a", "a", "a"]), limit),
+            "timeout (slow: 3 steps in 300s)"
+        );
+        // One long reply and no call at all, with the rate that explains it.
+        let mut slow = trace(1, &[]);
+        slow.output_tokens = Some(450);
+        slow.timed_ms = 290_000;
+        assert_eq!(
+            timeout_reason(&slow, limit),
+            "timeout (slow: 1 steps in 300s, 1.6 tokens/sec)"
         );
     }
 

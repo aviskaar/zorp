@@ -2051,6 +2051,9 @@ fn tryout(
     let exe = std::env::current_exe()
         .unwrap_or_else(|e| fail(format!("cannot find this program to run it again: {e}")));
     let cancel = install_cancel();
+    // A task runs in a process group of its own, so a SIGTERM or SIGHUP
+    // sent here does not reach it. Catch both, kill the group, then die.
+    tryout::watch_termination();
 
     let started = std::time::Instant::now();
     let total = tasks.len() * reps as usize;
@@ -2059,6 +2062,11 @@ fn tryout(
         for repetition in 0..reps {
             eprint!("[{}/{total}] {} ... ", runs.len() + 1, task.id);
             let run = tryout::run_one(&exe, task, repetition, &options, &cancel);
+            if tryout::terminated() {
+                // `run_one` has killed the task and removed its directory.
+                eprintln!("stopped");
+                tryout::die_terminated();
+            }
             eprintln!(
                 "{} {}",
                 match run.status {

@@ -88,6 +88,61 @@ impl ProcessGroup {
     }
 }
 
+/// The signal that asked this process to end, once `watch_termination` is
+/// on. Zero until one arrives.
+#[cfg(unix)]
+static TERMINATED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+extern "C" fn note_termination(signal: libc::c_int) {
+    // Storing to an atomic is all a signal handler may safely do here.
+    TERMINATED.store(signal, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Stop SIGTERM and SIGHUP from ending this process at once, and record
+/// them instead, so whoever is holding a `ProcessGroup` can kill it first.
+/// A child in its own group does not get the signal its parent got, and
+/// would otherwise run on with nobody waiting for it.
+///
+/// For a command that does nothing but wait on children. Whoever calls
+/// this must poll `terminated` and end with `die_terminated`, or the
+/// process can no longer be stopped politely. SIGKILL cannot be caught,
+/// and neither can anything on Windows, where this does nothing.
+pub(crate) fn watch_termination() {
+    #[cfg(unix)]
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let handler = note_termination as extern "C" fn(libc::c_int);
+        unsafe { libc::signal(signal, handler as libc::sighandler_t) };
+    }
+}
+
+pub(crate) fn terminated() -> bool {
+    #[cfg(unix)]
+    {
+        TERMINATED.load(std::sync::atomic::Ordering::SeqCst) != 0
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
+/// End the way the recorded signal would have ended this process, so the
+/// caller's caller sees a death by that signal and not an exit code.
+pub(crate) fn die_terminated() -> ! {
+    #[cfg(unix)]
+    {
+        let signal = TERMINATED.load(std::sync::atomic::Ordering::SeqCst);
+        if signal != 0 {
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+        }
+    }
+    std::process::exit(1)
+}
+
 /// The shell every command runs under. Unix has `/bin/sh`. Windows has no
 /// POSIX shell of its own, so this is Git for Windows' `sh.exe`, which keeps
 /// the command language the same on every platform, and with it every rule
