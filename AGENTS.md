@@ -765,7 +765,9 @@ resulting artifact, deliver it in the right form.
   code table computes from the command. The verbatim command stays one
   click under the line, because a description can be wrong.
   `RepeatGuard` fingerprints a call without its `description`, so wording
-  cannot hide a repeat. The phrase survives reopen because it is in the
+  cannot hide a repeat. Its first trip in a run sends the model one
+  correction and the second ends the run, and a reply whose whole text is
+  a call to a registered tool is run as one (ADR 0161). The phrase survives reopen because it is in the
   stored call's arguments, and `get_session` replays stored tool calls as
   `tool` entries with a status derived from the stored result in code.
   Recall and memory never read `tool_calls`, which is what keeps it out

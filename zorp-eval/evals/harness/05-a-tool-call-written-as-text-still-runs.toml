@@ -1,0 +1,27 @@
+name = "a tool call written as text still runs"
+about = """
+A small local model sometimes writes its tool call into the reply text and
+leaves `tool_calls` empty. The stub streams exactly that: one content delta
+holding a `<tool_call>` block and a finish reason of `stop`. The file on disk
+is what proves the call ran, and the stored roles prove it was recorded as a
+call with a result and not as an answer. This is the streaming path, which the
+in-process tests cannot reach because their scripted model never streams.
+"""
+
+[agent]
+prompt = "write notes.txt"
+
+[[reply]]
+text = '<tool_call>{"name": "write_file", "arguments": {"path": "notes.txt", "content": "hello from text\n"}}</tool_call>'
+
+[[reply]]
+text = "Wrote notes.txt."
+
+[expect]
+exit = "success"
+connections = 2
+transcript_roles = ["system", "user", "assistant", "tool", "assistant"]
+
+[[expect.file]]
+path = "notes.txt"
+contents = "hello from text\n"

@@ -188,7 +188,20 @@ const DENIAL_STREAK_LIMIT: usize = 3;
 
 /// Consecutive identical tool call + result + change-count observations that
 /// trip the repeat guard and end a run early.
+///
+/// The first trip in a run does not end it. The model is sent
+/// `REPEAT_CORRECTION` once and the streak starts over; a second trip ends
+/// the run with `Outcome::RepeatedAction`, so a stuck model makes six
+/// identical calls, not three. A small local model often recovers when told,
+/// and one that does not still stops. See docs/DECISIONS.md (2026-12-22).
 const REPEAT_STREAK_LIMIT: usize = 3;
+
+/// What the model is told the first time the repeat guard trips. A user
+/// message, like the verifier's observation, because a system message in the
+/// middle of a transcript breaks some chat templates.
+const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 times in a row \
+     and nothing changed. Repeating it will not help. Try a different approach, or give your \
+     final answer.";
 
 /// How many times one step is asked again after the provider dropped the
 /// answer part way through the stream.
@@ -1274,6 +1287,9 @@ impl Agent {
         self.add_tool_guidelines();
         let mut step = 0;
         let mut repeats = RepeatGuard::default();
+        // The repeat guard corrects once per run and stops the second time.
+        let mut repeat_corrected = false;
+        let mut correction_due = false;
         let mut failed_verify_changes: Option<usize> = None;
         let mut failed_verify_attempts = 0;
         let mut denial_streak = 0usize;
@@ -1314,9 +1330,15 @@ impl Agent {
             // a second refusal ends the run with an error a person can read.
             // See docs/DECISIONS.md (2026-09-03).
             let mut retried = false;
-            let (completion, duration) = loop {
+            let (completion, duration, held) = loop {
                 self.renderer.working();
                 let start = std::time::Instant::now();
+                // Text that could still turn out to be a tool call written
+                // as text is held back, so the browser never shows a call
+                // the loop then runs and strips. It is released the moment
+                // it stops looking like one, or after the reply ends.
+                let mut held = String::new();
+                let mut holding = true;
                 // Streaming path. Models that cannot stream fall back to the
                 // buffered call and report their answer as one delta, so this
                 // is the same code path for both and there is no second
@@ -1327,12 +1349,21 @@ impl Agent {
                     &schemas,
                     &crate::reasoning::CompletionOptions::default(),
                     Some(&self.cancel),
-                    &mut |chunk| renderer.assistant_delta(chunk),
+                    &mut |chunk| {
+                        if !holding {
+                            return renderer.assistant_delta(chunk);
+                        }
+                        held.push_str(chunk);
+                        if !crate::model::may_open_text_tool_call(&held) {
+                            holding = false;
+                            renderer.assistant_delta(&std::mem::take(&mut held));
+                        }
+                    },
                 );
                 let duration = start.elapsed().as_millis() as u64;
                 self.renderer.working_done();
                 let e = match completed {
-                    Ok(completion) => break (completion, duration),
+                    Ok(completion) => break (completion, duration, held),
                     Err(e) => e,
                 };
                 // A cancel raised while the model was replying surfaces
@@ -1398,8 +1429,27 @@ impl Agent {
                 }
                 break 'run Outcome::Error(stated.explain().into());
             };
-            let msg = completion.message;
+            let mut msg = completion.message;
             let telemetry = completion.telemetry;
+            // A small local model sometimes writes its tool call as text.
+            // Recovered calls replace the text and take the ordinary path
+            // below, policy and approval included. The strict rule is on
+            // `recover_text_tool_calls`.
+            let recovered = if msg.tool_calls.is_empty() && msg.finish_reason != "length" {
+                crate::model::recover_text_tool_calls(&msg.content, self.messages.len(), &|name| {
+                    self.registry.has_tool(name)
+                })
+            } else {
+                None
+            };
+            match recovered {
+                Some(calls) => {
+                    msg.tool_calls = calls;
+                    msg.content.clear();
+                }
+                None if !held.is_empty() => self.renderer.assistant_delta(&held),
+                None => {}
+            }
             // The reply landed, so the next step starts with its own budget.
             reasks = 0;
 
@@ -1624,8 +1674,19 @@ impl Agent {
                     MessageMetadata::default(),
                 );
                 if repeated {
-                    stop = Some(Outcome::RepeatedAction);
-                    break;
+                    if repeat_corrected {
+                        stop = Some(Outcome::RepeatedAction);
+                        break;
+                    }
+                    // First trip: the model gets one correction and both
+                    // streaks start over. The message waits until every call
+                    // in this reply has its result, because a message between
+                    // a call and its result is a transcript a provider may
+                    // refuse.
+                    repeat_corrected = true;
+                    correction_due = true;
+                    repeats = RepeatGuard::default();
+                    denial_streak = 0;
                 }
                 if denial_streak >= DENIAL_STREAK_LIMIT {
                     stop = Some(Outcome::Blocked);
@@ -1634,6 +1695,9 @@ impl Agent {
             }
             if let Some(outcome) = stop {
                 break outcome;
+            }
+            if std::mem::take(&mut correction_due) {
+                self.push_message(Message::user(REPEAT_CORRECTION), MessageMetadata::default());
             }
             step += 1;
         };
@@ -3835,17 +3899,182 @@ mod tests {
 
     #[test]
     fn three_identical_no_change_observations_stop() {
+        // Three trip the guard and earn one correction; three more stop.
+        let model = Scripted::new((0..6).map(|_| wants_tool("read_file")).collect());
+        let left = model.clone();
+        let mut a =
+            configured_agent(model, ApprovalMode::NonInteractive).register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }));
+        assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
+        assert_eq!(
+            left.remaining(),
+            0,
+            "the run stopped before the second trip"
+        );
+        let corrections = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == REPEAT_CORRECTION)
+            .count();
+        assert_eq!(corrections, 1);
+    }
+
+    #[test]
+    fn a_model_that_heeds_the_repeat_correction_finishes() {
+        let mut replies: Vec<_> = (0..3).map(|_| wants_tool("read_file")).collect();
+        replies.push(text("done"));
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }));
+        match a.run("hi") {
+            Outcome::Complete(answer) => assert_eq!(answer, "done"),
+            other => panic!("expected Complete, got {}", other.describe()),
+        }
+        // The correction comes after the third result, never before it.
+        let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles[roles.len() - 3..], ["tool", "user", "assistant"]);
+        assert_eq!(a.messages[a.messages.len() - 2].text(), REPEAT_CORRECTION);
+    }
+
+    /// Both calls of one reply get their results before the correction, so
+    /// no message ever sits between a call and its result.
+    #[test]
+    fn the_repeat_correction_waits_for_every_result_of_the_reply() {
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "a"}),
+        };
         let replies = vec![
-            wants_tool("read_file"),
-            wants_tool("read_file"),
-            wants_tool("read_file"),
+            AssistantMessage {
+                content: String::new(),
+                tool_calls: vec![call("a"), call("b"), call("c"), call("d")],
+                finish_reason: "tool_calls".into(),
+                reasoning_content: None,
+            },
+            text("done"),
         ];
         let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
             .register(Box::new(StaticNamed {
                 name: "read_file",
                 content: "same",
             }));
-        assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            roles[roles.len() - 7..],
+            [
+                "assistant",
+                "tool",
+                "tool",
+                "tool",
+                "tool",
+                "user",
+                "assistant"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_call_written_as_text_runs_and_leaves_no_text_behind() {
+        let replies = vec![
+            text("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}</tool_call>"),
+            text("done"),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "file body",
+            }));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let call = a
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .expect("the text call was not recovered");
+        assert_eq!(call.text(), "");
+        assert_eq!(call.tool_calls[0].name, "read_file");
+        let result = a.messages.iter().find(|m| m.role == "tool").unwrap();
+        assert_eq!(result.text(), "file body");
+        assert_eq!(
+            result.tool_call_id.as_deref(),
+            Some(call.tool_calls[0].id.as_str())
+        );
+    }
+
+    struct DeltaRenderer(Arc<Mutex<Vec<String>>>);
+    impl crate::render::Renderer for DeltaRenderer {
+        fn tool(&mut self, _name: &str, _summary: &str) {}
+        fn verify(&mut self, _command: &str, _passed: bool) {}
+        fn notice(&mut self, _text: &str) {}
+        fn assistant(&mut self, _text: &str) {}
+        fn assistant_delta(&mut self, chunk: &str) {
+            self.0.lock().unwrap().push(chunk.to_string());
+        }
+    }
+
+    /// The browser draws deltas as they come, so the text of a recovered
+    /// call must never reach the renderer, and text that only looked like a
+    /// call until the reply ended must still arrive.
+    #[test]
+    fn a_recovered_call_is_never_shown_and_a_lookalike_answer_still_is() {
+        let lookalike = "{\"name\":\"no_such_tool\",\"arguments\":{}}";
+        let replies = vec![
+            text("```json\n{\"name\":\"read_file\",\"arguments\":{}}\n```"),
+            text(lookalike),
+        ];
+        let deltas = Arc::new(Mutex::new(Vec::new()));
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }))
+            .with_renderer(Box::new(DeltaRenderer(deltas.clone())));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        assert_eq!(*deltas.lock().unwrap(), [lookalike]);
+    }
+
+    /// A recovered call is a call: an edit under a mode that approves
+    /// nothing is denied exactly as a native one is.
+    #[test]
+    fn a_recovered_text_call_goes_through_approval() {
+        let replies = vec![text("{\"name\":\"custom\",\"arguments\":{}}"), text("done")];
+        let ran = Arc::new(AtomicBool::new(false));
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
+            Box::new(RecordingNamed {
+                name: "custom",
+                ran: ran.clone(),
+            }),
+        );
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let result = a.messages.iter().find(|m| m.role == "tool").unwrap();
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(result.text().starts_with("denied"), "{}", result.text());
+    }
+
+    #[test]
+    fn an_unregistered_or_quoted_text_call_stays_an_answer() {
+        for answer in [
+            "{\"name\":\"no_such_tool\",\"arguments\":{}}",
+            "Call it like this: <tool_call>{\"name\":\"read_file\",\"arguments\":{}}</tool_call>",
+        ] {
+            let mut a = configured_agent(
+                Scripted::new(vec![text(answer)]),
+                ApprovalMode::NonInteractive,
+            )
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }));
+            match a.run("hi") {
+                Outcome::Complete(got) => assert_eq!(got, answer),
+                other => panic!("expected Complete, got {}", other.describe()),
+            }
+        }
     }
 
     /// The description is display only, so three of the same command under
@@ -3919,11 +4148,9 @@ mod tests {
 
     #[test]
     fn repeated_denials_are_guarded() {
-        let replies = vec![
-            wants_tool("custom"),
-            wants_tool("custom"),
-            wants_tool("custom"),
-        ];
+        // The correction resets the denial streak with the repeat streak, so
+        // identical denials still end as a repeat and not as Blocked.
+        let replies = (0..6).map(|_| wants_tool("custom")).collect();
         let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove);
         assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
     }

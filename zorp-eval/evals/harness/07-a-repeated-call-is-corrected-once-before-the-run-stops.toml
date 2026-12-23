@@ -1,0 +1,41 @@
+name = "a repeated call is corrected once before the run stops"
+about = """
+Three identical calls with identical results trip the repeat guard. The first
+trip does not end the run: the model is sent one correction as a user message
+and asked again, and here it answers. The stored roles pin where the
+correction sits, after the third result and before the answer, and the
+connection count pins that the run went on for exactly one more request.
+"""
+
+[agent]
+prompt = "look at the workspace"
+
+[[reply]]
+[[reply.tool_call]]
+name = "list_files"
+arguments = { path = "." }
+
+[[reply]]
+[[reply.tool_call]]
+name = "list_files"
+arguments = { path = "." }
+
+[[reply]]
+[[reply.tool_call]]
+name = "list_files"
+arguments = { path = "." }
+
+[[reply]]
+text = "It is empty."
+
+[expect]
+exit = "success"
+connections = 4
+transcript_roles = [
+  "system", "user",
+  "assistant", "tool",
+  "assistant", "tool",
+  "assistant", "tool",
+  "user",
+  "assistant",
+]

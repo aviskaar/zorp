@@ -271,6 +271,97 @@ mod tool_call_tests {
         }
     }
 
+    fn recover(content: &str) -> Option<Vec<ToolCall>> {
+        recover_text_tool_calls(content, 7, &|name| {
+            matches!(name, "read_file" | "write_file")
+        })
+    }
+
+    #[test]
+    fn a_text_tool_call_is_recovered_in_each_of_the_three_shapes() {
+        let call = r#"{"name":"read_file","arguments":{"path":"a.txt"}}"#;
+        for content in [
+            format!("<tool_call>{call}</tool_call>"),
+            format!("\n<tool_call>\n{call}\n</tool_call>\n"),
+            format!("```json\n{call}\n```"),
+            format!("```\n{call}\n```"),
+            format!("  {call}\n"),
+        ] {
+            let calls = recover(&content).unwrap_or_else(|| panic!("not recovered: {content}"));
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].name, "read_file");
+            assert_eq!(calls[0].arguments, json!({"path": "a.txt"}));
+            assert_eq!(calls[0].id, "text_call_7_0");
+        }
+    }
+
+    #[test]
+    fn several_tool_call_blocks_are_recovered_in_order_with_distinct_ids() {
+        let calls = recover(
+            "<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}</tool_call>\n\
+             <tool_call>{\"name\":\"write_file\",\"arguments\":{\"path\":\"b\",\"content\":\"x\"}}</tool_call>",
+        )
+        .unwrap();
+        let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["read_file", "write_file"]);
+        assert_ne!(calls[0].id, calls[1].id);
+    }
+
+    #[test]
+    fn text_that_is_not_only_a_registered_call_recovers_nothing() {
+        let call = r#"{"name":"read_file","arguments":{"path":"a.txt"}}"#;
+        for content in [
+            String::new(),
+            "Just an answer.".to_string(),
+            // Prose around a call is an example, not a call.
+            format!("You could call it like this:\n```json\n{call}\n```"),
+            format!("```json\n{call}\n```\nThat reads the file."),
+            format!("<tool_call>{call}</tool_call> and then I will summarize."),
+            format!("Sure. {call}"),
+            // Not a registered tool.
+            r#"{"name":"rm_rf","arguments":{}}"#.to_string(),
+            // One unregistered name spoils the whole reply.
+            format!(
+                "<tool_call>{call}</tool_call><tool_call>{}</tool_call>",
+                r#"{"name":"rm_rf","arguments":{}}"#
+            ),
+            // Wrong shapes: extra key, arguments not an object, no arguments.
+            r#"{"name":"read_file","arguments":{"path":"a"},"note":"x"}"#.to_string(),
+            r#"{"name":"read_file","arguments":"a.txt"}"#.to_string(),
+            r#"{"name":"read_file"}"#.to_string(),
+            r#"[{"name":"read_file","arguments":{}}]"#.to_string(),
+            // Another language, an unclosed block, cut-off JSON.
+            format!("```python\n{call}\n```"),
+            format!("<tool_call>{call}"),
+            r#"{"name":"read_file","arguments":{"path":"#.to_string(),
+        ] {
+            assert!(recover(&content).is_none(), "recovered: {content}");
+        }
+    }
+
+    #[test]
+    fn only_text_that_could_become_a_tool_call_is_held_back() {
+        for held in [
+            "",
+            " ",
+            "<",
+            "<tool_",
+            "<tool_call>{",
+            "{",
+            "`",
+            "```",
+            "```js",
+            "```json\n",
+            "```json\n{",
+            "```\n{",
+        ] {
+            assert!(may_open_text_tool_call(held), "released: {held:?}");
+        }
+        for released in ["H", "<p>", "```python", "```json\n[", "``x", "Here: {"] {
+            assert!(!may_open_text_tool_call(released), "held: {released:?}");
+        }
+    }
+
     /// A shell call names itself with its command in parentheses, the form
     /// the browser splits back apart, and carries its description.
     #[test]
@@ -406,6 +497,87 @@ pub fn extract_think_tags(content: &str) -> (Option<String>, String) {
 /// into a normalized AssistantMessage. Content absent/null -> ""; tool_calls absent -> [].
 pub fn parse_assistant(resp: &Value) -> Result<AssistantMessage, BoxErr> {
     parse_assistant_completion(resp).map(|completion| completion.message)
+}
+
+/// Recover tool calls a model wrote as text instead of in `tool_calls`.
+///
+/// Small local models sometimes put the call in the reply content, and then
+/// nothing runs. The rule is strict on purpose, because a JSON example inside
+/// a normal answer must never be executed. A reply is recovered only when the
+/// whole trimmed content is the call or calls and nothing else, in one of
+/// three shapes:
+///
+/// 1. one or more `<tool_call>{...}</tool_call>` blocks with only whitespace
+///    between them,
+/// 2. exactly one fenced block, with no language or `json`,
+/// 3. exactly one bare JSON object.
+///
+/// Each object must have exactly two keys, a string `name` that `registered`
+/// accepts and an object `arguments`. It is all or nothing: one word of
+/// prose, an extra key, or one unregistered name recovers nothing. The caller
+/// asks only when the reply carried no native calls and was not cut off, and
+/// sends what comes back through the same policy and approval path as a
+/// native call. See docs/DECISIONS.md (2026-12-22).
+pub(crate) fn recover_text_tool_calls(
+    content: &str,
+    id_seed: usize,
+    registered: &dyn Fn(&str) -> bool,
+) -> Option<Vec<ToolCall>> {
+    let text = content.trim();
+    let mut bodies = Vec::new();
+    if text.starts_with("<tool_call>") {
+        let mut rest = text;
+        while !rest.is_empty() {
+            let (body, after) = rest
+                .strip_prefix("<tool_call>")?
+                .split_once("</tool_call>")?;
+            bodies.push(body);
+            rest = after.trim_start();
+        }
+    } else if let Some(fenced) = text.strip_prefix("```") {
+        let body = fenced.strip_suffix("```")?;
+        bodies.push(body.strip_prefix("json").unwrap_or(body));
+    } else {
+        bodies.push(text);
+    }
+    bodies
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            let value: Value = serde_json::from_str(body.trim()).ok()?;
+            let object = value.as_object()?;
+            let name = object.get("name")?.as_str()?;
+            let arguments = object.get("arguments")?;
+            if object.len() != 2 || !arguments.is_object() || !registered(name) {
+                return None;
+            }
+            Some(ToolCall {
+                id: format!("text_call_{id_seed}_{index}"),
+                name: name.to_string(),
+                arguments: arguments.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Whether the visible text so far could still turn out to be a text tool
+/// call, so the loop holds it back from the renderer until the reply ends.
+///
+/// Held: nothing yet, a `<tool_call>` opening, a `{`, or a bare or `json`
+/// fence whose body is empty or opens with `{`. A fence in any other language
+/// is released at once.
+// ponytail: an answer that opens with `{` or a json fence reaches the browser
+// in one piece instead of streaming; narrow this if anybody notices.
+pub(crate) fn may_open_text_tool_call(seen: &str) -> bool {
+    let text = seen.trim_start();
+    if "<tool_call>".starts_with(text) || text.starts_with("<tool_call>") || text.starts_with('{') {
+        return true;
+    }
+    let Some(body) = text.strip_prefix("```") else {
+        return "```".starts_with(text);
+    };
+    let after_language = body.strip_prefix("json").unwrap_or(body).trim_start();
+    "json".starts_with(body) || after_language.is_empty() || after_language.starts_with('{')
 }
 
 /// Parse an assistant turn with response-derived completion telemetry.
