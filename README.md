@@ -31,6 +31,8 @@ evidence-backed research agent underneath.
 
 **[Download for Mac (.dmg)](https://github.com/aviskaar/zorp/releases/download/v0.9.0/Zorp-v0.9.0-universal.dmg)** · [Windows](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-x86_64-pc-windows-msvc.zip) · [Linux x86_64](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux arm64](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-aarch64-unknown-linux-gnu.tar.gz)
 
+The downloads differ. See [what each download includes](https://docs.zorp.dev/reference/capability-matrix.html).
+
 **[zorp.dev](https://zorp.dev)** · [Docs](https://docs.zorp.dev) · [v0.9.0 release notes](https://github.com/aviskaar/zorp/releases/tag/v0.9.0) · [Q&A](https://github.com/aviskaar/zorp/discussions/categories/q-a) · [Contact](../../issues)
 
 </div>
