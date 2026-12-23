@@ -167,6 +167,40 @@ then runs on until its own step limit.
 
 A tryout does not add to your conversation list.
 
+## Models we have run
+
+One run of all eighteen tasks per model, on 2026-12-23, with the build of
+commit `4de3397` (zorp 0.9.0). Every model was served by Ollama 0.40.25 on
+one machine: Apple M5 Pro, 48 GB RAM, macOS 26.7.3. Sandbox off, 20 steps and
+300 seconds per task, the defaults. Nothing was left out: these are all the
+chat models that were installed on that machine.
+
+| Model | Weights, as the block printed them | Passed | Output tokens/sec | Total time | Failed tasks |
+|-------|------------------------------------|--------|-------------------|------------|--------------|
+| `qwen3.6:35b-a3b-nvfp4` | nvfp4, size unknown (from ollama) | 18 of 18 | 97.4 | 1m 15s | none |
+| `qwen4:latest` | unknown | 18 of 18 | 68.2 | 1m 34s | none |
+| `inkling-2-mini:26b-a5b-nvfp4` | nvfp4, 26B (from name) | 16 of 18 | 51.7 | 6m 54s | `dbr_missing_env`, `nsbe_read_log` |
+| `muse-glimmer-1.5:latest` | nvfp4, size unknown (from ollama) | 16 of 18 | 24.1 | 10m 06s | `dbr_hidden_flag`, `dbr_missing_env` |
+| `Distendo/zen-pro:latest` | Q4_K_M, 8.2B (from ollama) | 15 of 18 | 46.7 | 8m 38s | `dbr_hidden_flag`, `dbr_missing_env`, `dbr_wrong_dir` |
+
+Every failure was `check failed`: the model said it was done and the check
+disagreed. No task hit the step limit, timed out or went unrun.
+
+How far to trust this:
+
+- It is one run each. A model that passed 16 may pass 15 or 17 next time, so
+  a gap of one or two tasks between two rows is not a ranking.
+- It is one machine. Speed on yours will differ, and a model that needs more
+  memory than you have will not load at all.
+- The tasks are small. Passing all eighteen says the model can hold this
+  agent's tool loop, not that it can do a day's work.
+- Ollama loaded `Distendo/zen-pro` with a 40,960 token context and the other
+  four with 262,144.
+
+Run `zorp-agent tryout` on your own model and hardware and post the block in
+a discussion or an issue. A result from a machine we do not have is worth
+more than another row from this one.
+
 ## From the browser and the Mac app
 
 Settings has a "Test this model" button under the model form, and first-run

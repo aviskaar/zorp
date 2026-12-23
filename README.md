@@ -249,6 +249,8 @@ zorp-agent tryout    # can your model drive the agent? Pass rate, speed, hardwar
 
 `tryout` runs eighteen small tasks in temporary directories, no Docker, and
 prints one block that is safe to paste. See [docs/tryout.md](docs/tryout.md).
+Five local models we have run it on are listed
+[there](docs/tryout.md#models-we-have-run).
 It is in releases after v0.9.0. Until then it needs a source build of `main`.
 
 On Windows the agent runs commands under Git Bash. Set `ZORP_SH` to use a
