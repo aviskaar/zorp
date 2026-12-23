@@ -1660,6 +1660,14 @@ impl Agent {
                     &out.summary,
                     call.description(),
                 );
+                // The summary stays the one word everything else matches on.
+                // The reason is shown beside it, read from the result the
+                // model is about to get and never written back into it.
+                if !succeeded {
+                    if let Some(reason) = crate::render::refusal_reason(&out.content) {
+                        self.renderer.tool_refused(&reason);
+                    }
+                }
 
                 #[cfg(feature = "otel")]
                 {

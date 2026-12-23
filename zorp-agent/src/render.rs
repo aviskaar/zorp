@@ -332,6 +332,15 @@ pub trait Renderer: Send {
     /// call the policy asked about is not drawn as running while the
     /// approval card is still open, and a denied call never gets one.
     fn tool_starting(&mut self, _name: &str, _description: Option<&str>) {}
+    /// Why the call just reported by `tool` was refused or failed, as one
+    /// short line from `refusal_reason`.
+    ///
+    /// Empty by default. The terminal renderers print it under the tool
+    /// line, because `write_file  denied` on its own leaves a person
+    /// guessing between an approval they could give, a path outside the
+    /// repository and a sandbox that cannot run. The browser is unchanged:
+    /// it has the call's full result one click under the line.
+    fn tool_refused(&mut self, _reason: &str) {}
     fn verify(&mut self, command: &str, passed: bool);
     fn notice(&mut self, text: &str);
     fn assistant(&mut self, text: &str);
@@ -375,9 +384,49 @@ impl Renderer for NullRenderer {
     fn assistant(&mut self, _text: &str) {}
 }
 
+/// The longest refusal reason a terminal line carries, in characters.
+const REFUSAL_REASON_WIDTH: usize = 160;
+
+/// The short reason a refused or failed call gave, for one terminal line.
+///
+/// `content` is the tool result exactly as the model gets it, and it is not
+/// changed: this only reads it. The `denied: ` or `error: ` label goes, since
+/// the tool line above already says which. Known secrets are redacted first,
+/// over the whole text, so a secret cut in half by the clip cannot slip past.
+/// Then the first line with anything on it is kept, without control or
+/// bidirectional characters, because an error can quote arguments a model
+/// wrote and those must not move the cursor or reorder the line. `None` when
+/// there is nothing left to say.
+pub(crate) fn refusal_reason(content: &str) -> Option<String> {
+    let body = content
+        .strip_prefix("denied: ")
+        .or_else(|| content.strip_prefix("error: "))
+        .unwrap_or(content);
+    let redacted = crate::sandbox::redact_secrets(body);
+    let line = redacted
+        .lines()
+        .map(crate::sessions::scrub)
+        .find(|line| !line.is_empty())?;
+    if line.chars().count() <= REFUSAL_REASON_WIDTH {
+        return Some(line);
+    }
+    let kept: String = line.chars().take(REFUSAL_REASON_WIDTH - 3).collect();
+    Some(format!("{}...", kept.trim_end()))
+}
+
+/// The line a terminal prints under a refused call.
+fn refusal_line(reason: &str, color: bool) -> String {
+    if color {
+        format!("  {}", reason.dark_grey())
+    } else {
+        format!("  {reason}")
+    }
+}
+
 /// Line-based renderer over any writer. Colors are applied only when `color`
 /// is true; with `color = false` the output is byte-identical to the agent's
-/// historical plain output.
+/// historical plain output, plus the one indented line `tool_refused` adds
+/// under a refused call.
 pub struct LineRenderer<W: Write> {
     out: W,
     color: bool,
@@ -400,6 +449,10 @@ impl<W: Write> LineRenderer<W> {
 impl<W: Write + Send> Renderer for LineRenderer<W> {
     fn tool(&mut self, name: &str, summary: &str) {
         let _ = writeln!(self.out, "{} {name}  {summary}", self.bullet());
+    }
+
+    fn tool_refused(&mut self, reason: &str) {
+        let _ = writeln!(self.out, "{}", refusal_line(reason, self.color));
     }
 
     fn verify(&mut self, command: &str, passed: bool) {
@@ -540,6 +593,13 @@ impl<W: Write + Send + 'static> Renderer for SpinnerRenderer<W> {
         self.stop_spinner();
         if let Ok(mut out) = self.out.lock() {
             let _ = writeln!(out, "{} {name}  {summary}", self.bullet());
+        }
+    }
+
+    fn tool_refused(&mut self, reason: &str) {
+        self.stop_spinner();
+        if let Ok(mut out) = self.out.lock() {
+            let _ = writeln!(out, "{}", refusal_line(reason, self.color));
         }
     }
 
@@ -690,6 +750,50 @@ mod tests {
     fn plain_tool_line_matches_legacy_format() {
         let s = render_plain(|r| r.tool("read_file", "1 lines"));
         assert_eq!(s, "● read_file  1 lines\n");
+    }
+
+    /// The tool line is what it always was, and the reason goes under it.
+    #[test]
+    fn a_refused_call_shows_its_reason_under_the_tool_line() {
+        let out = render_plain(|r| {
+            r.tool("write_file", "denied");
+            r.tool_refused("approval required");
+        });
+        assert_eq!(out, "● write_file  denied\n  approval required\n");
+    }
+
+    #[test]
+    fn a_refusal_reason_is_the_first_line_without_its_label() {
+        assert_eq!(
+            refusal_reason("denied: approval required").as_deref(),
+            Some("approval required")
+        );
+        assert_eq!(
+            refusal_reason("error: path '../x' escapes the repository root").as_deref(),
+            Some("path '../x' escapes the repository root")
+        );
+        assert_eq!(
+            refusal_reason("error: first line\nsecond line\nthird").as_deref(),
+            Some("first line")
+        );
+        assert_eq!(refusal_reason("denied: \n\n"), None);
+        assert_eq!(refusal_reason(""), None);
+    }
+
+    /// An error can quote what a model wrote. It stays on one bounded line
+    /// and cannot move the cursor or reorder what is drawn after it.
+    #[test]
+    fn a_refusal_reason_is_bounded_and_carries_no_control_characters() {
+        let long = format!("error: {}", "x".repeat(5000));
+        let reason = refusal_reason(&long).unwrap();
+        assert_eq!(reason.chars().count(), REFUSAL_REASON_WIDTH);
+        assert!(reason.ends_with("..."));
+
+        let hostile = "error: bad \u{1b}[2Jpath \u{202e}evil\r\nnext";
+        let reason = refusal_reason(hostile).unwrap();
+        assert!(!reason.chars().any(|c| c.is_control()), "{reason:?}");
+        assert!(!reason.contains('\u{202e}'), "{reason:?}");
+        assert!(reason.starts_with("bad "), "{reason:?}");
     }
 
     #[test]
