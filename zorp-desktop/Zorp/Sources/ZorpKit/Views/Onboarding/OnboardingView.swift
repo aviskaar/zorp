@@ -324,7 +324,10 @@ private struct StartStep: View {
         StepCard(number: 3, title: "Start", detail: "Ask anything; Zorp shows the evidence it used", state: state) {
             EmptyView()
         } content: {
-            EmptyView()
+            if state == .current {
+                Link("Questions go to Q&A", destination: URL(string: "https://github.com/aviskaar/zorp/discussions/categories/q-a")!)
+                    .font(.zorp(12))
+            }
         }
     }
 }

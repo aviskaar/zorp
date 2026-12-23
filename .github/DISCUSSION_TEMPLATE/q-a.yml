@@ -1,5 +1,3 @@
-name: Q&A
-description: Ask a question about configuration, setup, providers, or a run that did something odd
 title: "[Q&A]: "
 body:
   - type: markdown
