@@ -379,6 +379,26 @@ pub fn complete(line: &str, commands: &[&str], capsules: &[String]) -> Vec<Strin
     out
 }
 
+/// What Tab completes after `/skill `: the installed skill names.
+///
+/// `None` when the line is not at that argument, so the caller does not
+/// walk the skill directories on every Tab. `skills` is called only when it
+/// is, and the names it gives are a fresh read of the same registry the
+/// command checks the name against.
+pub fn complete_skill(line: &str, skills: impl FnOnce() -> Vec<String>) -> Option<Vec<String>> {
+    let prefix = line.strip_prefix("/skill ")?;
+    if prefix.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut out: Vec<String> = skills()
+        .into_iter()
+        .filter(|name| name.starts_with(prefix))
+        .map(|name| format!("/skill {name}"))
+        .collect();
+    out.sort();
+    Some(out)
+}
+
 /// The open emoji shortcode token at the end of `line`, as `(before, prefix)`
 /// where `before` is everything up to and including the opening `:` and
 /// `prefix` is the shortcode characters after it.
@@ -838,5 +858,24 @@ mod tests {
 
         assert_eq!(common_prefix(&["/help".to_string()]), "/help");
         assert_eq!(common_prefix(&[]), "");
+    }
+
+    /// After `/skill ` Tab offers installed skill names, and only there.
+    #[test]
+    fn tab_after_skill_offers_installed_skill_names() {
+        let skills = || vec!["pdf".to_string(), "pptx".to_string(), "docx".to_string()];
+        assert_eq!(
+            complete_skill("/skill p", skills),
+            Some(vec!["/skill pdf".to_string(), "/skill pptx".to_string()])
+        );
+        assert_eq!(complete_skill("/skill ", skills).unwrap().len(), 3);
+        assert_eq!(complete_skill("/skill x", skills), Some(vec![]));
+        // Not at the name: the command itself, the prompt, another command.
+        // The directories are not read for any of them.
+        let unread = || -> Vec<String> { panic!("read the skill directories") };
+        assert_eq!(complete_skill("/skill", unread), None);
+        assert_eq!(complete_skill("/skill pdf sum", unread), None);
+        assert_eq!(complete_skill("/skills ", unread), None);
+        assert_eq!(complete_skill("skill p", unread), None);
     }
 }

@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-22 | [0165](decisions/0165-the-repl-names-a-skill-with-a-note-the-transcript-never-holds.md) The REPL names a skill with a note the transcript never holds |
 | 2026-12-22 | [0164](decisions/0164-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md) `zorp-agent tryout` answers whether a local model can drive the agent |
 | 2026-12-22 | [0163](decisions/0163-first-run-setup-asks-the-machine-which-local-server-is-running.md) First-run setup asks the machine which local server is running |
 | 2026-12-22 | [0162](decisions/0162-a-tool-call-written-as-text-is-recovered-and-the-repeat-guard-corrects-once.md) A tool call written as text is recovered, and the repeat guard corrects once before it stops |

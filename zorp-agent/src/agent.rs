@@ -348,6 +348,9 @@ pub struct Agent {
     trace_seq: u64,
     trace_emitted_changes: usize,
     recorded_messages: usize,
+    /// One message this turn's requests carry and the transcript never
+    /// holds, with the index it is sent at. See [`Agent::run_with_note`].
+    turn_note: Option<(usize, Message)>,
     recorded_changes: usize,
     renderer: Box<dyn Renderer>,
     cancel: CancelToken,
@@ -464,6 +467,7 @@ impl Agent {
             trace_seq: 0,
             trace_emitted_changes: 0,
             recorded_messages: 0,
+            turn_note: None,
             recorded_changes: 0,
             renderer: stderr_renderer(),
             cancel,
@@ -677,16 +681,26 @@ impl Agent {
         self.recorded_messages = self.recorded_messages.min(len);
     }
 
-    /// Put a message on the end of the transcript that the model sees and the
-    /// store never keeps: everything before it is flushed first, then it is
-    /// counted as already recorded, so `sync` never offers it to the
-    /// recorder. The REPL's `/skill` uses this for its one sentence, the same
-    /// way the browser appends it to the seed.
-    pub fn append_unrecorded(&mut self, message: Message) {
-        self.sync();
-        self.messages.push(message);
-        self.message_metadata.push(MessageMetadata::default());
-        self.recorded_messages = self.messages.len();
+    /// Run one task with a note the model reads for this turn only.
+    ///
+    /// The note is sent as a `user` message immediately in front of the
+    /// task on every request this run makes, and it is never in
+    /// `self.messages`. That is the whole design: `sync` records from the
+    /// transcript, the summarizer reads the transcript, and the store's seqs
+    /// are counted against the transcript, so a message that was never in it
+    /// cannot be recorded, summarized into a stored block, or put the live
+    /// indexes out of step with the store. And it is gone when the run
+    /// returns, by whichever path, so the next turn does not carry it, which
+    /// is what the browser gets from seeding every turn afresh.
+    ///
+    /// The REPL's `/skill` uses this for its one sentence (ADR 0165).
+    /// Returns the outcome and where this turn starts in the transcript now,
+    /// which a compaction during the run may have moved.
+    pub fn run_with_note(&mut self, note: &str, task: &str) -> (Outcome, usize) {
+        self.turn_note = Some((self.messages.len(), Message::user(note)));
+        let outcome = self.run(task);
+        let at = self.turn_note.take().map_or(0, |(at, _)| at);
+        (outcome, at.min(self.messages.len()))
     }
 
     /// Replace the seed transcript (used by `resume`). The provided messages are
@@ -1182,6 +1196,16 @@ impl Agent {
         // The block is at `start`, and everything at or before it is now
         // summarized.
         self.summarized_through = start + 1;
+        // A turn note keeps its place in front of the turn's own message.
+        // If that message was itself summarized, the note goes right after
+        // the block.
+        if let Some((at, _)) = self.turn_note.as_mut() {
+            if *at >= cut {
+                *at -= count.saturating_sub(1);
+            } else if *at > start {
+                *at = start + 1;
+            }
+        }
 
         let after = estimate_tokens(&self.messages);
         if let Some(recorder) = self.recorder.as_mut() {
@@ -1348,8 +1372,25 @@ impl Agent {
                 // is the same code path for both and there is no second
                 // branch here to keep in step.
                 let renderer = &mut self.renderer;
+                // A turn note rides the request and nothing else. Cloning
+                // the transcript is the price, paid only on a turn that has
+                // one.
+                let noted: Vec<Message>;
+                let outgoing: &[Message] = match &self.turn_note {
+                    Some((at, note)) => {
+                        let at = (*at).min(self.messages.len());
+                        noted = [
+                            &self.messages[..at],
+                            std::slice::from_ref(note),
+                            &self.messages[at..],
+                        ]
+                        .concat();
+                        &noted
+                    }
+                    None => &self.messages,
+                };
                 let completed = self.model.complete_streaming(
-                    &self.messages,
+                    outgoing,
                     &schemas,
                     &crate::reasoning::CompletionOptions::default(),
                     Some(&self.cancel),
@@ -3244,28 +3285,160 @@ mod tests {
             .starts_with(crate::compaction::SUMMARY_MARKER_PREFIX));
     }
 
-    /// The REPL's `/skill` sentence reaches the model and never the store,
-    /// and the question typed after it is still recorded.
-    #[test]
-    fn append_unrecorded_reaches_the_model_and_not_the_recorder() {
-        #[derive(Default)]
-        struct Recorded(Arc<Mutex<Vec<Message>>>);
-        impl RunRecorder for Recorded {
-            fn message(&mut self, m: &Message) {
-                self.0.lock().unwrap().push(m.clone());
-            }
-            fn change(&mut self, _c: &FileChange) {}
+    /// A model that keeps every request it was sent.
+    #[derive(Clone)]
+    struct Capturing {
+        inner: Scripted,
+        requests: Arc<Mutex<Vec<Vec<Message>>>>,
+    }
+    impl Model for Capturing {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
         }
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let mut a = agent(Scripted::new(vec![text("done")]))
-            .with_recorder(Box::new(Recorded(seen.clone())));
-        a.append_unrecorded(Message::user("load the skill"));
-        a.run("the question");
+        fn complete(&self, m: &[Message], _t: &[Value]) -> Result<AssistantMessage, BoxErr> {
+            self.requests.lock().unwrap().push(m.to_vec());
+            self.inner.pop().map(|completion| completion.message)
+        }
+    }
 
-        assert!(a.messages.iter().any(|m| m.text() == "load the skill"));
-        let recorded = seen.lock().unwrap().clone();
-        assert!(recorded.iter().all(|m| m.text() != "load the skill"));
-        assert!(recorded.iter().any(|m| m.text() == "the question"));
+    const NOTE: &str = "The person chose the skill `demo` for this message.";
+
+    fn noted_agent(
+        replies: Vec<AssistantMessage>,
+        path: &std::path::Path,
+    ) -> (Agent, Arc<Mutex<Vec<Vec<Message>>>>) {
+        let store = crate::session::Store::open_at(path).unwrap();
+        store.create_session("s1", "chat", "/r", "m").unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let a = Agent::new(
+            Box::new(Capturing {
+                inner: Scripted::new(replies),
+                requests: requests.clone(),
+            }),
+            "sys",
+            5,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .with_recorder(Box::new(crate::recorder::SqliteRecorder::new(
+            crate::session::Store::open_at(path).unwrap(),
+            "s1".into(),
+            0,
+            0,
+        )));
+        (a, requests)
+    }
+
+    /// The REPL's `/skill` sentence is on the request for the turn that
+    /// named the skill, in front of what the person typed, and nowhere
+    /// else: not in the transcript, not in `messages`, not in `task`, and
+    /// not on the next turn's request. The store is read back from disk,
+    /// because the store is what recall, memory, title and branch read.
+    #[test]
+    fn a_turn_note_reaches_the_model_for_one_turn_and_never_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        // The first line of a fresh session, which is the case where the
+        // note would otherwise be the first thing a store ever saw.
+        let (mut a, requests) = noted_agent(vec![text("loaded"), text("again")], &path);
+
+        let (outcome, turn_start) = a.run_with_note(NOTE, "/demo do the thing");
+        assert!(matches!(outcome, Outcome::Complete(_)));
+        assert_eq!(a.messages[turn_start].text(), "/demo do the thing");
+        assert!(matches!(a.run("and then"), Outcome::Complete(_)));
+
+        let requests = requests.lock().unwrap().clone();
+        let first: Vec<String> = requests[0].iter().map(|m| m.text().into_owned()).collect();
+        assert_eq!(first, ["sys", NOTE, "/demo do the thing"]);
+        assert_eq!(requests[0][1].role, "user");
+        assert!(
+            requests[1].iter().all(|m| !m.text().contains(NOTE)),
+            "the note outlived its turn"
+        );
+        assert!(a.messages.iter().all(|m| !m.text().contains(NOTE)));
+
+        let store = crate::session::Store::open_at(&path).unwrap();
+        let stored: Vec<String> = store
+            .load_messages("s1")
+            .unwrap()
+            .iter()
+            .map(|m| m.text().into_owned())
+            .collect();
+        assert_eq!(
+            stored,
+            ["sys", "/demo do the thing", "loaded", "and then", "again"]
+        );
+        assert!(!store.session("s1").unwrap().unwrap().task.contains(NOTE));
+    }
+
+    /// A run that ends any other way drops the note too.
+    #[test]
+    fn a_turn_note_is_dropped_when_the_run_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut a, requests) = noted_agent(vec![text("later")], &dir.path().join("s.db"));
+        a.max_steps = 0;
+        assert!(matches!(a.run_with_note(NOTE, "one").0, Outcome::StepLimit));
+        a.max_steps = 5;
+        a.run("two");
+        let requests = requests.lock().unwrap();
+        assert!(requests[0].iter().all(|m| !m.text().contains(NOTE)));
+    }
+
+    /// A compaction during a noted turn never hands the note to the
+    /// summarizer, whose words are stored, and records a boundary that is
+    /// the true store seq. The note is not a transcript message, so it
+    /// cannot put the live indexes out of step with the store.
+    #[test]
+    fn a_turn_note_is_never_summarized_and_does_not_move_the_boundary() {
+        struct Reading(Arc<Mutex<Vec<Message>>>);
+        impl Summarizer for Reading {
+            fn summarize(&mut self, older: &[Message], _f: Option<&str>) -> Result<String, String> {
+                self.0.lock().unwrap().extend(older.iter().cloned());
+                Ok(full_summary())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let (a, requests) = noted_agent(vec![text("done")], &path);
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let mut a = a
+            .with_context_budget(ContextBudget::default().with_limit(Some(200)))
+            .with_summarizer(Box::new(Reading(read.clone())));
+        // Ten earlier exchanges, recorded the way a REPL records them.
+        for i in 0..10 {
+            a.push_message(
+                Message::user(format!("a question about something {i}")),
+                MessageMetadata::default(),
+            );
+            a.push_message(
+                Message::assistant(format!("answer {i}")),
+                MessageMetadata::default(),
+            );
+        }
+
+        let (_, turn_start) = a.run_with_note(NOTE, "/demo do the thing");
+
+        let read = read.lock().unwrap();
+        assert!(!read.is_empty(), "nothing was summarized");
+        assert!(read.iter().all(|m| !m.text().contains(NOTE)));
+        // Still sent, and still immediately in front of the person's words.
+        let sent = &requests.lock().unwrap()[0];
+        let at = sent.iter().position(|m| m.text() == NOTE).unwrap();
+        assert_eq!(sent[at + 1].text(), "/demo do the thing");
+        assert_eq!(a.messages[turn_start].text(), "/demo do the thing");
+
+        let store = crate::session::Store::open_at(&path).unwrap();
+        let c = store.latest_compaction("s1").unwrap().unwrap();
+        let all = store.load_messages("s1").unwrap();
+        assert!(!c.summary.contains(NOTE));
+        // Seq 0 is the system message, which a summary never covers.
+        assert_eq!(
+            all[c.boundary_seq as usize].text(),
+            read.last().unwrap().text(),
+            "the boundary is the last message the summary covered"
+        );
+        assert!(all.iter().all(|m| !m.text().contains(NOTE)));
     }
 
     /// Compaction affects what is sent. The recorder has already been handed
