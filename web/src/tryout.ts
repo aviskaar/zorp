@@ -109,7 +109,8 @@ export function estimateText(status: TryoutStatus, full: boolean): string {
     `Runs ${count} of ${status.catalogue.length} small agent tasks, one at a time. ` +
     `Each task is stopped after ${status.timeout_secs} seconds, so this takes at most ` +
     `${minutes} minutes. The model is busy until it ends. ` +
-    `Commands the model writes run on this machine without asking (sandbox: ${status.sandbox}).`
+    `Commands the model writes run on this machine without asking (sandbox: ${status.sandbox}), ` +
+    `and a check on each command's text keeps the shell to the task's own directory.`
   );
 }
 

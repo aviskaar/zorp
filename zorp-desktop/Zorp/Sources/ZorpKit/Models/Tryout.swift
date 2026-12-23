@@ -36,7 +36,8 @@ public struct TryoutStatus: Decodable, Equatable, Sendable {
             + "Runs \(count) of \(catalogue.count) small agent tasks, one at a time. "
             + "Each task is stopped after \(timeoutSecs) seconds, so this takes at most "
             + "\(minutes) minutes. The model is busy until it ends. "
-            + "Commands the model writes run on this Mac without asking (sandbox: \(sandbox))."
+            + "Commands the model writes run on this Mac without asking (sandbox: \(sandbox)), "
+            + "and a check on each command's text keeps the shell to the task's own directory."
     }
 
     /// One line saying where things stand.
