@@ -69,6 +69,18 @@ impl ProcessGroup {
         }
     }
 
+    /// Ask the group to stop, the way Ctrl-C would. For a child that is
+    /// itself holding groups of its own, which a kill of this group would
+    /// never reach: an agent cancels and kills the command it is running
+    /// when it is interrupted. Follow with `kill` after a short wait.
+    /// Windows has no equivalent here, so this does nothing there.
+    pub(crate) fn interrupt(&self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-self.pgid, libc::SIGINT);
+        }
+    }
+
     /// Kill every process still in the group. A group with nothing left in
     /// it is not an error.
     pub(crate) fn kill(&self) -> io::Result<()> {

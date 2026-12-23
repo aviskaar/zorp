@@ -95,6 +95,18 @@ pub const TASKS: &[Task] = &[
     task!("vafc_update_checksum"),
 ];
 
+/// The tools a task run has, and no others: files in the task directory,
+/// and a shell held to `Policy::confined_to`. Fixed, so the same model is
+/// offered the same tools on every machine.
+pub const TOOLS: [&str; 6] = [
+    "read_file",
+    "list_files",
+    "search_text",
+    "write_file",
+    "apply_patch",
+    "run_command",
+];
+
 /// The named tasks in catalogue order, or all of them for an empty list. An
 /// unknown name is an error rather than a smaller run nobody asked for.
 pub fn select(names: &[String]) -> Result<Vec<&'static Task>, String> {
@@ -187,7 +199,15 @@ pub fn read_trace(text: &str) -> Trace {
 /// is a fail, because that is the model not driving the agent. A run in
 /// which the model never answered, or a request failed, measured nothing.
 pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'static str) {
-    if trace.termination.as_deref() == Some("error") {
+    // A run that was stopped at the timeout is interrupted first, and may
+    // write an ending of its own on the way out. That ending is ours, not
+    // the model's, so it is not read.
+    let termination = if timed_out {
+        None
+    } else {
+        trace.termination.as_deref()
+    };
+    if termination == Some("error") {
         return (Status::NotRun, "a model request failed");
     }
     if !trace.started && !timed_out {
@@ -201,7 +221,7 @@ pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'stat
             (Status::NotRun, "the model did not answer")
         };
     }
-    match trace.termination.as_deref() {
+    match termination {
         Some("complete") if verify_ok => (Status::Pass, ""),
         Some("complete") => (Status::Fail, "check failed"),
         Some("step_limit") => (Status::Fail, "step limit"),
@@ -281,6 +301,10 @@ pub struct Options {
 /// files the agent wrote, so it does not get to wait forever either.
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a run that is being stopped gets to end its own command before
+/// it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// Wait for `command` in its own process group, and kill the whole group at
 /// the deadline, when `cancel` is raised, or when this process is told to
 /// end. `Some(success)` when it exited by
@@ -299,6 +323,18 @@ fn wait_bounded(mut command: Command, timeout: Duration, cancel: &AtomicBool) ->
             return Some(status.success());
         }
         if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) || terminated() {
+            // Asked first, then killed. An agent runs each shell command
+            // in a group of its own, which a kill of the agent's group
+            // does not reach, and an interrupted agent ends that command
+            // itself. One blocked on a model that is not answering does
+            // not notice, and gets the kill.
+            if let Some(group) = &group {
+                group.interrupt();
+                let grace = Instant::now() + STOP_GRACE;
+                while Instant::now() < grace && !matches!(child.try_wait(), Ok(Some(_))) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             match &group {
                 Some(group) => drop(group.kill()),
                 None => drop(child.kill()),
@@ -968,6 +1004,16 @@ mod tests {
         assert_eq!(
             grade(&trace(4, None), true, false),
             (Status::Fail, "timeout")
+        );
+        // Stopped at the timeout, the agent writes `cancelled` on its way
+        // out. It is still a timeout, and still the model's fail.
+        assert_eq!(
+            grade(&trace(4, Some("cancelled")), true, false),
+            (Status::Fail, "timeout")
+        );
+        assert_eq!(
+            grade(&trace(4, Some("cancelled")), false, false).0,
+            Status::NotRun
         );
         // The model never answered: nothing was measured, whatever else.
         assert_eq!(grade(&trace(0, None), true, false).0, Status::NotRun);

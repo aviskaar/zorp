@@ -177,8 +177,10 @@ impl Policy {
     /// leaves the root. `run_command` is allowed only when
     /// `confined_reason` finds nothing wrong with its text, and is denied
     /// otherwise. Background processes and subagents are denied outright.
-    /// An operation already set to deny stays denied, so this narrows a
-    /// policy and never loosens one. Call it last, after any override.
+    /// An operation already set to deny stays denied. An ask becomes an
+    /// allow for the file tools and for a command that passes the check,
+    /// because a confined run has nobody to ask. Call it last, after any
+    /// override, so no override can widen what the check lets through.
     ///
     /// It is a check on the text of a command and not a sandbox. The
     /// comment on `confined_reason` lists what it cannot see.
@@ -297,47 +299,18 @@ const CONFINED_PREFIX: &str =
     "this run only allows simple shell commands inside its own directory; \
      use read_file, write_file or apply_patch for anything else";
 
-/// The programs a confined run may start by bare name. None of them takes
-/// a command to run, opens a socket, or changes directory. `sed`, `awk`,
-/// `find`, `xargs`, `env` and every interpreter are left out on purpose:
-/// each one can run a program or write a file named inside an argument
-/// that no check of the words would recognise.
+/// The programs a confined run may start by bare name: ones that read and
+/// write the files named in their arguments and, as far as their manuals
+/// say, have no option that runs another program, opens a socket or
+/// changes directory. `sed`, `awk`, `find`, `xargs`, `env`, `sort` (GNU's
+/// `--compress-program`), `shasum` (a Perl script) and every interpreter
+/// are left out on purpose: each can run a program or write a file named
+/// inside an argument that no check of the words would recognise. Add to
+/// this list only after reading the program's options on GNU and BSD.
 const CONFINED_PROGRAMS: &[&str] = &[
-    "ls",
-    "cat",
-    "head",
-    "tail",
-    "wc",
-    "grep",
-    "echo",
-    "printf",
-    "pwd",
-    "true",
-    "false",
-    "test",
-    "[",
-    "export",
-    "touch",
-    "mkdir",
-    "cp",
-    "mv",
-    "rm",
-    "chmod",
-    "tee",
-    "sort",
-    "uniq",
-    "cut",
-    "tr",
-    "diff",
-    "cmp",
-    "nl",
-    "basename",
-    "dirname",
-    "seq",
-    "md5sum",
-    "sha256sum",
-    "shasum",
-    "md5",
+    "ls", "cat", "head", "tail", "wc", "grep", "echo", "printf", "pwd", "true", "false", "test",
+    "[", "export", "touch", "mkdir", "cp", "mv", "rm", "chmod", "tee", "uniq", "cut", "tr", "diff",
+    "cmp", "nl", "basename", "dirname", "seq",
 ];
 
 /// The ones that only read, when they carry no redirect. These may share a
@@ -484,6 +457,12 @@ fn word_leaves_root(word: &str) -> Option<&'static str> {
     if word.starts_with('~') || ["=~", ",~", "{~"].iter().any(|at| word.contains(at)) {
         return Some("names a home directory");
     }
+    // `{..,x}` and `.{.,x}` both expand to `..`. A brace list only expands
+    // in an unquoted word, and an unquoted word holds no space, which is
+    // what lets `echo '{"a": 1, "b": 2}'` through.
+    if word.contains('{') && word.contains(',') && !word.contains(char::is_whitespace) {
+        return Some("is a brace list");
+    }
     if word.contains('`') || expands_a_variable(word) {
         return Some("expands a variable");
     }
@@ -527,9 +506,11 @@ fn variable_is_reserved(word: &str) -> Option<String> {
     let reserved = matches!(
         upper.as_str(),
         "PATH" | "IFS" | "ENV" | "BASH_ENV" | "CDPATH" | "HOME" | "SHELL" | "PS4" | "TMPDIR"
-    ) || ["LD_", "DYLD_", "BASH_FUNC", "ZORP_", "GIT_"]
-        .iter()
-        .any(|prefix| upper.starts_with(prefix));
+    ) || [
+        "LD_", "DYLD_", "BASH", "ZORP_", "GIT_", "PERL", "PYTHON", "RUBY", "NODE_",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix));
     let named = !name.is_empty()
         && name
             .chars()
@@ -1950,6 +1931,7 @@ mod tests {
             "echo 'body { color: red; }' > main.css",
             "echo \"postgres://user:pass@localhost:5432/mydb\" > db.txt",
             "echo '{\"version\": \"2.0\"}' > config.json",
+            "echo '{\"id\": 8943, \"role\": \"admin\"}' > user.json",
             "printf 'timeout: 30\\n' >> settings.yaml",
             "cat > notes.txt <<'EOF'\nprice is $HOME\nEOF",
             "echo \"$(cat notes.txt)\" > copy.txt",
@@ -1989,6 +1971,13 @@ mod tests {
             "cp notes.txt --target-directory=/tmp",
             "cat {/etc/passwd,notes.txt}",
             "rm -rf .*",
+            // Brace lists that spell `..` without writing it.
+            "echo x | tee {..,.}/verify.sh",
+            "cp -R .{.,x} copy",
+            // On GNU this runs a file the model wrote.
+            "sort --compress-program=./x notes.txt",
+            "shasum notes.txt",
+            "PERL5OPT=-Mx ls",
             // Even an absolute path that is inside: nothing needs one.
             absolute_inside.as_str(),
             // Moving the working directory.

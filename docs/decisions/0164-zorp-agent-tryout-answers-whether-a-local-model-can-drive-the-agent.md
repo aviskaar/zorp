@@ -66,14 +66,19 @@ an ask is a no. File tools are allowed, since they already refuse a path
 outside the directory. `run_command` is allowed only when its text passes a
 check, and denied with the reason otherwise. The check is an allowlist, not
 a longer denylist, because the programs that reach a network or run other
-text cannot be listed. A command part may start one of about thirty-five
-named programs that only read or write files named in their arguments
-(`cat`, `grep`, `echo`, `cp`, `rm`, `tee`), or a script. No word may be an
-absolute path, start with `~`, hold `..` or expand a variable, and `cd` is
-not on the list, so a relative path stays under the directory. `sed`, `awk`,
-`find`, `xargs`, `env` and every interpreter are out, because each can run a
-program or write a file named inside an argument. Background processes and
-subagents are denied and MCP servers are not started. A denial is an
+text cannot be listed. A command part may start one of about thirty named
+programs that only read or write files named in their arguments (`cat`,
+`grep`, `echo`, `cp`, `rm`, `tee`), or a script. No word may be an absolute
+path, start with `~`, hold `..`, expand a variable or be a brace list
+(`{..,x}` expands to `..`), and `cd` is not on the list, so a relative path
+stays under the directory. `sed`, `awk`, `find`, `xargs`, `env`, `sort`
+(GNU's `--compress-program` runs a file) and every interpreter are out,
+because each can run a program or write a file named inside an argument.
+The child also registers six tools and no others (`tryout::TOOLS`: read,
+list, search, write, patch, run), so skills, the git tools, notes,
+background processes and subagents are not there to call, MCP servers are
+not started, and the person's flavor persona is left out. The same model is
+offered the same tools on every machine. A denial is an
 ordinary tool result, and three in a row end the run as `blocked by policy`,
 a fail.
 
@@ -90,7 +95,8 @@ and the run.
 model does by mistake. It does not watch the process: an allowed program
 that follows a symbolic link, or reads an argument the check took for data,
 is not seen. Nothing on the list makes a link and the setup scripts make
-none. Under `srt` the same check still applies, so the same model is held to
+none. Shell syntax the check does not model is refused when it cannot be
+parsed, and is a risk when it can. Under `srt` the same check still applies, so the same model is held to
 the same rule on every machine, and the operating system enforces the
 boundary as well. The check is stricter than a real run: a model that edits
 with `sed` is refused and must use the file tools, which costs steps, so a
@@ -120,6 +126,15 @@ wait loop kills the group within 50 ms, the temporary directory is removed,
 and the parent then dies of the same signal. It does not use `ctrlc`'s
 `termination` feature, which would change what SIGTERM means for every
 other command in the binary.
+
+**A stopped task is interrupted before it is killed.** The agent runs each
+shell command in a process group of its own, so killing the agent's group,
+at the timeout or on a signal, left a command that was still running
+behind. The parent now sends the group SIGINT, which the agent already
+answers by ending its command, waits up to two seconds, and then kills. An
+agent blocked on a model that is not answering does not notice and gets the
+kill. The agent writes `cancelled` to its trace on the way out, so a run
+stopped at the timeout is graded without reading the trace's ending.
 
 **A measurement that did not happen is not a zero.** A failed setup, a model
 that never answered, a failed request and a cancelled run are `not run`.

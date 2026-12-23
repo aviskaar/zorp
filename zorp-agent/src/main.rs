@@ -212,7 +212,8 @@ struct Cli {
     images: Vec<PathBuf>,
     /// What `tryout` runs each task under: nobody is asked anything, the
     /// file tools are allowed, and the shell runs only what
-    /// `Policy::confined_to` lets through. It wins over --yes.
+    /// `Policy::confined_to` lets through. It wins over --yes. Only a
+    /// one-shot run takes it; with a subcommand it is refused, not ignored.
     #[arg(long, global = true, hide = true)]
     confined: bool,
     #[command(subcommand)]
@@ -522,6 +523,10 @@ enum Command {
 
 fn main() {
     let cli = Cli::parse();
+    if cli.confined && cli.command.is_some() {
+        eprintln!("zorp-agent: --confined is for a one-shot task run only");
+        std::process::exit(2);
+    }
 
     #[cfg(feature = "otel")]
     let _otel_guard = match &cli.command {
@@ -634,7 +639,7 @@ fn main() {
                     .exit();
             }
             #[cfg(feature = "memory")]
-            let use_recall = cli.recall;
+            let use_recall = cli.recall && !cli.confined;
             #[cfg(not(feature = "memory"))]
             let use_recall = false;
             run(
@@ -2599,7 +2604,10 @@ fn run(
         auto_approve,
     );
     let merged = user_flavor.merge(project_flavor);
-    let system = compose_system_with_persona(&cwd, persona(&cwd, &merged).as_deref());
+    // A confined run is a measurement of the model, so it gets the plain
+    // agent on every machine: no persona from the person's own flavor.
+    let persona = persona(&cwd, &merged).filter(|_| !confined);
+    let system = compose_system_with_persona(&cwd, persona.as_deref());
     let (base_url, model_name) = resolve_host_and_model(overrides, &merged);
     let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| {
         eprintln!("zorp-agent: {e}");
@@ -2628,6 +2636,7 @@ fn run(
         .or(merged.max_steps)
         .unwrap_or(20);
 
+    let confined_tools = zorp_agent::tryout::TOOLS.map(str::to_string);
     let session_id = new_session_id();
     let mut agent = Agent::new(
         Box::new(model),
@@ -2637,7 +2646,15 @@ fn run(
         cancel,
         approval,
     )
-    .register_builtins_filtered(merged.tools.enabled.as_deref())
+    .register_builtins_filtered(if confined {
+        // The same six tools on every machine, whatever skills are
+        // installed and whatever a flavor lists. `skill` reads files from
+        // the person's own directories and the git tools walk up out of
+        // the working directory, and no task needs either.
+        Some(&confined_tools)
+    } else {
+        merged.tools.enabled.as_deref()
+    })
     .with_policy(if confined {
         // Last, so no override above it can loosen it.
         build_policy(overrides.approval.as_deref(), &gated, &cwd).confined_to(&cwd)

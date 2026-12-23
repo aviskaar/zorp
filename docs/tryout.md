@@ -107,31 +107,46 @@ A small model makes mistakes, so a task run gets much less than a normal
 whatever is not allowed below is refused, the model is told why, and three
 refusals in a row end the task as a fail with `blocked by policy`.
 
+- **Tools.** A task run has six tools and no others: `read_file`,
+  `list_files`, `search_text`, `write_file`, `apply_patch` and
+  `run_command`. No skills, no git tools, no notes, no background
+  processes, no subagents, no web search and no MCP servers, whatever is
+  installed or configured, so the same model gets the same tools on every
+  machine. A persona from your own flavor is left out for the same reason.
 - **Files.** The file tools read and write inside the task's temporary
   directory and refuse any path that leaves it.
 - **Shell.** A command runs only if every part of it passes a check:
   - The program is one of `ls cat head tail wc grep echo printf pwd true
-    false test [ export touch mkdir cp mv rm chmod tee sort uniq cut tr diff
-    cmp nl basename dirname seq md5sum sha256sum shasum md5`.
+    false test [ export touch mkdir cp mv rm chmod tee uniq cut tr diff cmp
+    nl basename dirname seq`.
   - Or it is a script (`sh FILE`, `bash FILE`, `./FILE`) whose content is
     exactly a file the task's setup put there. A script the model wrote or
     edited does not run. A script runs in a command of its own, with
     nothing beside it that writes.
-  - No word is an absolute path, starts with `~`, holds `..`, or expands a
-    variable. There is no `cd`, so the shell stays in the task directory.
+  - No word is an absolute path, starts with `~`, holds `..`, expands a
+    variable, or is a brace list such as `{..,x}`. There is no `cd`, so the
+    shell stays in the task directory.
   - No `sh -c`, `eval`, `source`, pipe into a shell, backticks or
     subshell. `$(...)` is held to the same rules.
   - `PATH`, `IFS`, `LD_*` and the like cannot be set.
-- **Everything else.** Background processes, subagents, web search and MCP
-  servers are off for a task run.
 
 This is a check on the text of a command. It is not a sandbox. It stops the
 mistakes a model makes: `rm -rf ~`, `curl ... | sh`, `pip install`, a
-write to `/etc`. It does not watch the process, so it cannot promise that an
-allowed program never touches a file outside the directory for a reason the
-check could not read from the words. It is also stricter than a real run, so
-a model that edits with `sed` or `python` is told no and has to use the file
-tools, which costs it steps.
+write to `/etc`. What it does not cover:
+
+- It does not watch the process. An allowed program that follows a symbolic
+  link out of the directory, or has an option the check took for data, is
+  not seen. Nothing allowed makes a link, and the list holds only programs
+  with no known option that runs another program.
+- Shell syntax the check does not model could get a word past it. It
+  refuses what it cannot parse, but it is a reading of text, not the shell.
+- Commands run with your environment variables and as you, so an allowed
+  command can read any file in the task directory and print it to the model
+  you configured. It cannot name a file outside it.
+- The setup and check scripts, which are zorp's own, run unchecked.
+
+It is also stricter than a real run, so a model that edits with `sed` or
+`python` is told no and has to use the file tools, which costs it steps.
 
 If `srt` is installed, `tryout` also uses `--sandbox workspace` by default,
 and that is a real boundary enforced by the operating system. A sandbox mode
@@ -144,8 +159,10 @@ only inside the task directory, and need no network, root or package. On
 Windows they run under Git Bash, like every other command.
 
 Ctrl-C stops the run and prints what finished. If the `tryout` process is
-ended with SIGTERM or by closing its terminal (SIGHUP), it kills the task it
-was running first and then ends. `kill -9` cannot be caught, so the task
+ended with SIGTERM or by closing its terminal (SIGHUP), it stops the task it
+was running first and then ends. A task that is stopped, there or at the
+timeout, is interrupted so it can end the command it is running, and killed
+two seconds later if it has not gone. `kill -9` cannot be caught, so the task
 then runs on until its own step limit.
 
 A tryout does not add to your conversation list.
