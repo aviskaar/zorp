@@ -3,6 +3,8 @@
 //! (build_body, join_url, env_config, extract_content, init_exports) reused by the
 //! binary and future companion crates.
 
+pub mod detect;
+
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::Duration;

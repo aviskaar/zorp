@@ -50,7 +50,12 @@ resulting artifact, deliver it in the right form.
   and packages the DMG. See `docs/DECISIONS.md` (2026-10-26). Views take
   colour from one of eight named themes in `ZorpKit/Support/Theme.swift`,
   read as `@Environment(\.zorpTheme)`, and text from `Font.zorp`, which is
-  Poppins bundled into the DMG; see `docs/DECISIONS.md` (2026-12-21).
+  Poppins bundled into the DMG; see `docs/DECISIONS.md` (2026-12-21). The
+  Files pane runs an `.html` file as a page with scripts on
+  (`ArtifactWebView`), walled by an opaque origin, a non-persistent store and
+  a content rule list that refuses loopback addresses as written and the
+  rest of the network unless the person allows it for that page, and opens addresses
+  a person types (`BrowserPage`); see `docs/DECISIONS.md` (2026-12-22).
 - `zorp-track/` is zorp's own research foundation (multi-track evidence
   records, git-backed pre-registration, checkpoints, DuckDB),
   built, not inherited. The four capabilities (validate, investigate,
@@ -765,7 +770,9 @@ resulting artifact, deliver it in the right form.
   code table computes from the command. The verbatim command stays one
   click under the line, because a description can be wrong.
   `RepeatGuard` fingerprints a call without its `description`, so wording
-  cannot hide a repeat. The phrase survives reopen because it is in the
+  cannot hide a repeat. Its first trip in a run sends the model one
+  correction and the second ends the run, and a reply whose whole text is
+  a call to a registered tool is run as one (ADR 0162). The phrase survives reopen because it is in the
   stored call's arguments, and `get_session` replays stored tool calls as
   `tool` entries with a status derived from the stored result in code.
   Recall and memory never read `tool_calls`, which is what keeps it out
@@ -1230,6 +1237,15 @@ resulting artifact, deliver it in the right form.
   The child gets its own `ZORP_STATE_DB`, so a tryout never reaches the
   conversation store. Run `cargo test -p zorp-agent --lib tryout` and
   `cargo test -p zorp-agent --test tryout_cli` whenever it changes.
+- `zorp --init` looks for a local model server first (`src/detect.rs`,
+  ADR 0163): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,
+  llama.cpp and oMLX for `/v1/models`, lists what answered, and offers that
+  base URL and one installed model as defaults. The addresses are constants,
+  no key is sent, each probe has 800 ms, and it runs only when stdin is a
+  terminal, so piped answers get the old prompts. The model is "suggested",
+  a guess from names, sizes and total memory; there is no tested-models
+  list and none should be implied. `zorp-agent`'s Ollama picker shares the
+  parser and the suggestion. `doctor` does not run the sweep.
 - The terminal is line oriented and stays that way. No alternate screen, no
   panes, no `ratatui`: a full screen mode would cost piping, scrollback,
   selection and screen reader support, and every win it was supposed to buy

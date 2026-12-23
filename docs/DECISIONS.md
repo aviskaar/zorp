@@ -10,6 +10,9 @@ This table maps each date to its record so those references still resolve.
 | Date | Record |
 |------|--------|
 | 2026-12-22 | [0164](decisions/0164-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md) `zorp-agent tryout` answers whether a local model can drive the agent |
+| 2026-12-22 | [0163](decisions/0163-first-run-setup-asks-the-machine-which-local-server-is-running.md) First-run setup asks the machine which local server is running |
+| 2026-12-22 | [0162](decisions/0162-a-tool-call-written-as-text-is-recovered-and-the-repeat-guard-corrects-once.md) A tool call written as text is recovered, and the repeat guard corrects once before it stops |
+| 2026-12-22 | [0161](decisions/0161-the-mac-app-runs-html-artifacts-in-a-browser-pane.md) The Mac app runs HTML artifacts in a browser pane |
 | 2026-12-21 | [0160](decisions/0160-the-mac-app-has-named-themes-and-poppins.md) The Mac app has named themes and Poppins |
 | 2026-12-20 | [0159](decisions/0159-the-assistant-is-one-long-thread-with-tasks-and-a-scheduler.md) The Assistant is one long thread with a task list and a scheduler |
 | 2026-12-19 | [0157](decisions/0157-rl-studio-is-a-mode-of-the-mac-app-and-chats-with-what-it-trains.md) RL Studio is a mode of the Mac app, and chats with what it trains |
