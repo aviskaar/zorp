@@ -28,6 +28,8 @@ toml = { workspace = true }
 sha2 = { workspace = true }
 ureq = { workspace = true }
 base64 = { workspace = true }
+# `tryout` runs each task in a fresh temporary directory.
+tempfile = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 zorp-mcp   = { path = "../zorp-mcp", optional = true }
 zorp-track = { path = "../zorp-track", optional = true }
@@ -103,7 +105,6 @@ required-features = ["ensemble"]
 windows-sys = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 # The scripted provider these tests run against, shared with zorp-eval's
 # deterministic harness suite so the two cannot drift apart.
 zorp-stub = { path = "../zorp-stub" }

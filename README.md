@@ -242,7 +242,11 @@ zorp-web --workspace ~/research                 # the chat UI on http://127.0.0.
 
 ```bash
 zorp-agent doctor    # features, endpoint, model, state files. Never prints a secret.
+zorp-agent tryout    # can your model drive the agent? Pass rate, speed, hardware.
 ```
+
+`tryout` runs eighteen small tasks in temporary directories, no Docker, and
+prints one block that is safe to paste. See [docs/tryout.md](docs/tryout.md).
 
 On Windows the agent runs commands under Git Bash. Set `ZORP_SH` to use a
 different `sh.exe`. The desktop app is Mac only.

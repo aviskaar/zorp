@@ -69,6 +69,10 @@ pub enum TraceEvent {
         seq: u64,
         tokens_used: u32,
         duration_ms: u64,
+        /// What the provider said it generated for this reply. Absent when
+        /// it reported no usage, which is not the same as zero.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
         #[serde(flatten)]
         identity: TraceIdentity,
     },
@@ -1408,6 +1412,7 @@ impl Agent {
                 seq,
                 tokens_used: usage,
                 duration_ms: duration,
+                output_tokens: telemetry.usage.and_then(|u| u.output_tokens),
                 identity,
             });
 
@@ -5203,6 +5208,7 @@ mod tests {
             seq: 0,
             tokens_used: 150,
             duration_ms: 1000,
+            output_tokens: None,
             identity: TraceIdentity::default(),
         };
         let s = serde_json::to_string(&event).unwrap();
@@ -5212,6 +5218,8 @@ mod tests {
         assert_eq!(val["seq"], 0);
         assert_eq!(val["duration_ms"].as_u64(), Some(1000));
         assert_eq!(val["tokens_used"].as_u64(), Some(150));
+        // No usage reported is no field, never a zero.
+        assert!(val.get("output_tokens").is_none());
     }
 
     #[test]

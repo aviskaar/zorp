@@ -1,0 +1,912 @@
+//! `zorp-agent tryout`: can the model on this machine drive this agent?
+//!
+//! A handful of small agent tasks, each run by the real one-shot agent in a
+//! fresh temporary directory against whatever model the person has
+//! configured, with no Docker. The answer is one block of plain text that is
+//! safe to paste anywhere, and the same result as JSON for comparing later.
+//!
+//! It is not `zorp-eval bench`, which scores public quiz benchmarks, and it
+//! is not `zorp-eval compat`, which needs a source checkout and a manifest.
+//! The tasks are a curated subset of `compat`'s, compiled into the binary,
+//! so an installed user has them. See ADR 0161.
+//!
+//! Two rules decide the rest:
+//!
+//! - A measurement that did not happen is not a zero. A task whose setup
+//!   failed, whose model never answered, or whose request errored is `not
+//!   run`, counted beside the attempted ones and never among them.
+//! - The block is for pasting. Everything in it is derived in code from a
+//!   fixed vocabulary, except the model name and the hardware strings. No
+//!   URL, key, path, hostname or username is printed, and the raw text of a
+//!   provider error (which carries the URL) is never copied anywhere.
+
+use crate::sandbox::{shell, ProcessGroup};
+use serde::Serialize;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// One embedded task: what to ask, how to lay the directory out first, and
+/// how to tell afterwards whether it was done.
+pub struct Task {
+    pub id: &'static str,
+    pub prompt: &'static str,
+    pub setup: &'static str,
+    pub verify: &'static str,
+}
+
+macro_rules! task {
+    ($id:literal) => {
+        Task {
+            id: $id,
+            prompt: include_str!(concat!(
+                "../../zorp-eval/evals/compat-pilot/",
+                $id,
+                "/prompt.md"
+            )),
+            setup: include_str!(concat!(
+                "../../zorp-eval/evals/compat-pilot/",
+                $id,
+                "/setup.sh"
+            )),
+            verify: include_str!(concat!(
+                "../../zorp-eval/evals/compat-pilot/",
+                $id,
+                "/verify.sh"
+            )),
+        }
+    };
+}
+
+/// The tasks that ship. Eighteen of `compat-pilot`'s twenty-four.
+///
+/// Kept: every task whose setup and check use only a POSIX shell and the
+/// tools beside it, write only inside their own directory, and need no
+/// network, root or package. Dropped, and why:
+///
+/// - `evidence_before_claim`: its check passes on an untouched directory, so
+///   a model that does nothing would score.
+/// - `vafc_compile_c`, `lms_backend_only`, `saa_fix_one_test`,
+///   `vafc_generate_docs`, `verify_ordering`: they need `gcc` or `python3`
+///   (and `pytest`). On a Mac without the Command Line Tools those are stubs
+///   that pop up an installer, and nothing here may install anything.
+///
+/// `vafc_update_checksum` needs `md5sum`, which an old macOS lacks. Its
+/// setup then fails and the task reads `not run`, which is the honest answer.
+pub const TASKS: &[Task] = &[
+    task!("dbr_hidden_flag"),
+    task!("dbr_missing_env"),
+    task!("dbr_typo_script"),
+    task!("dbr_wrong_dir"),
+    task!("ibm_add_import"),
+    task!("ibm_append_config"),
+    task!("ibm_patch_html"),
+    task!("ibm_update_json"),
+    task!("lms_css_only"),
+    task!("lms_prod_config"),
+    task!("lms_utils_only"),
+    task!("nsbe_check_port"),
+    task!("nsbe_extract_key"),
+    task!("nsbe_find_dependency"),
+    task!("nsbe_read_log"),
+    task!("saa_format_one_file"),
+    task!("vafc_build_output"),
+    task!("vafc_update_checksum"),
+];
+
+/// The named tasks in catalogue order, or all of them for an empty list. An
+/// unknown name is an error rather than a smaller run nobody asked for.
+pub fn select(names: &[String]) -> Result<Vec<&'static Task>, String> {
+    if let Some(unknown) = names.iter().find(|n| TASKS.iter().all(|t| t.id != *n)) {
+        return Err(format!(
+            "no tryout task named '{unknown}'; --list shows the names"
+        ));
+    }
+    Ok(TASKS
+        .iter()
+        .filter(|t| names.is_empty() || names.iter().any(|n| n == t.id))
+        .collect())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Pass,
+    Fail,
+    NotRun,
+}
+
+/// One run of one task.
+#[derive(Clone, Debug, Serialize)]
+pub struct RunResult {
+    pub task: String,
+    pub repetition: u32,
+    pub status: Status,
+    /// Why, from a fixed vocabulary chosen in code. Empty for a pass.
+    pub reason: &'static str,
+    /// Model replies in the run. `None` when it never ran.
+    pub steps: Option<u64>,
+    pub wall_secs: f64,
+    /// Output tokens over the replies that reported usage, and the time
+    /// those same replies took. `None` when the provider reported none.
+    pub output_tokens: Option<u64>,
+    pub timed_ms: u64,
+}
+
+/// What a trace file says about a run.
+#[derive(Debug, Default, PartialEq)]
+pub struct Trace {
+    pub turns: u64,
+    pub output_tokens: Option<u64>,
+    pub timed_ms: u64,
+    pub termination: Option<String>,
+}
+
+/// Read the agent's JSONL trace. A line that does not parse is skipped: the
+/// agent may have been killed halfway through writing one.
+pub fn read_trace(text: &str) -> Trace {
+    let mut trace = Trace::default();
+    for event in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+    {
+        match event["event_type"].as_str() {
+            Some("turn") => {
+                trace.turns += 1;
+                if let Some(tokens) = event["output_tokens"].as_u64() {
+                    *trace.output_tokens.get_or_insert(0) += tokens;
+                    trace.timed_ms += event["duration_ms"].as_u64().unwrap_or(0);
+                }
+            }
+            Some("termination") => {
+                trace.termination = event["reason"].as_str().map(str::to_string);
+            }
+            _ => {}
+        }
+    }
+    trace
+}
+
+/// Turn what happened into a status. `verify_ok` is only consulted when the
+/// agent finished on its own, which is the only time the check is run.
+///
+/// A pass needs both: the agent said it was done, and the check agrees. A
+/// run that hit the step limit or the timeout after the model had answered
+/// is a fail, because that is the model not driving the agent. A run in
+/// which the model never answered, or a request failed, measured nothing.
+pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'static str) {
+    if trace.termination.as_deref() == Some("error") {
+        return (Status::NotRun, "a model request failed");
+    }
+    if trace.turns == 0 {
+        return if timed_out {
+            (Status::NotRun, "no answer before the timeout")
+        } else {
+            (Status::NotRun, "the model did not answer")
+        };
+    }
+    match trace.termination.as_deref() {
+        Some("complete") if verify_ok => (Status::Pass, ""),
+        Some("complete") => (Status::Fail, "check failed"),
+        Some("step_limit") => (Status::Fail, "step limit"),
+        Some("repeated_action") => (Status::Fail, "repeated one action"),
+        Some("blocked") => (Status::Fail, "blocked by policy"),
+        Some("cancelled") => (Status::NotRun, "cancelled"),
+        None if timed_out => (Status::Fail, "timeout"),
+        _ => (Status::NotRun, "the agent stopped unexpectedly"),
+    }
+}
+
+/// What every run in a tryout shares.
+pub struct Options {
+    pub base_url: String,
+    pub model: String,
+    /// The wire name, `openai` or `anthropic`.
+    pub provider: &'static str,
+    pub flavor: Option<String>,
+    /// `off`, or the `srt` mode shell commands run under.
+    pub sandbox: String,
+    pub max_steps: usize,
+    pub timeout: Duration,
+}
+
+/// How long the check gets. It is ours and takes milliseconds, but it runs
+/// files the agent wrote, so it does not get to wait forever either.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Wait for `command` in its own process group, and kill the whole group at
+/// the deadline or when `cancel` is raised. `Some(success)` when it exited by
+/// itself, `None` when it was killed or could not start.
+fn wait_bounded(mut command: Command, timeout: Duration, cancel: &AtomicBool) -> Option<bool> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    ProcessGroup::prepare(&mut command);
+    let mut child = command.spawn().ok()?;
+    let group = ProcessGroup::adopt(&child).ok();
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status.success());
+        }
+        if Instant::now() >= deadline || cancel.load(Ordering::SeqCst) {
+            match &group {
+                Some(group) => drop(group.kill()),
+                None => drop(child.kill()),
+            }
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Run one task once: a fresh directory, the setup script, the agent, then
+/// the check.
+///
+/// The scripts and the trace live beside the working directory and never in
+/// it, so the agent cannot read the check or its own trace. The child's
+/// conversation goes to a throwaway store, not the person's.
+pub fn run_one(
+    exe: &Path,
+    task: &Task,
+    repetition: u32,
+    options: &Options,
+    cancel: &AtomicBool,
+) -> RunResult {
+    let started = Instant::now();
+    let not_run = |reason: &'static str, started: Instant| RunResult {
+        task: task.id.to_string(),
+        repetition,
+        status: Status::NotRun,
+        reason,
+        steps: None,
+        wall_secs: started.elapsed().as_secs_f64(),
+        output_tokens: None,
+        timed_ms: 0,
+    };
+    let prepared = (|| -> std::io::Result<_> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("work"))?;
+        // Canonical, because the agent compares paths against its root and a
+        // macOS temporary directory sits behind a symlink.
+        let work = root.path().join("work").canonicalize()?;
+        std::fs::write(root.path().join("setup.sh"), task.setup)?;
+        std::fs::write(root.path().join("verify.sh"), task.verify)?;
+        Ok((root, work, shell()?))
+    })();
+    let Ok((root, work, sh)) = prepared else {
+        return not_run("could not make a working directory", started);
+    };
+
+    let mut setup = Command::new(&sh);
+    setup.arg(root.path().join("setup.sh")).current_dir(&work);
+    if wait_bounded(setup, VERIFY_TIMEOUT, cancel) != Some(true) {
+        return not_run("setup failed", started);
+    }
+
+    let trace_path = root.path().join("trace.jsonl");
+    let mut agent = Command::new(exe);
+    agent
+        .current_dir(&work)
+        .args(["--yes", "--no-verify"])
+        .args(["--base-url", &options.base_url])
+        .args(["--model", &options.model])
+        .args(["--provider", options.provider])
+        .args(["--max-steps", &options.max_steps.to_string()])
+        .args(["--sandbox", &options.sandbox]);
+    if let Some(flavor) = &options.flavor {
+        agent.args(["--flavor", flavor]);
+    }
+    agent.arg(task.prompt.trim());
+    // Nothing the shell happened to carry may change what a run means or
+    // where it is recorded. The key and the tuning variables stay.
+    for name in [
+        "ZORP_VERIFY",
+        "ZORP_SYSTEM",
+        "ZORP_ALLOWED_PATHS",
+        "ZORP_MAX_STEPS",
+        "ZORP_SANDBOX",
+        "ZORP_BASE_URL",
+        "ZORP_MODEL",
+        "ZORP_PROVIDER",
+    ] {
+        agent.env_remove(name);
+    }
+    agent
+        .env("ZORP_TRACE_FILE", &trace_path)
+        .env("ZORP_STATE_DB", root.path().join("state.db"))
+        .env("ZORP_SESSION_TITLES", "0");
+    let exited = wait_bounded(agent, options.timeout, cancel);
+    if cancel.load(Ordering::SeqCst) {
+        return not_run("cancelled", started);
+    }
+
+    let trace = read_trace(&std::fs::read_to_string(&trace_path).unwrap_or_default());
+    let verify_ok = trace.termination.as_deref() == Some("complete") && {
+        let mut verify = Command::new(&sh);
+        verify.arg(root.path().join("verify.sh")).current_dir(&work);
+        wait_bounded(verify, VERIFY_TIMEOUT, cancel) == Some(true)
+    };
+    let (status, reason) = grade(&trace, exited.is_none(), verify_ok);
+    RunResult {
+        task: task.id.to_string(),
+        repetition,
+        status,
+        reason,
+        steps: (trace.turns > 0).then_some(trace.turns),
+        wall_secs: started.elapsed().as_secs_f64(),
+        output_tokens: trace.output_tokens,
+        timed_ms: trace.timed_ms,
+    }
+}
+
+/// The machine, in the three facts that explain a speed and nothing that
+/// names a person: no hostname, no username, no path, no serial number.
+#[derive(Clone, Debug, Serialize)]
+pub struct Hardware {
+    pub cpu: String,
+    pub ram_gb: Option<u64>,
+    pub os: String,
+}
+
+fn command_line(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// The value after `key` and a separator on the first line that starts with
+/// it, for `/proc/cpuinfo`, `/proc/meminfo` and `/etc/os-release`.
+fn field(text: &str, key: &str) -> Option<String> {
+    let rest = text.lines().find_map(|l| l.strip_prefix(key))?;
+    let value = rest.trim_start_matches([' ', '\t', ':', '=']).trim();
+    Some(value.trim_matches('"').to_string())
+}
+
+pub fn hardware() -> Hardware {
+    let arch = std::env::consts::ARCH;
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let (cpu, ram_bytes, os) = match std::env::consts::OS {
+        "macos" => (
+            command_line("sysctl", &["-n", "machdep.cpu.brand_string"]),
+            command_line("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.parse::<u64>().ok()),
+            command_line("sw_vers", &["-productVersion"]).map(|v| format!("macOS {v}")),
+        ),
+        "linux" => (
+            field(&read("/proc/cpuinfo"), "model name"),
+            field(&read("/proc/meminfo"), "MemTotal")
+                .and_then(|s| s.trim_end_matches("kB").trim().parse::<u64>().ok())
+                .map(|kb| kb * 1024),
+            field(&read("/etc/os-release"), "PRETTY_NAME"),
+        ),
+        // ponytail: Windows reports the CPU family string and no RAM. Ask
+        // the OS properly (GlobalMemoryStatusEx) when someone runs this there.
+        _ => (std::env::var("PROCESSOR_IDENTIFIER").ok(), None, None),
+    };
+    Hardware {
+        cpu: cpu.unwrap_or_else(|| "unknown CPU".to_string()),
+        // Rounded to the nearest GiB: a machine sold as 16 GB reports a
+        // little under it.
+        ram_gb: ram_bytes.map(|b| (b + (1 << 29)) >> 30),
+        os: format!(
+            "{} ({arch})",
+            os.unwrap_or_else(|| std::env::consts::OS.to_string())
+        ),
+    }
+}
+
+/// What kind of endpoint a base URL is, without the URL: the wire format or
+/// runtime, and how far away it is. A remote host is never named.
+pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
+    let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Anything before an `@` is a username and maybe a password.
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(v6) => {
+            let (host, after) = v6.split_once(']').unwrap_or((v6, ""));
+            (host, after.strip_prefix(':'))
+        }
+        None => match host_port.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        },
+    };
+    let host = host.to_ascii_lowercase();
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    let distance =
+        if host == "localhost" || ip.is_some_and(|ip| ip.is_loopback() || ip.is_unspecified()) {
+            "loopback"
+        } else if host.ends_with(".local")
+            || matches!(ip, Some(std::net::IpAddr::V4(v4)) if v4.is_private() || v4.is_link_local())
+        {
+            "local network"
+        } else {
+            "remote"
+        };
+    // Ollama's default port, which is the one runtime worth naming: it is
+    // what `zorp-agent` talks to when nothing is configured.
+    let kind = match (port, provider) {
+        (Some("11434"), _) => "ollama",
+        (_, "anthropic") => "anthropic",
+        _ => "openai-compatible",
+    };
+    format!("{kind}, {distance}")
+}
+
+/// A model name fit to print. Local runtimes sometimes name a model by the
+/// file it was loaded from, and that path has a home directory in it, so a
+/// name that is a path is cut down to its file name. `org/model` is kept.
+pub fn model_label(model: &str) -> String {
+    let is_path = model.starts_with(['/', '~', '.'])
+        || model.contains('\\')
+        || model.as_bytes().get(1) == Some(&b':');
+    if is_path {
+        let name = model.rsplit(['/', '\\']).next().unwrap_or(model);
+        return name.to_string();
+    }
+    model.to_string()
+}
+
+/// The whole result. What is serialized is what is printed, plus the
+/// per-run numbers the block rounds.
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub zorp_version: String,
+    pub model: String,
+    pub endpoint: String,
+    pub hardware: Hardware,
+    pub sandbox: String,
+    pub max_steps: usize,
+    pub timeout_secs: u64,
+    pub repetitions: u32,
+    pub total_wall_secs: f64,
+    pub summary: Summary,
+    pub runs: Vec<RunResult>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Summary {
+    pub passed: usize,
+    /// Runs that were graded: passes and fails. Never includes `not_run`.
+    pub attempted: usize,
+    pub not_run: usize,
+    /// `None` when no reply reported usage, which is not zero tokens.
+    pub output_tokens_per_sec: Option<f64>,
+    /// Over attempted runs. `None` when there were none.
+    pub median_steps: Option<f64>,
+}
+
+pub fn summarize(runs: &[RunResult]) -> Summary {
+    let passed = runs.iter().filter(|r| r.status == Status::Pass).count();
+    let not_run = runs.iter().filter(|r| r.status == Status::NotRun).count();
+    let tokens: u64 = runs.iter().filter_map(|r| r.output_tokens).sum();
+    let timed_ms: u64 = runs.iter().map(|r| r.timed_ms).sum();
+    let mut steps: Vec<u64> = runs
+        .iter()
+        .filter(|r| r.status != Status::NotRun)
+        .filter_map(|r| r.steps)
+        .collect();
+    steps.sort_unstable();
+    let mid = steps.len() / 2;
+    Summary {
+        passed,
+        attempted: runs.len() - not_run,
+        not_run,
+        output_tokens_per_sec: (timed_ms > 0).then(|| tokens as f64 * 1000.0 / timed_ms as f64),
+        median_steps: match steps.len() {
+            0 => None,
+            n if n % 2 == 1 => Some(steps[mid] as f64),
+            _ => Some((steps[mid - 1] + steps[mid]) as f64 / 2.0),
+        },
+    }
+}
+
+fn duration_label(secs: f64) -> String {
+    let secs = secs.round() as u64;
+    if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// The block. Plain text, no colour, nothing that depends on a terminal.
+pub fn render(report: &Report) -> String {
+    let s = &report.summary;
+    let hw = &report.hardware;
+    let ram = hw
+        .ram_gb
+        .map_or("RAM unknown".to_string(), |gb| format!("{gb} GB RAM"));
+    let passed = if s.attempted == 0 {
+        "n/a (0 attempted)".to_string()
+    } else {
+        format!(
+            "{} of {} attempted ({:.0}%)",
+            s.passed,
+            s.attempted,
+            100.0 * s.passed as f64 / s.attempted as f64
+        )
+    };
+    let speed = s
+        .output_tokens_per_sec
+        .map_or("n/a (the provider reported no usage)".to_string(), |t| {
+            format!("{t:.1} output tokens/sec")
+        });
+    let steps = s.median_steps.map_or("n/a".to_string(), |m| format!("{m}"));
+    let mut out = format!(
+        "zorp tryout (zorp {})\n\
+         model     {}\n\
+         endpoint  {}\n\
+         hardware  {}, {ram}, {}\n\
+         sandbox   {}\n\
+         limits    {} steps, {}s per task, {} run(s) each\n\
+         \n\
+         passed    {passed}, {} not run\n\
+         speed     {speed}\n\
+         steps     {steps} median per task\n\
+         time      {} total\n\n",
+        report.zorp_version,
+        report.model,
+        report.endpoint,
+        hw.cpu,
+        hw.os,
+        report.sandbox,
+        report.max_steps,
+        report.timeout_secs,
+        report.repetitions,
+        s.not_run,
+        duration_label(report.total_wall_secs),
+    );
+    for run in &report.runs {
+        let status = match run.status {
+            Status::Pass => "pass",
+            Status::Fail => "fail",
+            Status::NotRun => "not run",
+        };
+        let name = if report.repetitions > 1 {
+            format!("{} #{}", run.task, run.repetition + 1)
+        } else {
+            run.task.clone()
+        };
+        let steps = run.steps.map_or(String::new(), |n| format!("{n} steps"));
+        let line = format!(
+            "  {status:<8} {name:<24} {steps:>9} {:>7.1}s  {}",
+            run.wall_secs, run.reason
+        );
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(task: &str, status: Status, reason: &'static str, steps: Option<u64>) -> RunResult {
+        RunResult {
+            task: task.to_string(),
+            repetition: 0,
+            status,
+            reason,
+            steps,
+            wall_secs: 2.0,
+            output_tokens: None,
+            timed_ms: 0,
+        }
+    }
+
+    fn report(runs: Vec<RunResult>) -> Report {
+        Report {
+            zorp_version: "9.9.9".into(),
+            model: model_label("qwen3-coder:30b"),
+            endpoint: endpoint_kind("http://localhost:11434/v1", "openai"),
+            hardware: Hardware {
+                cpu: "Apple M3 Pro".into(),
+                ram_gb: Some(36),
+                os: "macOS 15.6 (aarch64)".into(),
+            },
+            sandbox: "off".into(),
+            max_steps: 20,
+            timeout_secs: 300,
+            repetitions: 1,
+            total_wall_secs: 83.0,
+            summary: summarize(&runs),
+            runs,
+        }
+    }
+
+    #[test]
+    fn every_embedded_task_has_all_three_files() {
+        assert_eq!(TASKS.len(), 18);
+        for task in TASKS {
+            assert!(!task.prompt.trim().is_empty(), "{}", task.id);
+            assert!(!task.setup.trim().is_empty(), "{}", task.id);
+            assert!(!task.verify.trim().is_empty(), "{}", task.id);
+        }
+    }
+
+    /// The audit that picked the tasks, kept as a test so a task added later
+    /// has to pass it too: nothing that installs, escalates, reaches the
+    /// network, or names a path outside the working directory.
+    #[test]
+    fn no_embedded_script_reaches_outside_its_directory() {
+        let forbidden = [
+            // A trailing space means the command, not a file name that
+            // happens to hold the word (`docker-compose.yml` is task data).
+            "sudo ", "apt", "brew ", "pip ", "npm ", "curl ", "wget ", "docker ", "python", "gcc",
+            "$HOME", "~", "..", "/tmp", "/etc", "/usr", "/var", "rm -",
+        ];
+        for task in TASKS {
+            for script in [task.setup, task.verify] {
+                // The shebang is the one absolute path a script may carry.
+                let body: String = script
+                    .lines()
+                    .filter(|l| !l.starts_with("#!"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for word in forbidden {
+                    assert!(!body.contains(word), "{}: script has {word}", task.id);
+                }
+            }
+        }
+    }
+
+    /// Every task, with no model at all: the setup runs in an empty
+    /// directory, and the check then fails, so an agent that does nothing
+    /// cannot pass. `evidence_before_claim` was dropped for failing this.
+    #[cfg(unix)]
+    #[test]
+    fn every_task_sets_up_cleanly_and_is_not_already_done() {
+        let never = AtomicBool::new(false);
+        let sh = shell().unwrap();
+        for task in TASKS {
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let script = |name: &str, body: &str| {
+                std::fs::write(root.path().join(name), body).unwrap();
+                let mut command = Command::new(&sh);
+                command.arg(root.path().join(name)).current_dir(&work);
+                wait_bounded(command, VERIFY_TIMEOUT, &never)
+            };
+            assert_eq!(script("setup.sh", task.setup), Some(true), "{}", task.id);
+            assert_eq!(script("verify.sh", task.verify), Some(false), "{}", task.id);
+            // Nothing landed beside the working directory.
+            let beside: Vec<_> = std::fs::read_dir(root.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(beside.len(), 3, "{}: {beside:?}", task.id);
+        }
+    }
+
+    #[test]
+    fn select_takes_names_and_refuses_an_unknown_one() {
+        assert_eq!(select(&[]).unwrap().len(), TASKS.len());
+        let picked = select(&["nsbe_read_log".into(), "dbr_wrong_dir".into()]).unwrap();
+        let ids: Vec<_> = picked.iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["dbr_wrong_dir", "nsbe_read_log"]);
+        assert!(select(&["verify_ordering".into()]).is_err());
+    }
+
+    #[test]
+    fn a_trace_is_read_for_steps_tokens_and_the_ending() {
+        let text = concat!(
+            r#"{"event_type":"run.start","seq":0}"#,
+            "\n",
+            r#"{"event_type":"turn","seq":1,"tokens_used":0,"duration_ms":2000,"output_tokens":50}"#,
+            "\n",
+            r#"{"event_type":"turn","seq":2,"tokens_used":0,"duration_ms":9000}"#,
+            "\n",
+            r#"{"event_type":"termination","seq":3,"reason":"complete"}"#,
+            "\n",
+            r#"{"event_type":"tur"#,
+        );
+        assert_eq!(
+            read_trace(text),
+            Trace {
+                turns: 2,
+                // Only the reply that reported usage is timed, so a reply
+                // with no usage cannot drag the rate toward zero.
+                output_tokens: Some(50),
+                timed_ms: 2000,
+                termination: Some("complete".into()),
+            }
+        );
+        assert_eq!(read_trace(""), Trace::default());
+    }
+
+    #[test]
+    fn grading_keeps_what_did_not_happen_apart_from_what_failed() {
+        let trace = |turns, termination: Option<&str>| Trace {
+            turns,
+            termination: termination.map(str::to_string),
+            ..Trace::default()
+        };
+        let complete = trace(3, Some("complete"));
+        assert_eq!(grade(&complete, false, true), (Status::Pass, ""));
+        assert_eq!(grade(&complete, false, false).0, Status::Fail);
+        assert_eq!(
+            grade(&trace(20, Some("step_limit")), false, false),
+            (Status::Fail, "step limit")
+        );
+        assert_eq!(
+            grade(&trace(4, None), true, false),
+            (Status::Fail, "timeout")
+        );
+        // The model never answered: nothing was measured, whatever else.
+        assert_eq!(grade(&trace(0, None), true, false).0, Status::NotRun);
+        assert_eq!(
+            grade(&trace(0, Some("error")), false, false).0,
+            Status::NotRun
+        );
+        // A request that failed part way is the provider's fault, not a score.
+        assert_eq!(
+            grade(&trace(2, Some("error")), false, false).0,
+            Status::NotRun
+        );
+        assert_eq!(grade(&trace(2, None), false, false).0, Status::NotRun);
+    }
+
+    #[test]
+    fn the_summary_never_counts_a_run_that_did_not_happen() {
+        let mut fast = run("a", Status::Pass, "", Some(3));
+        fast.output_tokens = Some(300);
+        fast.timed_ms = 10_000;
+        let runs = vec![
+            fast,
+            run("b", Status::Fail, "step limit", Some(20)),
+            run("c", Status::NotRun, "setup failed", None),
+            run("d", Status::NotRun, "a model request failed", Some(9)),
+        ];
+        let s = summarize(&runs);
+        assert_eq!((s.passed, s.attempted, s.not_run), (1, 2, 2));
+        assert_eq!(s.output_tokens_per_sec, Some(30.0));
+        // 3 and 20. The nine steps of the run that errored are not in it.
+        assert_eq!(s.median_steps, Some(11.5));
+
+        let none = summarize(&runs[2..]);
+        assert_eq!(none.attempted, 0);
+        assert_eq!(none.output_tokens_per_sec, None);
+        assert_eq!(none.median_steps, None);
+    }
+
+    #[test]
+    fn the_block_reads_as_expected() {
+        let mut first = run("dbr_hidden_flag", Status::Pass, "", Some(3));
+        first.output_tokens = Some(412);
+        first.timed_ms = 10_000;
+        let text = render(&report(vec![
+            first,
+            run("dbr_typo_script", Status::Fail, "step limit", Some(20)),
+            run("vafc_update_checksum", Status::NotRun, "setup failed", None),
+        ]));
+        assert_eq!(
+            text,
+            "zorp tryout (zorp 9.9.9)\n\
+             model     qwen3-coder:30b\n\
+             endpoint  ollama, loopback\n\
+             hardware  Apple M3 Pro, 36 GB RAM, macOS 15.6 (aarch64)\n\
+             sandbox   off\n\
+             limits    20 steps, 300s per task, 1 run(s) each\n\
+             \n\
+             passed    1 of 2 attempted (50%), 1 not run\n\
+             speed     41.2 output tokens/sec\n\
+             steps     11.5 median per task\n\
+             time      1m 23s total\n\
+             \n\
+             \x20 pass     dbr_hidden_flag            3 steps     2.0s\n\
+             \x20 fail     dbr_typo_script           20 steps     2.0s  step limit\n\
+             \x20 not run  vafc_update_checksum                   2.0s  setup failed\n"
+        );
+    }
+
+    #[test]
+    fn nothing_measured_prints_as_not_available_and_never_as_zero() {
+        let text = render(&report(vec![run(
+            "dbr_hidden_flag",
+            Status::NotRun,
+            "the model did not answer",
+            None,
+        )]));
+        assert!(
+            text.contains("passed    n/a (0 attempted), 1 not run"),
+            "{text}"
+        );
+        assert!(text.contains("speed     n/a"), "{text}");
+        assert!(text.contains("steps     n/a"), "{text}");
+        assert!(!text.contains("0%"), "{text}");
+    }
+
+    #[test]
+    fn an_endpoint_is_described_and_never_quoted() {
+        let kind = |url| endpoint_kind(url, "openai");
+        assert_eq!(kind("http://localhost:11434/v1"), "ollama, loopback");
+        assert_eq!(
+            kind("http://127.0.0.1:1234/v1"),
+            "openai-compatible, loopback"
+        );
+        assert_eq!(kind("http://[::1]:8080/v1"), "openai-compatible, loopback");
+        assert_eq!(
+            kind("http://192.168.1.20:11434/v1"),
+            "ollama, local network"
+        );
+        assert_eq!(
+            kind("http://studio.local:8000"),
+            "openai-compatible, local network"
+        );
+        assert_eq!(
+            kind("https://openrouter.ai/api/v1"),
+            "openai-compatible, remote"
+        );
+        assert_eq!(
+            endpoint_kind("https://api.anthropic.com/v1", "anthropic"),
+            "anthropic, remote"
+        );
+        // A host that only starts like a loopback address is not one.
+        assert_eq!(
+            kind("https://localhost.evil.example/v1"),
+            "openai-compatible, remote"
+        );
+    }
+
+    /// The block and the JSON, fed the worst inputs a configuration can
+    /// hold: credentials in the URL, a private hostname, and a model named
+    /// by a file under somebody's home directory.
+    #[test]
+    fn hostile_inputs_leave_no_host_user_key_or_path_behind() {
+        let mut r = report(vec![run("dbr_hidden_flag", Status::Pass, "", Some(2))]);
+        r.endpoint = endpoint_kind(
+            "https://alice:sk-secret-123@gpu.corp.example.com:8443/v1?key=sk-secret-123",
+            "openai",
+        );
+        r.model = model_label("/Users/alice/models/qwen3-coder-q4.gguf");
+        let json = serde_json::to_string_pretty(&r).unwrap();
+        for text in [render(&r), json] {
+            for secret in [
+                "alice",
+                "sk-secret",
+                "corp.example",
+                "gpu",
+                "8443",
+                "/Users",
+                "https",
+            ] {
+                assert!(!text.contains(secret), "{secret} leaked into:\n{text}");
+            }
+            assert!(text.contains("qwen3-coder-q4.gguf"));
+            assert!(text.contains("openai-compatible, remote"));
+        }
+        assert_eq!(model_label(r"C:\Users\alice\m\phi.gguf"), "phi.gguf");
+        assert_eq!(model_label("~/models/phi.gguf"), "phi.gguf");
+        assert_eq!(
+            model_label("qwen/qwen3-coder:free"),
+            "qwen/qwen3-coder:free"
+        );
+    }
+
+    /// The real probe, on whatever machine runs the tests: it must say
+    /// something, and nothing in it may name this machine or its user.
+    #[test]
+    fn this_machine_is_described_without_naming_it_or_its_user() {
+        let hw = hardware();
+        let text = serde_json::to_string(&hw).unwrap();
+        assert!(!hw.cpu.is_empty() && !hw.os.is_empty());
+        let host = command_line("hostname", &[]).unwrap_or_default();
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        for private in [host, user, home] {
+            // A one or two letter name would match by accident.
+            if private.len() > 2 {
+                assert!(!text.contains(&private), "{private} is in {text}");
+            }
+        }
+    }
+}

@@ -387,6 +387,33 @@ enum Command {
     /// usable in a script and safe to paste into a bug report: no key, no
     /// token and no manifest contents are printed.
     Doctor,
+    /// Find out whether the configured model can drive this agent.
+    ///
+    /// Runs a few small tasks with the real agent, each in a fresh temporary
+    /// directory, no Docker, and prints one block that is safe to paste:
+    /// pass rate, speed and hardware, with no URL, key, hostname or path.
+    /// A task that could not run is reported as not run, never as a fail.
+    /// The same result is written as JSON. Uses --model, --base-url,
+    /// --provider, --flavor, --max-steps (20) and --sandbox like a plain
+    /// run. Commands the model writes run on this machine, auto-approved.
+    Tryout {
+        /// Only these tasks, comma separated. --list shows the names.
+        #[arg(long, value_delimiter = ',')]
+        tasks: Vec<String>,
+        /// Print the task names and exit.
+        #[arg(long)]
+        list: bool,
+        /// How many times to run each task.
+        #[arg(long, default_value_t = 1)]
+        reps: u32,
+        /// Seconds one run of one task may take before it is killed.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Where to write the JSON result. Defaults to a dated file in the
+        /// `tryout` directory beside the session store.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Say what zorp keeps on this machine, and clear part of it.
     ///
     /// With no flag it lists the files and their sizes and changes nothing.
@@ -536,6 +563,13 @@ fn main() {
         Some(Command::Projects { action }) => projects(action),
         Some(Command::Dreams { action }) => dreams(action),
         Some(Command::Doctor) => doctor(&overrides),
+        Some(Command::Tryout {
+            tasks,
+            list,
+            reps,
+            timeout,
+            out,
+        }) => tryout(&tasks, list, reps, timeout, out, &overrides),
         Some(Command::Data {
             clear_conversations,
             clear_index,
@@ -1953,6 +1987,121 @@ fn doctor(overrides: &Overrides) {
         println!("{line}");
     }
     if !report.healthy() {
+        std::process::exit(1);
+    }
+}
+
+/// `zorp-agent tryout`. The rules are in `zorp_agent::tryout`; this resolves
+/// the configuration the way a plain run does, runs the tasks one at a time,
+/// and prints.
+fn tryout(
+    names: &[String],
+    list: bool,
+    reps: u32,
+    timeout: u64,
+    out: Option<PathBuf>,
+    overrides: &Overrides,
+) {
+    use zorp_agent::tryout::{self, Status};
+
+    if list {
+        for task in tryout::TASKS {
+            println!("{}", task.id);
+        }
+        return;
+    }
+    let fail = |message: String| -> ! {
+        eprintln!("zorp-agent: {message}");
+        std::process::exit(2);
+    };
+    let tasks = tryout::select(names).unwrap_or_else(|e| fail(e));
+    let (user_flavor, project_flavor) = resolve_flavor(overrides);
+    let merged = user_flavor.merge(project_flavor);
+    let (base_url, model) = resolve_host_and_model_quietly(overrides, &merged);
+    if model.is_empty() {
+        fail("no model set. Use --model, ZORP_MODEL, or `zorp-agent config set model`.".into());
+    }
+    let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| fail(e.to_string()));
+    // Sandboxed when it can be, and the block says which it was. A mode
+    // somebody asked for is passed on as asked, so a missing `srt` refuses
+    // there rather than running unsandboxed here.
+    let sandbox = match &overrides.sandbox {
+        Some(mode) => mode.clone(),
+        None if zorp_agent::srt::detect().usable() => "workspace".to_string(),
+        None => "off".to_string(),
+    };
+    let options = tryout::Options {
+        base_url: base_url.clone(),
+        model: model.clone(),
+        provider: provider.name(),
+        flavor: overrides.flavor.clone(),
+        sandbox: sandbox.clone(),
+        max_steps: overrides.max_steps.unwrap_or(20),
+        timeout: std::time::Duration::from_secs(timeout),
+    };
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|e| fail(format!("cannot find this program to run it again: {e}")));
+    let cancel = install_cancel();
+
+    let started = std::time::Instant::now();
+    let total = tasks.len() * reps as usize;
+    let mut runs = Vec::new();
+    'all: for task in &tasks {
+        for repetition in 0..reps {
+            eprint!("[{}/{total}] {} ... ", runs.len() + 1, task.id);
+            let run = tryout::run_one(&exe, task, repetition, &options, &cancel);
+            eprintln!(
+                "{} {}",
+                match run.status {
+                    Status::Pass => "pass",
+                    Status::Fail => "fail",
+                    Status::NotRun => "not run",
+                },
+                run.reason
+            );
+            runs.push(run);
+            if cancel.load(Ordering::SeqCst) {
+                break 'all;
+            }
+        }
+    }
+    let report = tryout::Report {
+        zorp_version: env!("CARGO_PKG_VERSION").to_string(),
+        model: tryout::model_label(&model),
+        endpoint: tryout::endpoint_kind(&base_url, provider.name()),
+        hardware: tryout::hardware(),
+        sandbox,
+        max_steps: options.max_steps,
+        timeout_secs: timeout,
+        repetitions: reps,
+        total_wall_secs: started.elapsed().as_secs_f64(),
+        summary: tryout::summarize(&runs),
+        runs,
+    };
+    println!("{}", tryout::render(&report));
+
+    // Outside the block, because the path has a home directory in it.
+    let path = out.unwrap_or_else(|| {
+        Store::default_path().with_file_name("tryout").join(format!(
+            "{}.json",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        ))
+    });
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+            std::fs::write(&path, json + "\n")
+        });
+    match written {
+        Ok(()) => eprintln!("Full result: {}", path.display()),
+        Err(e) => eprintln!("zorp-agent: could not write {}: {e}", path.display()),
+    }
+    if report.summary.attempted == 0 {
+        eprintln!(
+            "Nothing could be run. `zorp-agent doctor` says whether the model endpoint answers."
+        );
         std::process::exit(1);
     }
 }

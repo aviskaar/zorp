@@ -1209,6 +1209,27 @@ resulting artifact, deliver it in the right form.
   `zorp-search` each build and bound their own. A feature that is off is
   reported and never counted as a failure, or every default build would exit
   non-zero.
+- `zorp-agent tryout` (`zorp-agent/src/tryout.rs`, ADR 0161,
+  `docs/tryout.md`) answers "can the model on this machine drive this
+  agent" for an installed user: eighteen of `compat-pilot`'s tasks, compiled
+  in with `include_str!`, each run by the binary spawning itself in a fresh
+  temporary directory with no Docker, then one paste-able block and a JSON
+  file. It is not `zorp-eval bench` and shares no code with `zorp-eval`,
+  which does not ship. Four things are not negotiable. A measurement that
+  did not happen is not a zero: a failed setup, a model that never answered
+  and a failed request are `not run`, counted beside the attempted runs,
+  and a rate with nothing under it reads n/a. The parent grades: the child
+  runs `--no-verify`, the check and the trace sit beside the working
+  directory and never in it, and a pass needs the trace to end `complete`
+  and the check to exit zero. The block is safe to paste: reasons come from
+  a fixed list, provider error text is never copied, the endpoint is
+  described and never quoted, and tests grep the output for the address, the
+  key and the home directory. And a task ships only if its scripts need
+  nothing but a POSIX shell and stay in their directory; two tests in
+  `tryout.rs` hold the list to that, so a task added later has to pass them.
+  The child gets its own `ZORP_STATE_DB`, so a tryout never reaches the
+  conversation store. Run `cargo test -p zorp-agent --lib tryout` and
+  `cargo test -p zorp-agent --test tryout_cli` whenever it changes.
 - The terminal is line oriented and stays that way. No alternate screen, no
   panes, no `ratatui`: a full screen mode would cost piping, scrollback,
   selection and screen reader support, and every win it was supposed to buy

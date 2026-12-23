@@ -58,6 +58,7 @@ pub mod systemone;
 pub mod title;
 mod tools;
 mod trust;
+pub mod tryout;
 #[cfg(feature = "research")]
 pub mod validate;
 mod verify;
