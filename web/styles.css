@@ -5995,3 +5995,82 @@ html.desktop .app[data-sidebar="collapsed"] .topbar {
   font-size: 0.8rem;
   margin-left: 8px;
 }
+
+/* "Test this model" (web/src/tryout.ts). The state of a task is its first
+   word; the colour only repeats it. */
+.tryout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.tryout-heading {
+  margin: 0;
+  font-size: 13px;
+}
+
+.tryout-estimate {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.tryout-full {
+  font-size: 12px;
+}
+
+.tryout-tasks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.tryout-task {
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.tryout-task[data-state="pass"] .tryout-task-state {
+  color: var(--ok);
+}
+
+.tryout-task[data-state="fail"] .tryout-task-state {
+  color: var(--danger);
+}
+
+.tryout-task-detail,
+.tryout-task[data-state="waiting"],
+.tryout-task[data-state="not_run"] .tryout-task-state {
+  color: var(--text-dim);
+}
+
+.tryout-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-inset);
+  font-size: 12px;
+}
+
+.tryout-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 10px;
+}
+
+.tryout-facts dt {
+  color: var(--text-dim);
+}
+
+.tryout-facts dd {
+  margin: 0;
+}
+
+.tryout-copy-said {
+  margin-left: 8px;
+}

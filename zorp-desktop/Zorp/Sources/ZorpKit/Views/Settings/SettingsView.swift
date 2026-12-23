@@ -452,6 +452,10 @@ struct ModelSettingsView: View {
                     .disabled(busy || baseURL.isEmpty || model.isEmpty)
                     .keyboardShortcut(.return, modifiers: [.command])
             }
+
+            if app.settings?.configured == true {
+                TryoutSection(client: app.client)
+            }
         }
         .task {
             guard !loaded else { return }

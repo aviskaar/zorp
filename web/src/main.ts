@@ -116,6 +116,7 @@ import {
 import { coerceHits, renderNotice, renderResults, summarize } from "./conversation-search";
 import { coerceCitations, renderMemoryNote } from "./memory-note";
 import { DreamsView } from "./dreams";
+import { TryoutView, type TryoutDeps } from "./tryout";
 import { callLine, settleLine, startedLine, stateForStatus, toolLine } from "./activity-line";
 import { activityGroup as newActivityGroup, type ActivityGroup } from "./activity-group";
 import { approvalCard, type ApprovalOutcome } from "./approval-card";
@@ -173,6 +174,10 @@ import {
   stopTurn,
   streamEvents,
   testConnection,
+  fetchTryout,
+  startTryout,
+  cancelTryout,
+  watchTryout,
   artifactUrl,
   listArtifacts,
   readArtifact,
@@ -418,6 +423,31 @@ const zorpView = new ZorpModeView(document, dom.transcript, {
   stopAfter: () => void endAfterAttempt(),
   refresh: () => void showZorpLedger(),
 });
+/**
+ * "Test this model", under the model form and on the last step of setup.
+ * Both are clients of the one run the server allows (ADR 0168).
+ */
+const tryoutDeps: TryoutDeps = {
+  fetch: fetchTryout,
+  start: startTryout,
+  cancel: cancelTryout,
+  watch: watchTryout,
+  copy: (text) =>
+    navigator.clipboard
+      ? navigator.clipboard.writeText(text)
+      : Promise.reject(new Error("this browser offers no clipboard here")),
+};
+const settingsTryout = new TryoutView(
+  document,
+  document.getElementById("settings-tryout") as HTMLElement,
+  tryoutDeps,
+);
+const onboardTryout = new TryoutView(
+  document,
+  document.getElementById("onboard-tryout") as HTMLElement,
+  tryoutDeps,
+);
+
 /**
  * The "While you were away" card. One per page; it reads the local store and
  * opens a cited conversation the same way the recall results do.
@@ -3698,6 +3728,7 @@ async function openSettings(section?: string): Promise<void> {
   setSettingsResult("", null);
   await loadSettingsIntoForm();
   void refreshModelOptions();
+  void settingsTryout.refresh();
   await settingsPaneView.refresh(sessionId);
   if (section) {
     settingsPaneView.scrollTo(section);
@@ -4681,6 +4712,8 @@ async function checkOnboarding(settings: Settings): Promise<void> {
     const result = await testConnection();
     if (result.ok) {
       setOnboardResult(dom.onboardDoneResult, "It answered. You are set up.", "ok");
+      // Answering is not the same as driving the agent, so offer the test.
+      void onboardTryout.refresh();
       return;
     }
     setOnboardResult(

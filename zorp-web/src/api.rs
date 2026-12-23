@@ -206,6 +206,10 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/settings/models", get(list_models).post(list_models))
         .route("/api/settings/test", post(test_connection))
+        .route("/api/tryout", get(crate::tryout::status))
+        .route("/api/tryout/start", post(crate::tryout::start))
+        .route("/api/tryout/cancel", post(crate::tryout::cancel))
+        .route("/api/tryout/events", get(crate::tryout::events))
         .route("/api/workspace", get(get_workspace).put(put_workspace))
         .route("/api/workspace/browse", get(browse_workspace))
         // Code Intelligence (#362, ADR 0154). Registered in every build and

@@ -205,6 +205,31 @@ pub fn grade(trace: &Trace, timed_out: bool, verify_ok: bool) -> (Status, &'stat
     }
 }
 
+/// A short first look: one task from each family, about a quarter of the
+/// catalogue. The browser's "Test this model" button runs these unless the
+/// person asks for all of them, and labels the result with the count so a
+/// quick run is not read as a full one.
+pub const QUICK: &[&str] = &[
+    "dbr_wrong_dir",
+    "ibm_append_config",
+    "lms_css_only",
+    "nsbe_read_log",
+    "vafc_build_output",
+];
+
+/// The sandbox a tryout uses when nobody chose one: `workspace` when `srt`
+/// can run, `off` otherwise. A mode somebody asked for is passed on as
+/// asked, so a missing `srt` refuses there rather than running unsandboxed.
+pub fn sandbox_for(asked: Option<String>) -> String {
+    asked.unwrap_or_else(|| {
+        if crate::srt::detect().usable() {
+            "workspace".to_string()
+        } else {
+            "off".to_string()
+        }
+    })
+}
+
 /// What every run in a tryout shares.
 pub struct Options {
     pub base_url: String,
@@ -215,6 +240,11 @@ pub struct Options {
     pub sandbox: String,
     pub max_steps: usize,
     pub timeout: Duration,
+    /// A key held in memory rather than in the environment, which is where
+    /// the browser keeps one a person typed. It reaches the child as
+    /// `ZORP_API_KEY` and never as an argument. `None` leaves the child with
+    /// whatever this process inherited.
+    pub api_key: Option<String>,
 }
 
 /// How long the check gets. It is ours and takes milliseconds, but it runs
@@ -326,6 +356,9 @@ pub fn run_one(
         // A build with `recall` feeds a finished turn to the search index.
         .env("ZORP_RECALL_DB", root.path().join("recall.db"))
         .env("ZORP_SESSION_TITLES", "0");
+    if let Some(key) = &options.api_key {
+        agent.env("ZORP_API_KEY", key);
+    }
     let exited = wait_bounded(agent, options.timeout, cancel);
     if cancel.load(Ordering::SeqCst) {
         return not_run("cancelled", started);
@@ -517,6 +550,62 @@ pub fn summarize(runs: &[RunResult]) -> Summary {
     }
 }
 
+/// Where a tryout has got to, for whoever is watching it.
+pub enum Progress<'a> {
+    /// `index` counts from zero over `total` runs.
+    Started {
+        index: usize,
+        total: usize,
+        task: &'a str,
+    },
+    Finished(&'a RunResult),
+}
+
+/// The whole tryout: every task `reps` times, one at a time, then the
+/// report. This is the one loop, and the CLI and the browser both call it.
+/// A raised `cancel` kills the run in progress and stops; the tasks never
+/// reached are absent from the report rather than listed as anything.
+pub fn run_all(
+    exe: &Path,
+    tasks: &[&Task],
+    reps: u32,
+    options: &Options,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(Progress),
+) -> Report {
+    let started = Instant::now();
+    let total = tasks.len() * reps as usize;
+    let mut runs = Vec::new();
+    'all: for task in tasks {
+        for repetition in 0..reps {
+            on_progress(Progress::Started {
+                index: runs.len(),
+                total,
+                task: task.id,
+            });
+            let run = run_one(exe, task, repetition, options, cancel);
+            on_progress(Progress::Finished(&run));
+            runs.push(run);
+            if cancel.load(Ordering::SeqCst) {
+                break 'all;
+            }
+        }
+    }
+    Report {
+        zorp_version: env!("CARGO_PKG_VERSION").to_string(),
+        model: model_label(&options.model),
+        endpoint: endpoint_kind(&options.base_url, options.provider),
+        hardware: hardware(),
+        sandbox: options.sandbox.clone(),
+        max_steps: options.max_steps,
+        timeout_secs: options.timeout.as_secs(),
+        repetitions: reps,
+        total_wall_secs: started.elapsed().as_secs_f64(),
+        summary: summarize(&runs),
+        runs,
+    }
+}
+
 fn duration_label(secs: f64) -> String {
     let secs = secs.round() as u64;
     if secs >= 60 {
@@ -630,6 +719,13 @@ mod tests {
             summary: summarize(&runs),
             runs,
         }
+    }
+
+    #[test]
+    fn the_quick_subset_names_real_tasks() {
+        let names: Vec<String> = QUICK.iter().map(|n| n.to_string()).collect();
+        assert_eq!(select(&names).unwrap().len(), QUICK.len());
+        assert!(QUICK.len() < TASKS.len());
     }
 
     #[test]

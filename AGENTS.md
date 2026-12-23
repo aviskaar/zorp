@@ -1236,7 +1236,11 @@ resulting artifact, deliver it in the right form.
   `tryout.rs` hold the list to that, so a task added later has to pass them.
   The child gets its own `ZORP_STATE_DB`, so a tryout never reaches the
   conversation store. Run `cargo test -p zorp-agent --lib tryout` and
-  `cargo test -p zorp-agent --test tryout_cli` whenever it changes.
+  `cargo test -p zorp-agent --test tryout_cli` whenever it changes. The
+  "Test this model" button (ADR 0168, `zorp-web/src/tryout.rs`,
+  `web/src/tryout.ts`, the Mac app's `TryoutSection`) runs the same
+  `tryout::run_all` at `/api/tryout`; also run `cargo test -p zorp-web
+  --test tryout`.
 - `zorp --init` looks for a local model server first (`src/detect.rs`,
   ADR 0163): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,
   llama.cpp and oMLX for `/v1/models`, lists what answered, and offers that
