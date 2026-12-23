@@ -49,12 +49,12 @@ memory = ["zorp-agent/memory", "recall"]
 # Browser voice transcription through a local Qwen3-ASR runtime. The route
 # shape exists without this feature and explains that it is off.
 voice = ["dep:zorp-voice"]
-# Code Intelligence (#358, ADR 0154): index the workspace's Rust and Python
-# with tree-sitter and answer callers, callees, importers and impact. Off by
-# default because it reads the whole workspace into a second database, which
-# an ordinary chat server has no reason to do. Nothing in it writes to the
-# workspace or runs anything from it. The `/api/code` routes exist either way
-# and answer 501 without it.
+# Code Intelligence (#358, ADR 0154): index the workspace's Rust, Python,
+# TypeScript and JavaScript with tree-sitter and answer callers, callees,
+# importers and impact. Off by default because it reads the whole workspace
+# into a second database, which an ordinary chat server has no reason to do.
+# Nothing in it writes to the workspace or runs anything from it. The
+# `/api/code` routes exist either way and answer 501 without it.
 code = ["zorp-agent/code", "dep:zorp-code-intel", "dep:zorp-code-search", "dep:zorp-loopback"]
 
 [dependencies]

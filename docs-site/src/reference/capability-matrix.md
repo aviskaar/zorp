@@ -96,9 +96,10 @@ running on your machine.
 ## Check your own copy
 
 - **A CLI install**: run `zorp-agent doctor`. The `features` line names
-  what that binary was built with. It lists `otel`, `mcp`, `search`,
-  `research`, `clipboard` and `systemone` only, so it stays silent about
-  `recall`, `memory`, `code` and `ensemble` even when they are on.
+  what that binary was built with. In v0.9.0 and earlier it lists `otel`,
+  `mcp`, `search`, `research`, `clipboard` and `systemone` only, so it
+  stays silent about `recall`, `memory`, `code` and `ensemble` even when
+  they are on. Builds after v0.9.0 list every feature.
 - **The Mac app**: open Settings, then Doctor.
 - **Any release**: each build has a `*.features.json` asset beside it on
   the [release page](https://github.com/aviskaar/zorp/releases/tag/v0.9.0),
@@ -106,44 +107,16 @@ running on your machine.
 
 ## Where the sources disagree
 
-These were found while filling in the tables. The tables follow the code
-and the release assets.
+One disagreement found while filling in the tables is still open. The
+tables follow the code and the release assets.
 
-- **The README says the research capabilities "need a source build".**
-  That holds for the four commands. The Mac app is built with `research`
-  and calls the investigate routes, so investigate from the chat window is
-  in the DMG.
-- **The README lists fine-tuning as planned**, in "Everything in the
-  stack", in the stack table and as an unchecked roadmap item. The v0.9.0
-  release notes say fine-tuning shipped behind `train`, and the Mac app
-  has a Fine-tune screen in RL Studio.
-- **The v0.9.0 release notes disagree with themselves.** The v0.9.0
-  section says RL Studio in the Mac app has fine-tuning. The older
+- **The published v0.9.0 release notes disagree with themselves.** The
+  v0.9.0 section says RL Studio in the Mac app has fine-tuning. The older
   "since v0.7.1" section, still in the same notes, says the Mac app "has
   no read-aloud or fine-tuning screens yet". The Swift code has the
-  fine-tuning screen and no read-aloud one.
-- **The README stack table says the harness has MCP "in one CLI".**
-  `mcp` is not a default feature, so the `zorp-agent` in the archives has
-  no `--mcp` flag.
-- **The Mac app's manifest comment says it "ships every capability the
-  browser build can have".** It does not turn on `code`.
-- **The `code` feature comment in `zorp-web/Cargo.toml` says it indexes
-  "Rust and Python".** `zorp-code-intel/Cargo.toml` also carries the
-  TypeScript and JavaScript grammars.
-- **`CLAUDE.md` says the Mac app asks the person to install `srt`.** No
-  mention of `srt` or a sandbox mode was found in the app's Swift sources.
-  It also says the Mac app's RL Studio routes are a follow-up, and the
-  Swift sources have them.
-- **`doctor`'s feature list is incomplete.** A comment in
-  `zorp-agent/src/doctor.rs` says it has one line per feature in
-  `zorp-agent/Cargo.toml`. It leaves out `recall`, `memory`, `code` and
-  `ensemble`.
-- **The README on `main` tells people who used `install.sh` to run
-  `zorp-agent tryout`.** The v0.9.0 archives that script installs do not
-  have that command yet.
-- **[The web UI](../web-ui.md) page lists five optional features** and
-  leaves out `train` and `code`. It names Tavily as the search provider.
-  The README names Tavily or SearXNG, and the code reads both.
+  fine-tuning screen and no read-aloud one. The template in
+  `.github/workflows/release.yml` is corrected for the next release. The
+  text already published on the v0.9.0 release page is not.
 
 ## How this was checked
 

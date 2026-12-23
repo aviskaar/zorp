@@ -868,7 +868,8 @@ resulting artifact, deliver it in the right form.
   routes `/api/dev/worklog*`, `/api/dev/dataset/preview` and
   `/api/dev/finetune/start` are behind the same `train` feature, the
   per-answer feedback controls are gated on the `rl_studio` capability, and
-  no tool reaches any of it. The Mac app's RL Studio routes are a follow-up.
+  no tool reaches any of it. The Mac app calls the work log and
+  `finetune/start` routes. It does not call `dataset/preview`.
   Fine-tune execution needs Apple Silicon, so its Rust plumbing is tested at
   the manifest level and the run itself is verified on Metal. Run `cargo test
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
@@ -1050,7 +1051,7 @@ resulting artifact, deliver it in the right form.
   report it by running the real binaries. And the network is denied by default
   so the agent cannot reach zorp-web's loopback from the sandbox (ADR 0053),
   which `build` keeps true by allowing only the named registries. The DMG does
-  not bundle `srt`; the Mac app asks the person to install it. See
+  not bundle `srt`, and the Mac app has no control for the sandbox mode. See
   `docs/DECISIONS.md` (2026-10-27).
 - `zorp::http_agent` is the one HTTP agent for model traffic and the one
   place timeouts are set: 30 seconds to connect, `ZORP_HTTP_TIMEOUT_SECS`

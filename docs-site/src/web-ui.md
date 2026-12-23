@@ -43,11 +43,13 @@ opted into on its own:
 
 | Feature | Flag | What it adds |
 |---|---|---|
-| Web search | `--features search` | The `web_search` built-in tool (Tavily), the only built-in that touches the network |
+| Web search | `--features search` | The `web_search` built-in tool (Tavily, or your own SearXNG), the only built-in that touches the network |
 | Conversation search | `--features recall` | Semantic search over your own conversations, embedded by a local Ollama model |
 | Memory | `--features memory` | Recall quoted into a live turn, per message, opt-in per message |
 | Voice | `--features voice` | Local Qwen3-ASR transcription into the composer |
 | Research | `--features research` | The investigate endpoint and the aryabhatta ledger reader |
+| RL Studio | `--features train` | Pretraining and fine-tuning on this machine through MLX. Needs Apple Silicon |
+| Code Intelligence | `--features code` | An index of the workspace's code that answers callers, callees and impact, and code search |
 
 The recall, memory, and voice features share one rule: your data goes to
 a loopback address or it goes nowhere. There is no remote provider and

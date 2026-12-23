@@ -331,19 +331,18 @@ jobs:
               `phonon` model) is behind the `voice` feature. **RL Studio** is
               Developer Mode renamed; its pretraining already shipped in
               v0.7.1, and new in this release are its fine-tuning and feedback
-              loop, behind the `train` feature. To use either capability
-              today, build from source and open the browser UI:
+              loop, behind the `train` feature. To use either capability in
+              the browser UI, build from source:
               `cargo build -p zorp-web --features voice` or `--features train`
-              (the features live on `zorp-web`, not the root package). Neither
-              is usable from a download yet: the prebuilt tarballs build with
-              default features, so their bundled browser UI reports both as
-              off; and while the macOS `Zorp.dmg` compiles both features into
-              its in-process server, its native app has no read-aloud or
-              fine-tuning screens yet and does not serve the browser UI, so it
-              surfaces only voice input and pretraining (both of which predate
-              this release). The Mac app screens for speech output and
-              fine-tuning are tracked follow-ups. Speech needs a local Ollama
-              runtime at run time; fine-tuning needs Apple Silicon (MLX).
+              (the features live on `zorp-web`, not the root package). The
+              prebuilt tarballs build with default features, so their bundled
+              browser UI reports both as off. The macOS `Zorp.dmg` compiles
+              both features into its in-process server, and its RL Studio has
+              the fine-tuning screen. It has no read-aloud control yet and
+              does not serve the browser UI, so speech output is not usable
+              from a download. The Mac app control for speech output is a
+              tracked follow-up. Speech needs a local Ollama runtime at run
+              time; fine-tuning needs Apple Silicon (MLX).
 
             Also new since v0.7.1, in every build unless noted:
 

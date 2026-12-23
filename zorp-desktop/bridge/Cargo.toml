@@ -9,7 +9,7 @@ license = "MIT"
 name = "zorp_desktop_bridge"
 crate-type = ["staticlib", "rlib"]
 
-# The desktop app ships every capability the browser build can have, so a
+# The desktop app ships every `zorp-web` feature except `code`, so a
 # person who downloads the DMG gets the bolt, voice, conversation search
 # and memory, web search and Developer Mode without building anything.
 # Each still reports itself at /api/capabilities and its own status route,
