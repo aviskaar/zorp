@@ -216,6 +216,12 @@ class ZorpAgent(BaseInstalledAgent):
         env["ZORP_RETRY_ATTEMPTS"] = "20"
         env["ZORP_RETRY_BUDGET_SECS"] = "300"
 
+        # The session store holds the whole trace: every message, the
+        # model's reasoning, each tool call and its full result. Inside the
+        # container it is deleted with the trial, so put it beside
+        # zorp-agent.txt where Harbor copies it back.
+        env["ZORP_STATE_DB"] = f"{self.environment_logs_dir}/sessions.db"
+
         if self._roster():
             env["ZORP_ENSEMBLE"] = REMOTE_ROSTER
             # Reviewer transcripts and ensemble.json land beside

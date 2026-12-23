@@ -126,6 +126,12 @@ zero, not an exception. Per trial output lands under
 `agent/zorp-agent.txt` holding what the agent printed. `harbor view jobs`
 opens a browser over the lot.
 
+Each trial also keeps `agent/sessions.db`, Zorp's session store for the
+run: every message, the model's reasoning, each tool call and its full
+result. The adapter points `ZORP_STATE_DB` there, because the container's
+own copy is deleted with the trial. Read it with
+`sqlite3 agent/sessions.db 'select role, reasoning_content, content from messages'`.
+
 ## Approval, and what `--yes` does not wave through
 
 The adapter runs `zorp-agent --yes`. Without it a container has no terminal

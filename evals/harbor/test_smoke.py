@@ -94,6 +94,15 @@ class TestZorpAgentAdapter(unittest.TestCase):
         command = agent.exec_as_agent.call_args.kwargs["command"]
         self.assertNotIn("working directory", command)
 
+    def test_the_session_store_is_kept_with_the_trial_logs(self):
+        # The trace, reasoning included, lives in sessions.db. In the
+        # container it dies with the trial; in the logs dir Harbor keeps it.
+        agent = self.agent("openai/m")
+        self.assertEqual(
+            agent._zorp_env()["ZORP_STATE_DB"],
+            f"{agent.environment_logs_dir}/sessions.db",
+        )
+
     def test_binary_path_follows_the_container_architecture(self):
         with patch.dict(os.environ, {}, clear=True):
             path = self.agent()._host_binary("amd64")
