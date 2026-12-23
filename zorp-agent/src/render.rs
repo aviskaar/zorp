@@ -891,6 +891,22 @@ mod tests {
         assert_eq!(capture.contents(), "\r⠋ Brewing…\r\x1b[2Kready\n");
     }
 
+    /// The chat renderer shows the reason the same way the one-shot one does.
+    #[test]
+    fn the_spinner_renderer_shows_a_refusal_reason_under_the_tool_line() {
+        let capture = Capture::new();
+        let mut renderer =
+            SpinnerRenderer::new(capture.clone(), false, vec!["Brewing".to_string()]);
+
+        renderer.tool("write_file", "denied");
+        renderer.tool_refused("approval required");
+
+        assert_eq!(
+            capture.contents(),
+            "● write_file  denied\n  approval required\n"
+        );
+    }
+
     #[test]
     fn enabled_spinner_keeps_one_verb_for_the_whole_model_wait() {
         let capture = Capture::new();
