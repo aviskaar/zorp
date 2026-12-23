@@ -10,6 +10,7 @@ prints one block you can paste anywhere:
 ```text
 zorp tryout (zorp 0.9.0)
 model     qwen3-coder:30b
+weights   Q4_K_M, 30.5B (from ollama)
 endpoint  ollama, loopback
 hardware  Apple M3 Pro, 36 GB RAM, macOS 15.6 (aarch64)
 sandbox   off (shell limited to the task directory by a text check)
@@ -55,6 +56,12 @@ carried into the task runs. `zorp-agent config` shows what is set.
   never counted as fails, and the pass rate is over attempted tasks only. If
   nothing could be attempted, the rate reads n/a and the exit code is 1; run
   `zorp-agent doctor` to see whether the endpoint answers.
+- **weights**: the quantization and the parameter count, and where that
+  came from. `from ollama` is what the Ollama on this machine states for
+  exactly that model. `from name` was read off the model name (`q4_K_M`,
+  `4bit`, `30b`) and is only as good as the name. `unknown` means nobody
+  said: a default quantization is never assumed. One model name at two
+  quantizations is two different results, so compare this line first.
 - **speed**: output tokens over the time the model took, counting only
   replies whose usage the provider reported. It reads n/a when none did. The
   time includes reading the prompt, so it is lower than a raw generation rate.
@@ -77,11 +84,18 @@ before or after `tryout`.
 
 ## What is safe to share
 
-The block has the model name, the kind of endpoint, the CPU model, RAM and OS
-version. It has no URL, no API key, no hostname, no username and no path. A
+The block has the model name, its quantization and size, the kind of
+endpoint, the CPU model, RAM and OS version. It has no URL, no API key, no hostname, no username and no path. A
 remote endpoint reads `openai-compatible, remote` and its host is not named.
 A model that is named by a file path is cut down to the file name. The JSON
 file holds the same fields plus per-run numbers.
+
+To fill in the weights line, `tryout` makes one request after the tasks
+finish, and only when the endpoint is plain HTTP on this machine
+(`localhost` or `127.0.0.1`): a GET of `/api/tags` on that port, with no API
+key, no redirect and 800 ms to answer. No other machine is ever asked. If it
+fails, or the server is not Ollama, the name is used and the run is not
+affected.
 
 The path of the JSON file is printed after the block, on stderr, because it
 contains your home directory.

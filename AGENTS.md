@@ -1239,7 +1239,10 @@ resulting artifact, deliver it in the right form.
   `--confined`, which asks nobody and allows a shell command only when
   `Policy::confined_to` passes its text (an allowlist of programs, no path
   out of the directory, and only scripts the setup wrote). That is a text
-  check and not a sandbox, and the block's `sandbox` line says so. Run `cargo test -p zorp-agent --lib tryout` and
+  check and not a sandbox, and the block's `sandbox` line says so. The
+  `weights` line is what a loopback Ollama states for that exact model, or
+  a suffix read off the name and marked `from name`, or `unknown`, never a
+  guess. Run `cargo test -p zorp-agent --lib tryout` and
   `cargo test -p zorp-agent --test tryout_cli` whenever it changes.
 - `zorp --init` looks for a local model server first (`src/detect.rs`,
   ADR 0163): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,

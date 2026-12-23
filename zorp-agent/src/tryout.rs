@@ -234,15 +234,13 @@ pub fn timeout_reason(trace: &Trace, timeout: Duration) -> String {
     if recent.len() >= 4 && distinct.len() <= 2 {
         return "timeout (repeating)".to_string();
     }
-    let rate = match trace.output_tokens {
-        Some(tokens) if trace.timed_ms > 0 => {
-            format!(
-                ", {:.1} tokens/sec",
-                tokens as f64 * 1000.0 / trace.timed_ms as f64
-            )
-        }
-        _ => String::new(),
-    };
+    // Floored at a millisecond, as the summary's rate is.
+    let rate = trace.output_tokens.map_or(String::new(), |tokens| {
+        format!(
+            ", {:.1} tokens/sec",
+            tokens as f64 * 1000.0 / trace.timed_ms.max(1) as f64
+        )
+    });
     format!(
         "timeout (slow: {} steps in {}s{rate})",
         trace.turns,
@@ -474,9 +472,8 @@ pub fn hardware() -> Hardware {
     }
 }
 
-/// What kind of endpoint a base URL is, without the URL: the wire format or
-/// runtime, and how far away it is. A remote host is never named.
-pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
+/// The host, lowercased, and the port as written, of a base URL.
+fn host_and_port(base_url: &str) -> (String, Option<&str>) {
     let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     // Anything before an `@` is a username and maybe a password.
@@ -491,7 +488,13 @@ pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
             None => (host_port, None),
         },
     };
-    let host = host.to_ascii_lowercase();
+    (host.to_ascii_lowercase(), port)
+}
+
+/// What kind of endpoint a base URL is, without the URL: the wire format or
+/// runtime, and how far away it is. A remote host is never named.
+pub fn endpoint_kind(base_url: &str, provider: &str) -> String {
+    let (host, port) = host_and_port(base_url);
     let ip = host.parse::<std::net::IpAddr>().ok();
     let distance =
         if host == "localhost" || ip.is_some_and(|ip| ip.is_loopback() || ip.is_unspecified()) {
@@ -527,12 +530,130 @@ pub fn model_label(model: &str) -> String {
     model.to_string()
 }
 
+/// How the model's weights were squeezed and how many there are, with
+/// where that was learned. Two runs of one model name at different
+/// quantizations are different models, and a pass rate means little
+/// without it. A guess is never written down as a fact: what a server
+/// stated says `ollama`, what was read off the name says `name`, and
+/// anything else is `unknown` with both fields empty.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Weights {
+    pub quantization: Option<String>,
+    pub parameter_size: Option<String>,
+    /// `ollama`, `name` or `unknown`.
+    pub source: &'static str,
+}
+
+/// A quantization named in a model id, in the spellings runtimes use:
+/// GGUF's `Q4_K_M` and `IQ3_XS`, MLX's `4bit`, and a few fixed words. Only
+/// a whole run of the id counts, so the `q4` in `seq4` is not one.
+fn quantization_in_name(model: &str) -> Option<String> {
+    let gguf = |text: &str| {
+        let rest = text.strip_prefix('i').unwrap_or(text);
+        let mut parts = rest.split('_');
+        let head = parts.next().unwrap_or("").as_bytes();
+        let tail: Vec<&str> = parts.collect();
+        head.len() == 2
+            && head[0] == b'q'
+            && (b'2'..=b'8').contains(&head[1])
+            && tail.len() <= 2
+            && tail.iter().all(|part| {
+                (1..=3).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+    };
+    let bits = |text: &str| {
+        text.strip_suffix("bit")
+            .is_some_and(|n| (1..=2).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let lower = model.to_ascii_lowercase();
+    for run in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        // `name_q4_k_m` holds it after an underscore, so try every tail.
+        let mut tail = Some(run);
+        while let Some(text) = tail {
+            if gguf(text) {
+                return Some(text.to_ascii_uppercase());
+            }
+            let fixed = [
+                "nvfp4", "fp4", "fp8", "fp16", "fp32", "f16", "f32", "bf16", "int4", "int8",
+            ];
+            if bits(text) || fixed.contains(&text) {
+                return Some(text.to_string());
+            }
+            tail = text.split_once('_').map(|(_, after)| after);
+        }
+    }
+    None
+}
+
+/// What can be said about the weights from the model id alone.
+pub fn weights_from_name(model: &str) -> Weights {
+    let quantization = quantization_in_name(model);
+    let parameter_size =
+        crate::skill_routing::parse_size_billions(model).map(|billions| format!("{billions}B"));
+    let source = if quantization.is_some() || parameter_size.is_some() {
+        "name"
+    } else {
+        "unknown"
+    };
+    Weights {
+        quantization,
+        parameter_size,
+        source,
+    }
+}
+
+/// The weights behind `model` at `base_url`.
+///
+/// When the endpoint is plain HTTP on this machine, the server there is
+/// asked the way Ollama is asked for its list, and what it states for
+/// exactly this model is used as it stands. One GET to `127.0.0.1`, with
+/// no key and a short timeout. Any failure, any other kind of server, and
+/// any endpoint that is not this machine falls back to the name.
+pub fn weights(base_url: &str, model: &str) -> Weights {
+    let (host, port) = host_and_port(base_url);
+    let port = port.and_then(|port| port.parse::<u16>().ok());
+    let here = host == "localhost" || host == "127.0.0.1";
+    if let (true, true, Some(port)) = (here, base_url.starts_with("http://"), port) {
+        if let Some(stated) = zorp::detect::ollama_weights(port, model, zorp::detect::PROBE_TIMEOUT)
+        {
+            if stated.quantization.is_some() || stated.parameter_size.is_some() {
+                return Weights {
+                    quantization: stated.quantization,
+                    parameter_size: stated.parameter_size,
+                    source: "ollama",
+                };
+            }
+        }
+    }
+    // The printed name, so a model named by a path is read by its file
+    // name and no directory can lend it a size.
+    weights_from_name(&model_label(model))
+}
+
+/// The weights line. `from name` is said every time it is true.
+fn weights_label(weights: &Weights) -> String {
+    let from = match weights.source {
+        "ollama" => "from ollama",
+        "name" => "from name",
+        _ => return "unknown".to_string(),
+    };
+    format!(
+        "{}, {} ({from})",
+        weights
+            .quantization
+            .as_deref()
+            .unwrap_or("quantization unknown"),
+        weights.parameter_size.as_deref().unwrap_or("size unknown"),
+    )
+}
+
 /// The whole result. What is serialized is what is printed, plus the
 /// per-run numbers the block rounds.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub zorp_version: String,
     pub model: String,
+    pub weights: Weights,
     pub endpoint: String,
     pub hardware: Hardware,
     /// The `srt` mode, or `off`.
@@ -638,6 +759,7 @@ pub fn render(report: &Report) -> String {
     let mut out = format!(
         "zorp tryout (zorp {})\n\
          model     {}\n\
+         weights   {}\n\
          endpoint  {}\n\
          hardware  {}, {ram}, {}\n\
          sandbox   {}\n\
@@ -649,6 +771,7 @@ pub fn render(report: &Report) -> String {
          time      {} total\n\n",
         report.zorp_version,
         report.model,
+        weights_label(&report.weights),
         report.endpoint,
         hw.cpu,
         hw.os,
@@ -702,6 +825,7 @@ mod tests {
         Report {
             zorp_version: "9.9.9".into(),
             model: model_label("qwen3-coder:30b"),
+            weights: weights_from_name("qwen3-coder:30b"),
             endpoint: endpoint_kind("http://localhost:11434/v1", "openai"),
             hardware: Hardware {
                 cpu: "Apple M3 Pro".into(),
@@ -939,6 +1063,7 @@ mod tests {
             text,
             "zorp tryout (zorp 9.9.9)\n\
              model     qwen3-coder:30b\n\
+             weights   quantization unknown, 30B (from name)\n\
              endpoint  ollama, loopback\n\
              hardware  Apple M3 Pro, 36 GB RAM, macOS 15.6 (aarch64)\n\
              sandbox   off (shell limited to the task directory by a text check)\n\
@@ -1037,6 +1162,78 @@ mod tests {
             model_label("qwen/qwen3-coder:free"),
             "qwen/qwen3-coder:free"
         );
+    }
+
+    #[test]
+    fn weights_read_off_a_name_say_so_and_a_name_that_says_nothing_is_unknown() {
+        let named = |model: &str| {
+            let w = weights_from_name(model);
+            (w.quantization, w.parameter_size, w.source)
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            named("qwen2.5-coder-7b-instruct-q4_k_m"),
+            (some("Q4_K_M"), some("7B"), "name")
+        );
+        assert_eq!(
+            named("Qwen3_Coder_30B_Q8_0.gguf"),
+            (some("Q8_0"), some("30B"), "name")
+        );
+        assert_eq!(
+            named("mlx-community/Qwen3-4B-4bit"),
+            (some("4bit"), some("4B"), "name")
+        );
+        assert_eq!(named("model-IQ3_XS"), (some("IQ3_XS"), None, "name"));
+        assert_eq!(named("nemotron-nvfp4"), (some("nvfp4"), None, "name"));
+        // A size alone. Ollama's default for this tag is not ours to assume.
+        assert_eq!(named("qwen3-coder:30b"), (None, some("30B"), "name"));
+        // Nothing in the name, and letters that only look like a suffix.
+        for model in [
+            "gpt-4o",
+            "stub-model",
+            "seq4-base",
+            "q4all",
+            "habit",
+            "claude-opus-5",
+        ] {
+            assert_eq!(named(model), (None, None, "unknown"), "{model}");
+        }
+
+        let line = |model: &str| weights_label(&weights_from_name(model));
+        assert_eq!(line("gpt-4o"), "unknown");
+        assert_eq!(
+            line("qwen3-coder:30b"),
+            "quantization unknown, 30B (from name)"
+        );
+        assert_eq!(line("phi-q4_k_m"), "Q4_K_M, size unknown (from name)");
+        assert_eq!(
+            weights_label(&Weights {
+                quantization: some("Q4_K_M"),
+                parameter_size: some("30.5B"),
+                source: "ollama",
+            }),
+            "Q4_K_M, 30.5B (from ollama)"
+        );
+    }
+
+    /// Only this machine is ever asked. A remote host, a LAN host, HTTPS
+    /// and a URL with no port all go straight to the name, with no request.
+    #[test]
+    fn weights_are_never_asked_of_another_machine() {
+        for url in [
+            "https://openrouter.ai/api/v1",
+            "http://192.168.1.20:11434/v1",
+            "http://studio.local:11434/v1",
+            "https://localhost:11434/v1",
+            "http://localhost/v1",
+            "http://localhost.evil.example:11434/v1",
+        ] {
+            assert_eq!(
+                weights(url, "qwen3-coder:30b-q4_K_M"),
+                weights_from_name("qwen3-coder:30b-q4_K_M"),
+                "{url}"
+            );
+        }
     }
 
     /// The real probe, on whatever machine runs the tests: it must say

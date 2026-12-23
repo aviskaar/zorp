@@ -137,6 +137,23 @@ the CPU model, RAM and OS version. Tests feed the formatter a URL with
 credentials and a model path under a home directory, and grep the whole
 binary's output for the address, the key and the home directory.
 
+**The block says which weights, and never guesses.** The same model name at
+`Q4_K_M` and at `Q8_0` is two models, and a pass rate without that cannot be
+compared. The `weights` line and JSON object hold a quantization, a
+parameter size and a source. `ollama`: the endpoint is plain HTTP on
+`localhost` or `127.0.0.1`, and a GET of `/api/tags` there lists exactly
+this model with `details` (`zorp::detect::ollama_weights`, beside the parser
+`zorp --init` uses). `/api/tags` and not `/api/show`, because it is a GET
+that sends nothing. `name`: a known suffix in the model id (`q4_K_M`,
+`IQ3_XS`, `4bit`, `nvfp4`) and the size `skill_routing` already reads, shown
+as `from name` every time. Otherwise `unknown`. Ollama's default
+quantization for a tag is not assumed, so `qwen3-coder:30b` on a remote
+Ollama reads `quantization unknown, 30B (from name)`. The request goes to
+the constant `127.0.0.1`, sends no key, follows no redirect, has 800 ms, is
+made after the tasks so it cannot change them, and its failure changes
+nothing. What the server returns is kept only if it is a short plain label,
+because it lands in a block people paste.
+
 **Not done.** No run against a live model has been made yet, and none under
 `srt` or on Windows. The shell check is text and not a boundary; see above.
 SIGKILL cannot be caught, so a parent killed that way still leaves its task

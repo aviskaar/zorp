@@ -527,3 +527,105 @@ fn a_tryout_that_is_told_to_end_takes_its_task_with_it() {
         assert!(!home.path().join("result.json").exists());
     }
 }
+
+/// A server on loopback that is Ollama as far as its model list goes and
+/// refuses everything else, and what it was sent on the list request.
+fn ollama_like(tags: Value) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (seen, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let request = String::from_utf8_lossy(&buf).to_string();
+            let (status, body) = if request.starts_with("GET /api/tags ") {
+                let _ = seen.send(request);
+                (200, tags.to_string())
+            } else {
+                (
+                    400,
+                    r#"{"error":{"message":"not a chat server"}}"#.to_string(),
+                )
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (address, requests)
+}
+
+/// The weights line comes from the local server when it states them, and
+/// the request that asks carries no key. Whatever else the server says
+/// about the model stays out of the block.
+#[test]
+fn the_weights_are_what_a_local_ollama_states_and_the_key_is_not_sent() {
+    let (address, requests) = ollama_like(json!({"models": [
+        {"name": "other:7b", "details": {"parameter_size": "7.6B", "quantization_level": "Q8_0"}},
+        {"name": "stub-model:latest", "details": {
+            "parameter_size": "30.5B",
+            "quantization_level": "Q4_K_M",
+            "family": "/Users/alice/secret-family",
+        }},
+    ]}));
+    let home = tempfile::tempdir().unwrap();
+    let output = tryout_command(&address, home.path(), &["--tasks", "dbr_wrong_dir"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    // The server answers no chat request, so nothing ran. The block is
+    // still printed, and failing to run is not failing to describe.
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("weights   Q4_K_M, 30.5B (from ollama)"),
+        "{stdout}"
+    );
+    let file = std::fs::read_to_string(home.path().join("result.json")).unwrap();
+    let json: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(
+        json["weights"],
+        json!({"quantization": "Q4_K_M", "parameter_size": "30.5B", "source": "ollama"})
+    );
+    for text in [&stdout, &file] {
+        assert!(
+            !text.contains("alice") && !text.contains(&address),
+            "{text}"
+        );
+    }
+
+    let request = requests.try_recv().expect("the model list was asked for");
+    let lower = request.to_ascii_lowercase();
+    assert!(!lower.contains("authorization"), "{request}");
+    assert!(!lower.contains("x-api-key"), "{request}");
+    assert!(!request.contains("sk-tryout-test-secret"), "{request}");
+    assert!(requests.try_recv().is_err(), "asked more than once");
+}
+
+/// A local server that is not Ollama, or does not list the model: the name
+/// is all there is, and a name that says nothing reads `unknown`.
+#[test]
+fn weights_nobody_stated_read_unknown_and_do_not_fail_the_run() {
+    let run = tryout(
+        vec![reply("Done.", None)],
+        &["--tasks", "ibm_append_config"],
+    );
+    let stdout = String::from_utf8_lossy(&run.output.stdout).into_owned();
+    assert!(run.output.status.success(), "{stdout}");
+    assert!(stdout.contains("weights   unknown\n"), "{stdout}");
+    assert_eq!(
+        run.json["weights"],
+        json!({"quantization": null, "parameter_size": null, "source": "unknown"})
+    );
+    assert_eq!(run.json["runs"][0]["status"], "fail", "{stdout}");
+}

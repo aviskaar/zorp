@@ -2085,6 +2085,8 @@ fn tryout(
     let report = tryout::Report {
         zorp_version: env!("CARGO_PKG_VERSION").to_string(),
         model: tryout::model_label(&model),
+        // Asked after the tasks, so it cannot change what they measured.
+        weights: tryout::weights(&base_url, &model),
         endpoint: tryout::endpoint_kind(&base_url, provider.name()),
         hardware: tryout::hardware(),
         sandbox,
