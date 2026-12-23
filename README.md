@@ -31,6 +31,8 @@ evidence-backed research agent underneath.
 
 **[Download for Mac (.dmg)](https://github.com/aviskaar/zorp/releases/download/v0.9.0/Zorp-v0.9.0-universal.dmg)** · [Windows](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-x86_64-pc-windows-msvc.zip) · [Linux x86_64](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux arm64](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-aarch64-unknown-linux-gnu.tar.gz)
 
+The downloads differ. See [what each download includes](https://docs.zorp.dev/reference/capability-matrix.html).
+
 **[zorp.dev](https://zorp.dev)** · [Docs](https://docs.zorp.dev) · [v0.9.0 release notes](https://github.com/aviskaar/zorp/releases/tag/v0.9.0) · [Q&A](https://github.com/aviskaar/zorp/discussions/categories/q-a) · [Contact](../../issues)
 
 </div>
@@ -76,7 +78,7 @@ model.
 |---|---|---|---|---|
 | Terminal agent | Validate | Local memory | Harness eval suite | Pretraining |
 | Browser chat | Investigate | Web search | Public benchmarks | Serve your checkpoint |
-| Mac app | Co-write | Skills | [BudgetBench](https://github.com/aviskaar/budgetbench) | Fine-tuning *(planned)* |
+| Mac app | Co-write | Skills | [BudgetBench](https://github.com/aviskaar/budgetbench) | Fine-tuning |
 | | Deliver | Voice input | | RLStudio post-training *(planned)* |
 | | Critique gate | MCP tools | | |
 | | Panel review | | | |
@@ -91,9 +93,9 @@ One harness runs any open model. Everything else sits on top of it.
 | **Investigate** | The research agent: tracks, the Kill Threshold, the evidence record, and the aryabhatta discovery layer. | Built | `zorp-track`, `erbga` | 17,266 |
 | **Evaluate** | The harness suite that gates every change, compatibility runs and public benchmarks. BudgetBench lives in its own repository. | Built | `zorp-eval` | 7,201 |
 | **Memory** | Local recall and memory over your own conversations. Text goes to a loopback address or nowhere. | Built | `zorp-recall`, `zorp-loopback` | 2,800 |
-| **Adapt and train** | Pretraining in developer mode on Apple Metal through MLX today. Fine-tuning and RLStudio post-training are planned. | Partial | `zorp-train` | 3,026 |
+| **Adapt and train** | Pretraining and fine-tuning on Apple Metal through MLX today, behind the `train` feature. RLStudio post-training is planned. | Partial | `zorp-train` | 3,026 |
 | **Tools** | Web search through Tavily or your own SearXNG, Claude Code compatible skills, and local voice. | Built | `zorp-search`, `zorp-skill`, `zorp-voice` | 4,516 |
-| **Harness** | The core and the agent: any OpenAI-compatible model, tools, approvals, sessions and MCP, in one CLI and API. | Built | `zorp`, `zorp-agent`, `zorp-mcp`, `zorp-stub` | 57,875 |
+| **Harness** | The core and the agent: any OpenAI-compatible model, tools, approvals and sessions, in one CLI and API. MCP in the CLI needs a source build with the `mcp` feature. | Built | `zorp`, `zorp-agent`, `zorp-mcp`, `zorp-stub` | 57,875 |
 | **The model** | Any open-weight model, or one you build. Swap it and nothing above it changes. | | | |
 | **Your hardware** | Your laptop, your workstation, your servers. Offline if you want it to be. | | | |
 
@@ -127,8 +129,8 @@ quotes the relevant ones back: earlier conversations, a local index
 warm. There is no remote embedding provider and no fallback to one.
 
 **Run it, adapt it, or train your own.** Run open weights as they are, or
-pretrain a tokenizer and a model from scratch on Apple Metal. Fine-tuning
-and RLStudio post-training are planned. The data that adapts or trains the model
+pretrain a tokenizer and a model from scratch on Apple Metal, or fine-tune
+an open model. RLStudio post-training is planned. The data that adapts or trains the model
 never leaves your machine to do it.
 
 **Prove it holds up.** A leaderboard will not tell you if a small model
@@ -242,14 +244,20 @@ zorp-web --workspace ~/research                 # the chat UI on http://127.0.0.
 
 ```bash
 zorp-agent doctor    # features, endpoint, model, state files. Never prints a secret.
+zorp-agent tryout    # can your model drive the agent? Pass rate, speed, hardware.
 ```
+
+`tryout` runs eighteen small tasks in temporary directories, no Docker, and
+prints one block that is safe to paste. See [docs/tryout.md](docs/tryout.md).
+It is in releases after v0.9.0. Until then it needs a source build of `main`.
 
 On Windows the agent runs commands under Git Bash. Set `ZORP_SH` to use a
 different `sh.exe`. The desktop app is Mac only.
 
 To build from source, run from Docker, or tune timeouts and retries, see
-[Getting started](docs/getting-started.md). The four research capabilities
-need a source build with the `research` feature.
+[Getting started](docs/getting-started.md). The four research commands
+need a source build with the `research` feature. The Mac app has
+investigate in the chat window.
 
 ## Architecture
 
@@ -400,7 +408,7 @@ Part of this is built and part is direction. What exists today:
 - [x] **Pretrain**: developer mode (`zorp-train`) trains a BPE tokenizer and a Qwen style model from scratch on Apple Metal through MLX
 - [x] **Use it in zorp**: a finished checkpoint is served on loopback and shows up in the model picker ("Open in Zorp")
 - [ ] **Observe**: record thumbs, a better answer you typed, and tool status derived in code in a local work log, and turn them into training sets in code. The model never grades itself
-- [ ] **Fine-tune**: post-train an existing open model on a dataset built from that work log
+- [x] **Fine-tune**: post-train an existing open model on a dataset you supply, through `mlx-lm`, behind the `train` feature
 - [ ] **RLStudio post-training**: reinforcement learning on that feedback
 - [ ] **Automated training**: retrain on new data without being asked, and keep a new model only when it measures better than the one it would replace
 

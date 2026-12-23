@@ -251,8 +251,11 @@ pub fn accept(
     Ok(outcome)
 }
 
+/// The listing's short form, so `dream-<short>` names what `dreams` printed.
+/// It was the first eight characters of the id, which suggestions written by
+/// one pass share, so accepting two of them wrote one flavor file twice.
 fn short(id: &str) -> String {
-    id.chars().take(8).collect()
+    crate::sessions::short(id)
 }
 
 fn one_line(text: &str) -> String {

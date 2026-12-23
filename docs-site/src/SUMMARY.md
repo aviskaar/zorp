@@ -23,6 +23,7 @@
 - [CLI](reference/cli.md)
 - [Environment variables](reference/env-vars.md)
 - [HTTP API](reference/http-api.md)
+- [What each download includes](reference/capability-matrix.md)
 
 ---
 

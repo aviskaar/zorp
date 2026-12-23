@@ -456,9 +456,10 @@ resulting artifact, deliver it in the right form.
   `zorp-agent`'s chat REPL gains `/skills`, which prints the same index the
   model is shown, which is the offered set, with the rule under it when it
   withheld anything. Its `/skill <name> <prompt>` does what the browser's
-  `/` picker does (ADR 0147): one zorp-authored sentence naming the skill,
-  appended with `Agent::append_unrecorded` so the model sees it and the
-  store never keeps it, and the prompt sent as typed; the body still
+  `/` picker does (ADR 0147, 0165): one zorp-authored sentence naming the skill,
+  sent with `Agent::run_with_note`, which puts it on that turn's requests and
+  never in the transcript, so the store, the summarizer and the next turn
+  never see it; the body still
   travels only through the `skill` tool. And `zorp-web` answers `GET /api/skills` with names,
   descriptions, paths and scopes, reports a count on
   `GET /api/capabilities`, and draws a toolbar pill with a popover behind
@@ -770,7 +771,14 @@ resulting artifact, deliver it in the right form.
   code table computes from the command. The verbatim command stays one
   click under the line, because a description can be wrong.
   `RepeatGuard` fingerprints a call without its `description`, so wording
-  cannot hide a repeat. The phrase survives reopen because it is in the
+  cannot hide a repeat. Its first trip in a run sends the model one
+  correction and the second ends the run, and a reply whose whole text is
+  a call to a registered tool is run as one (ADR 0162). `FailureGuard`
+  shares that one correction and that stop: it trips on four failed calls
+  in a row by one tool on one target (a patched file, a command's first
+  word, a `path`) with no file change, and it reads failure from the
+  summaries the shell and `apply_patch` write, so change those and its
+  tests together. The phrase survives reopen because it is in the
   stored call's arguments, and `get_session` replays stored tool calls as
   `tool` entries with a status derived from the stored result in code.
   Recall and memory never read `tool_calls`, which is what keeps it out
@@ -866,7 +874,8 @@ resulting artifact, deliver it in the right form.
   routes `/api/dev/worklog*`, `/api/dev/dataset/preview` and
   `/api/dev/finetune/start` are behind the same `train` feature, the
   per-answer feedback controls are gated on the `rl_studio` capability, and
-  no tool reaches any of it. The Mac app's RL Studio routes are a follow-up.
+  no tool reaches any of it. The Mac app calls the work log and
+  `finetune/start` routes. It does not call `dataset/preview`.
   Fine-tune execution needs Apple Silicon, so its Rust plumbing is tested at
   the manifest level and the run itself is verified on Metal. Run `cargo test
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
@@ -1048,7 +1057,7 @@ resulting artifact, deliver it in the right form.
   report it by running the real binaries. And the network is denied by default
   so the agent cannot reach zorp-web's loopback from the sandbox (ADR 0053),
   which `build` keeps true by allowing only the named registries. The DMG does
-  not bundle `srt`; the Mac app asks the person to install it. See
+  not bundle `srt`, and the Mac app has no control for the sandbox mode. See
   `docs/DECISIONS.md` (2026-10-27).
 - `zorp::http_agent` is the one HTTP agent for model traffic and the one
   place timeouts are set: 30 seconds to connect, `ZORP_HTTP_TIMEOUT_SECS`
@@ -1214,6 +1223,53 @@ resulting artifact, deliver it in the right form.
   `zorp-search` each build and bound their own. A feature that is off is
   reported and never counted as a failure, or every default build would exit
   non-zero.
+- `zorp-agent tryout` (`zorp-agent/src/tryout.rs`, ADR 0164,
+  `docs/tryout.md`) answers "can the model on this machine drive this
+  agent" for an installed user: eighteen of `compat-pilot`'s tasks, compiled
+  in with `include_str!`, each run by the binary spawning itself in a fresh
+  temporary directory with no Docker, then one paste-able block and a JSON
+  file. It is not `zorp-eval bench` and shares no code with `zorp-eval`,
+  which does not ship. Four things are not negotiable. A measurement that
+  did not happen is not a zero: a failed setup, a model that never answered
+  and a failed request are `not run`, counted beside the attempted runs,
+  and a rate with nothing under it reads n/a. The parent grades: the child
+  runs `--no-verify`, the check and the trace sit beside the working
+  directory and never in it, and a pass needs the trace to end `complete`
+  and the check to exit zero. The block is safe to paste: reasons come from
+  a fixed list, provider error text is never copied, the endpoint is
+  described and never quoted, and tests grep the output for the address, the
+  key and the home directory. And a task ships only if its scripts need
+  nothing but a POSIX shell and stay in their directory; two tests in
+  `tryout.rs` hold the list to that, so a task added later has to pass them.
+  The child gets its own `ZORP_STATE_DB`, so a tryout never reaches the
+  conversation store. The child never runs with `--yes`: it runs
+  `--confined`, which asks nobody and allows a shell command only when
+  `Policy::confined_to` passes its text (an allowlist of programs, no path
+  out of the directory, and only scripts the setup wrote). That is a text
+  check and not a sandbox, and the block's `sandbox` line says so. The
+  `weights` line is what a loopback Ollama states for that exact model, or
+  a suffix read off the name and marked `from name`, or `unknown`, never a
+  guess. Run `cargo test -p zorp-agent --lib tryout` and
+  `cargo test -p zorp-agent --test tryout_cli` whenever it changes. The
+  "Test this model" button (ADR 0168, `zorp-web/src/tryout.rs`,
+  `web/src/tryout.ts`, the Mac app's `TryoutSection`) runs the same
+  `tryout::run_all` at `/api/tryout`; also run `cargo test -p zorp-web
+  --test tryout`.
+- `zorp --init` looks for a local model server first (`src/detect.rs`,
+  ADR 0163): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,
+  llama.cpp and oMLX for `/v1/models`, lists what answered, and offers that
+  base URL and one installed model as defaults. The addresses are constants,
+  no key is sent, each probe has 800 ms, and it runs only when stdin is a
+  terminal, so piped answers get the old prompts. The model is "suggested",
+  a guess from names, sizes and total memory; there is no tested-models
+  list and none should be implied. `zorp-agent chat` runs the same sweep and
+  shows the same listing (`pick_detected`) only when no base URL is
+  configured anywhere, no model is set, and stdin and stdout are both a
+  terminal; the pick lasts the session and is not saved. A one-shot task, a
+  pipe and any configured start must not sweep, and tests in
+  `zorp-agent/src/main.rs` count connections to prove it. `zorp-agent`'s
+  Ollama picker shares the parser and the suggestion. `doctor` does not run
+  the sweep.
 - The terminal is line oriented and stays that way. No alternate screen, no
   panes, no `ratatui`: a full screen mode would cost piping, scrollback,
   selection and screen reader support, and every win it was supposed to buy

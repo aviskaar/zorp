@@ -28,6 +28,10 @@ client can say why a button is disabled instead of interpreting a 404.
 | `/api/settings` | GET, PUT | Read and update settings. The key is never sent back out, only `has_api_key` |
 | `/api/settings/models` | GET, POST | List the endpoint's models. A candidate key travels in the POST body, never a query string |
 | `/api/settings/test` | POST | Probe the endpoint with a minimal real completion |
+| `/api/tryout` | GET | What a "Test this model" run would be, and the run in progress or the last result |
+| `/api/tryout/start` | POST | Run `zorp-agent tryout` against the saved model; `{"full": true}` for every task. 409 while one runs |
+| `/api/tryout/cancel` | POST | Stop the running tryout |
+| `/api/tryout/events` | GET | Server-sent frames as a tryout starts, as each task starts and finishes, and when it ends |
 | `/api/capabilities` | GET | Which optional tools are really there |
 
 ## Research

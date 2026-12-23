@@ -39,18 +39,16 @@ pub enum ResolveError {
 /// The conversation somebody meant by `wanted`.
 ///
 /// An exact id wins outright, even when it is also a prefix of a longer one.
-/// Otherwise a unique prefix resolves, the way git takes a short sha, and an
-/// ambiguous one is an error carrying the candidates. Guessing between two
+/// Otherwise a unique prefix resolves, the way git takes a short sha, of
+/// either the full id or the short form a listing prints (see `matches`), and
+/// an ambiguous one is an error carrying the candidates. Guessing between two
 /// conversations is the one thing this must not do: the wrong guess drops
 /// somebody into a stranger's thread and the transcript looks plausible.
 pub fn resolve<'a>(rows: &'a [SessionRow], wanted: &str) -> Result<&'a SessionRow, ResolveError> {
     if let Some(exact) = rows.iter().find(|row| row.id == wanted) {
         return Ok(exact);
     }
-    let matches: Vec<&SessionRow> = rows
-        .iter()
-        .filter(|row| row.id.starts_with(wanted))
-        .collect();
+    let matches: Vec<&SessionRow> = rows.iter().filter(|row| matches(&row.id, wanted)).collect();
     match matches.len() {
         0 => Err(ResolveError::NotFound),
         1 => Ok(matches[0]),
@@ -168,8 +166,8 @@ pub fn when(updated: i64, now: i64) -> String {
 /// One conversation, as a line.
 ///
 /// The id first, because the id is what the next command takes. Eight
-/// characters of it, which is what `resume` accepts as a prefix, with the
-/// full id available from `/status` inside the session for anybody who
+/// characters of it, chosen by `short`, which is what `resume` accepts, with
+/// the full id available from `/status` inside the session for anybody who
 /// needs it.
 pub fn line(row: &SessionRow, now: i64) -> String {
     format!(
@@ -181,11 +179,40 @@ pub fn line(row: &SessionRow, now: i64) -> String {
     )
 }
 
-/// The prefix shown in a listing, and the length `resume` is expected to
-/// take. Ids are time ordered and process unique, so eight hex characters
-/// separate them for any history a person actually has.
+/// The eight characters shown in a listing, which `resume`, `rm`, `branch`,
+/// `projects` and `dreams` all accept.
+///
+/// An id from `new_session_id` is hex nanoseconds, a hyphen, and the process
+/// id. Its first eight characters are the slow end of the clock: they only
+/// change every 4.3 seconds, so two conversations started close together
+/// showed the same short id and neither could be picked by it. The short
+/// form is the last eight digits of the nanoseconds instead, the end that
+/// changes fastest. Any other id (`assistant`, an id a test or an older
+/// build wrote) keeps its first eight characters.
 pub fn short(id: &str) -> String {
-    id.chars().take(8).collect()
+    match id.split_once('-') {
+        Some((clock, pid))
+            if clock.len() > 8 && is_hex(clock) && !pid.is_empty() && is_hex(pid) =>
+        {
+            clock[clock.len() - 8..].to_string()
+        }
+        _ => id.chars().take(8).collect(),
+    }
+}
+
+fn is_hex(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `wanted` could mean `id`: a prefix of the id itself, which is
+/// what every listing printed before `short` changed and what a full id is,
+/// or a prefix of the short form a listing prints now.
+///
+/// Every command that takes an id somebody read off a listing goes through
+/// this, so what a listing prints is always something its command accepts.
+/// More than one match is the caller's to refuse, never to pick from.
+pub fn matches(id: &str, wanted: &str) -> bool {
+    id.starts_with(wanted) || short(id).starts_with(wanted)
 }
 
 #[cfg(test)]
@@ -204,6 +231,11 @@ mod tests {
             project_id: None,
             agent: None,
         }
+    }
+
+    /// `resolve`, as something `assert_eq!` can compare.
+    fn picked(rows: &[SessionRow], wanted: &str) -> Result<String, ResolveError> {
+        resolve(rows, wanted).map(|row| row.id.clone())
     }
 
     #[test]
@@ -234,6 +266,84 @@ mod tests {
             Ok(row) => panic!("an ambiguous prefix resolved to {}", row.id),
             Err(other) => panic!("expected an ambiguous prefix, got {other:?}"),
         }
+    }
+
+    /// Two conversations started back to back show different short ids, and
+    /// each short id finds its own conversation. The first eight characters
+    /// of the two ids are the same, which is what a listing used to print.
+    #[test]
+    fn back_to_back_sessions_get_short_ids_that_tell_them_apart() {
+        let a = crate::new_session_id();
+        let b = crate::new_session_id();
+        assert_ne!(a, b);
+        assert_ne!(short(&a), short(&b), "{a} {b}");
+        assert_eq!(short(&a).len(), 8);
+        let rows = vec![row(&a, "first", None, 1), row(&b, "second", None, 2)];
+        assert_eq!(resolve(&rows, &short(&a)).unwrap().id, a);
+        assert_eq!(resolve(&rows, &short(&b)).unwrap().id, b);
+        assert_eq!(resolve(&rows, &a).unwrap().id, a);
+    }
+
+    /// Ids minted in a tight loop never repeat, in full or in short form.
+    /// The clock ticks in microseconds on some machines, so without the
+    /// counter in `new_session_id` neighbours came out identical.
+    #[test]
+    fn ids_minted_in_a_burst_are_all_different() {
+        let ids: Vec<String> = (0..1000).map(|_| crate::new_session_id()).collect();
+        let full: std::collections::HashSet<&String> = ids.iter().collect();
+        let shorts: std::collections::HashSet<String> = ids.iter().map(|i| short(i)).collect();
+        assert_eq!(full.len(), ids.len());
+        assert_eq!(shorts.len(), ids.len());
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(sorted, ids, "ids stopped being time ordered");
+    }
+
+    /// Ids a store already holds, written 0.9 seconds apart, shared their
+    /// first eight characters. The old prefix still works: it is ambiguous
+    /// and says so with both candidates, a longer prefix or the full id
+    /// picks one, and the new short forms differ.
+    #[test]
+    fn stored_ids_made_close_together_still_resolve() {
+        let a = "18a5f3c2100f4e00-1f4a";
+        let b = "18a5f3c2459a9e00-1f4b";
+        let rows = vec![row(a, "first", None, 1), row(b, "second", None, 2)];
+        assert_eq!(short(a), "100f4e00");
+        assert_eq!(short(b), "459a9e00");
+        assert_eq!(resolve(&rows, "100f4e00").unwrap().id, a);
+        assert_eq!(resolve(&rows, "459a").unwrap().id, b);
+        assert_eq!(resolve(&rows, "18a5f3c21").unwrap().id, a);
+        assert_eq!(resolve(&rows, b).unwrap().id, b);
+        assert_eq!(
+            picked(&rows, "18a5f3c2"),
+            Err(ResolveError::Ambiguous(vec![a.to_string(), b.to_string()]))
+        );
+        assert_eq!(picked(&rows, "ffff"), Err(ResolveError::NotFound));
+    }
+
+    /// An id that is not clock and process id keeps its first eight
+    /// characters: the Assistant's fixed id, and anything a test wrote.
+    #[test]
+    fn other_ids_keep_their_first_eight_characters() {
+        assert_eq!(short("assistant"), "assistan");
+        assert_eq!(short("aaaa1111"), "aaaa1111");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short("not-an-id-at-all"), "not-an-i");
+        assert_eq!(short("18a5f3c2-1f4a"), "18a5f3c2");
+        assert_eq!(short("déjà-vu-session"), "déjà-vu-");
+    }
+
+    /// One prefix that is the front of one id and the short form of another
+    /// is ambiguous like any other, and names both.
+    #[test]
+    fn a_prefix_matching_one_id_and_another_short_form_is_ambiguous() {
+        let a = "18a5f3c2100f4e00-1f4a";
+        let b = "100f4e0018a5f3c2-1f4b";
+        let rows = vec![row(a, "first", None, 1), row(b, "second", None, 2)];
+        assert_eq!(
+            picked(&rows, "100f4e00"),
+            Err(ResolveError::Ambiguous(vec![a.to_string(), b.to_string()]))
+        );
     }
 
     /// An id that is also a prefix of a longer one is still that id. Without

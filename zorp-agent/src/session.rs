@@ -361,12 +361,29 @@ fn suggestion_from_row(row: &rusqlite::Row<'_>) -> Result<SuggestionRow, BoxErr>
     })
 }
 
-/// A time-ordered, process-unique session id.
+/// A time-ordered, process-unique session id: hex nanoseconds since the
+/// epoch, a hyphen, the hex process id.
+///
+/// Strictly increasing inside one process. The clock alone is not enough:
+/// where it ticks in microseconds, two ids asked for back to back came out
+/// identical. The format is unchanged, so ids already in a store stay valid.
+/// The eight characters a listing shows come from `sessions::short`, which
+/// reads the fast end of the clock and not the front of this string.
 pub fn new_session_id() -> String {
-    let nanos = SystemTime::now()
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
+        .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
+    let mut last = LAST.load(Ordering::Relaxed);
+    let nanos = loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break next,
+            Err(seen) => last = seen,
+        }
+    };
     format!("{:x}-{:x}", nanos, std::process::id())
 }
 

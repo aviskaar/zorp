@@ -612,6 +612,44 @@ fn project_flavor_approval_tightening_is_applied() {
     );
 }
 
+/// A refused call says why, in the terminal, under its tool line. It used to
+/// say `denied` or `error` and nothing else, and the reason went only to the
+/// model. A secret in the reason is redacted on the way to the screen.
+#[test]
+fn a_refused_call_shows_its_reason_in_a_one_shot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = mock_script(vec![
+        r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"../hunter2-not-a-real-secret.txt\",\"content\":\"x\\n\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c2","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"sudo true\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]}"#,
+    ]);
+    let out = Command::new(bin())
+        .args(["--yes", "write outside"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("ZORP_BASE_URL", &base)
+        .env("ZORP_MODEL", "m")
+        .env("ZORP_STATE_DB", dir.path().join("s.db"))
+        .env("ZORP_TRUST_FILE", dir.path().join("trust"))
+        .env("ZORP_TEST_REFUSAL_TOKEN", "hunter2-not-a-real-secret")
+        .env_remove("ZORP_API_KEY")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains(
+            "write_file  error\n  path '../[REDACTED].txt' escapes the repository root\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(
+        text.contains("run_command(sudo true)  denied\n  denylisted program 'sudo'\n"),
+        "{text}"
+    );
+}
+
 /// A `--flavor` name that matches no manifest used to run silently with
 /// defaults. That is how a mistyped profile drops every restriction it was
 /// meant to apply, with nothing on stderr to say so.

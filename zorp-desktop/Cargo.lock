@@ -4081,6 +4081,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "termimad",
  "toml",
  "ureq 2.12.1",

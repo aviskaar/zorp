@@ -69,6 +69,10 @@ pub enum TraceEvent {
         seq: u64,
         tokens_used: u32,
         duration_ms: u64,
+        /// What the provider said it generated for this reply. Absent when
+        /// it reported no usage, which is not the same as zero.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
         #[serde(flatten)]
         identity: TraceIdentity,
     },
@@ -90,6 +94,9 @@ pub enum TraceEvent {
     ToolCall {
         seq: u64,
         tool_name: String,
+        /// A hash of the name and arguments. Two calls with the same one
+        /// were the same call. It carries no argument text.
+        call_hash: String,
         #[serde(flatten)]
         identity: TraceIdentity,
     },
@@ -188,7 +195,21 @@ const DENIAL_STREAK_LIMIT: usize = 3;
 
 /// Consecutive identical tool call + result + change-count observations that
 /// trip the repeat guard and end a run early.
+///
+/// The first trip in a run does not end it. The model is sent
+/// `REPEAT_CORRECTION` once and the streak starts over; a second trip ends
+/// the run with `Outcome::RepeatedAction`, so a stuck model makes six
+/// identical calls, not three. A small local model often recovers when told,
+/// and one that does not still stops. `FailureGuard` below shares the one
+/// correction and the stop. See docs/DECISIONS.md (2026-12-22).
 const REPEAT_STREAK_LIMIT: usize = 3;
+
+/// What the model is told the first time the repeat guard trips. A user
+/// message, like the verifier's observation, because a system message in the
+/// middle of a transcript breaks some chat templates.
+const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 times in a row \
+     and nothing changed. Repeating it will not help. Try a different approach, or give your \
+     final answer.";
 
 /// How many times one step is asked again after the provider dropped the
 /// answer part way through the stream.
@@ -260,6 +281,35 @@ pub trait Summarizer: Send {
     fn summarize(&mut self, older: &[Message], focus: Option<&str>) -> Result<String, String>;
 }
 
+/// A call as the name and arguments that make it the same call again.
+///
+/// A shell call's `description` is display only, so the same command under
+/// a fresh sentence is the same call. Left in, a model could repeat itself
+/// forever by rewording what it says it is doing.
+fn call_identity(call: &crate::model::ToolCall) -> String {
+    let stripped;
+    let arguments = match &call.arguments {
+        serde_json::Value::Object(map) if map.contains_key("description") => {
+            let mut map = map.clone();
+            map.remove("description");
+            stripped = serde_json::Value::Object(map);
+            &stripped
+        }
+        other => other,
+    };
+    format!("{}\n{}", call.name, canonical_to_string(arguments))
+}
+
+/// `call_identity` as sixteen hex digits, for the trace: enough to tell
+/// whether two calls were the same one, and nothing of what they said.
+fn call_hash(call: &crate::model::ToolCall) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(call_identity(call).as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[derive(Default)]
 struct RepeatGuard {
     fingerprint: Option<String>,
@@ -269,25 +319,7 @@ struct RepeatGuard {
 
 impl RepeatGuard {
     fn observe(&mut self, call: &crate::model::ToolCall, result: &str, changes: usize) -> bool {
-        // A shell call's `description` is display only, so the same command
-        // under a fresh sentence is the same call. Left in, a model could
-        // repeat itself forever by rewording what it says it is doing.
-        let stripped;
-        let arguments = match &call.arguments {
-            serde_json::Value::Object(map) if map.contains_key("description") => {
-                let mut map = map.clone();
-                map.remove("description");
-                stripped = serde_json::Value::Object(map);
-                &stripped
-            }
-            other => other,
-        };
-        let fingerprint = format!(
-            "{}\n{}\n{}",
-            call.name,
-            canonical_to_string(arguments),
-            result
-        );
+        let fingerprint = format!("{}\n{}", call_identity(call), result);
         if self.fingerprint.as_deref() == Some(&fingerprint) && self.changes == changes {
             self.streak += 1;
         } else {
@@ -296,6 +328,119 @@ impl RepeatGuard {
             self.streak = 1;
         }
         self.streak >= REPEAT_STREAK_LIMIT
+    }
+}
+
+/// Consecutive failed calls of one tool on one target that trip the failure
+/// guard.
+///
+/// `RepeatGuard` needs the call and the result to be identical, and a small
+/// model that is stuck rarely obliges: it retries an edit of the same file
+/// with slightly different search text, or runs the same failing command
+/// with one more flag, and burns the run to the step limit. This guard reads
+/// less of the call. It is one more than `REPEAT_STREAK_LIMIT` because it
+/// knows less, and it feeds the same one correction and the same second-trip
+/// stop. See docs/DECISIONS.md (2026-12-22).
+const FAILURE_STREAK_LIMIT: usize = 4;
+
+/// Programs whose exit status 1 is an answer, "no match" or "they differ",
+/// and not a failure. A search that finds nothing four times is still a
+/// search.
+const EXIT_ONE_IS_AN_ANSWER: [&str; 6] = ["grep", "rg", "diff", "cmp", "test", "["];
+
+/// What a failing call was aimed at, when the call says: the files an
+/// `apply_patch` names, the first word of a shell command (past a leading
+/// `cd dir &&`), or a `path` argument. A call that names none of these is not tracked at all, because
+/// "the same tool failed" with nothing else in common is too little to act
+/// on.
+fn failure_target(call: &crate::model::ToolCall) -> Option<String> {
+    let text = |key: &str| call.arguments.get(key).and_then(|value| value.as_str());
+    let path = |path: &str| path.trim().trim_start_matches("./").to_string();
+    let target = match call.name.as_str() {
+        "apply_patch" => {
+            let mut paths: Vec<String> = crate::tools::patch::parse_patch(text("patch")?)
+                .iter()
+                .map(|block| path(&block.path))
+                .collect();
+            paths.sort();
+            paths.dedup();
+            paths.join(", ")
+        }
+        "run_command" => {
+            // `cd src && grep x` is a `grep` call. Left as `cd`, every
+            // command run from a subdirectory would share one target.
+            let command = text("command")?;
+            let after_cd = command
+                .trim_start()
+                .strip_prefix("cd ")
+                .and_then(|rest| rest.split_once("&&"))
+                .map_or(command, |(_, rest)| rest);
+            after_cd.split_whitespace().next()?.to_string()
+        }
+        _ => path(text("path")?),
+    };
+    (!target.is_empty()).then_some(target)
+}
+
+/// Whether a tool result says the call failed, read from the summary the
+/// tool wrote. Each tool says it its own way: a `ToolError` becomes `error`,
+/// the shell reports `exited N` or `timed out`, and `apply_patch` counts the
+/// blocks it applied. A denial is not a failure here; `DENIAL_STREAK_LIMIT`
+/// owns those.
+fn call_failed(tool: &str, target: &str, summary: &str) -> bool {
+    match (tool, summary) {
+        (_, "error") | ("run_command", "timed out") => true,
+        ("run_command", _) => summary.strip_prefix("exited ").is_some_and(|code| {
+            code != "0" && !(code == "1" && EXIT_ONE_IS_AN_ANSWER.contains(&target))
+        }),
+        ("apply_patch", _) => summary.starts_with("0/"),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct FailureGuard {
+    key: Option<(String, String)>,
+    changes: usize,
+    streak: usize,
+}
+
+impl FailureGuard {
+    /// The correction to send when this call is the one that trips the
+    /// guard. Anything that is not a failure on the same tool and target
+    /// starts the streak over, and so does a file change.
+    fn observe(
+        &mut self,
+        call: &crate::model::ToolCall,
+        summary: &str,
+        changes: usize,
+    ) -> Option<String> {
+        let key = failure_target(call)
+            .filter(|target| call_failed(&call.name, target, summary))
+            .map(|target| (call.name.clone(), target));
+        let Some(key) = key else {
+            *self = Self::default();
+            return None;
+        };
+        if self.key.as_ref() == Some(&key) && self.changes == changes {
+            self.streak += 1;
+        } else {
+            self.key = Some(key);
+            self.changes = changes;
+            self.streak = 1;
+        }
+        if self.streak < FAILURE_STREAK_LIMIT {
+            return None;
+        }
+        let (tool, target) = self.key.as_ref()?;
+        // The target is the model's own text, so it is cut before it is
+        // sent back.
+        let target: String = target.chars().take(200).collect();
+        Some(format!(
+            "{tool} has failed {FAILURE_STREAK_LIMIT} times in a row on {target} and nothing \
+             changed. Another variation of the same call will not help. Try a different \
+             approach, or give your final answer."
+        ))
     }
 }
 
@@ -331,6 +476,9 @@ pub struct Agent {
     trace_seq: u64,
     trace_emitted_changes: usize,
     recorded_messages: usize,
+    /// One message this turn's requests carry and the transcript never
+    /// holds, with the index it is sent at. See [`Agent::run_with_note`].
+    turn_note: Option<(usize, Message)>,
     recorded_changes: usize,
     renderer: Box<dyn Renderer>,
     cancel: CancelToken,
@@ -447,6 +595,7 @@ impl Agent {
             trace_seq: 0,
             trace_emitted_changes: 0,
             recorded_messages: 0,
+            turn_note: None,
             recorded_changes: 0,
             renderer: stderr_renderer(),
             cancel,
@@ -660,16 +809,26 @@ impl Agent {
         self.recorded_messages = self.recorded_messages.min(len);
     }
 
-    /// Put a message on the end of the transcript that the model sees and the
-    /// store never keeps: everything before it is flushed first, then it is
-    /// counted as already recorded, so `sync` never offers it to the
-    /// recorder. The REPL's `/skill` uses this for its one sentence, the same
-    /// way the browser appends it to the seed.
-    pub fn append_unrecorded(&mut self, message: Message) {
-        self.sync();
-        self.messages.push(message);
-        self.message_metadata.push(MessageMetadata::default());
-        self.recorded_messages = self.messages.len();
+    /// Run one task with a note the model reads for this turn only.
+    ///
+    /// The note is sent as a `user` message immediately in front of the
+    /// task on every request this run makes, and it is never in
+    /// `self.messages`. That is the whole design: `sync` records from the
+    /// transcript, the summarizer reads the transcript, and the store's seqs
+    /// are counted against the transcript, so a message that was never in it
+    /// cannot be recorded, summarized into a stored block, or put the live
+    /// indexes out of step with the store. And it is gone when the run
+    /// returns, by whichever path, so the next turn does not carry it, which
+    /// is what the browser gets from seeding every turn afresh.
+    ///
+    /// The REPL's `/skill` uses this for its one sentence (ADR 0165).
+    /// Returns the outcome and where this turn starts in the transcript now,
+    /// which a compaction during the run may have moved.
+    pub fn run_with_note(&mut self, note: &str, task: &str) -> (Outcome, usize) {
+        self.turn_note = Some((self.messages.len(), Message::user(note)));
+        let outcome = self.run(task);
+        let at = self.turn_note.take().map_or(0, |(at, _)| at);
+        (outcome, at.min(self.messages.len()))
     }
 
     /// Replace the seed transcript (used by `resume`). The provided messages are
@@ -1165,6 +1324,16 @@ impl Agent {
         // The block is at `start`, and everything at or before it is now
         // summarized.
         self.summarized_through = start + 1;
+        // A turn note keeps its place in front of the turn's own message.
+        // If that message was itself summarized, the note goes right after
+        // the block.
+        if let Some((at, _)) = self.turn_note.as_mut() {
+            if *at >= cut {
+                *at -= count.saturating_sub(1);
+            } else if *at > start {
+                *at = start + 1;
+            }
+        }
 
         let after = estimate_tokens(&self.messages);
         if let Some(recorder) = self.recorder.as_mut() {
@@ -1274,6 +1443,10 @@ impl Agent {
         self.add_tool_guidelines();
         let mut step = 0;
         let mut repeats = RepeatGuard::default();
+        let mut failures = FailureGuard::default();
+        // The repeat guard corrects once per run and stops the second time.
+        let mut repeat_corrected = false;
+        let mut correction_due: Option<String> = None;
         let mut failed_verify_changes: Option<usize> = None;
         let mut failed_verify_attempts = 0;
         let mut denial_streak = 0usize;
@@ -1314,25 +1487,57 @@ impl Agent {
             // a second refusal ends the run with an error a person can read.
             // See docs/DECISIONS.md (2026-09-03).
             let mut retried = false;
-            let (completion, duration) = loop {
+            let (completion, duration, held) = loop {
                 self.renderer.working();
                 let start = std::time::Instant::now();
+                // Text that could still turn out to be a tool call written
+                // as text is held back, so the browser never shows a call
+                // the loop then runs and strips. It is released the moment
+                // it stops looking like one, or after the reply ends.
+                let mut held = String::new();
+                let mut holding = true;
                 // Streaming path. Models that cannot stream fall back to the
                 // buffered call and report their answer as one delta, so this
                 // is the same code path for both and there is no second
                 // branch here to keep in step.
                 let renderer = &mut self.renderer;
+                // A turn note rides the request and nothing else. Cloning
+                // the transcript is the price, paid only on a turn that has
+                // one.
+                let noted: Vec<Message>;
+                let outgoing: &[Message] = match &self.turn_note {
+                    Some((at, note)) => {
+                        let at = (*at).min(self.messages.len());
+                        noted = [
+                            &self.messages[..at],
+                            std::slice::from_ref(note),
+                            &self.messages[at..],
+                        ]
+                        .concat();
+                        &noted
+                    }
+                    None => &self.messages,
+                };
                 let completed = self.model.complete_streaming(
-                    &self.messages,
+                    outgoing,
                     &schemas,
                     &crate::reasoning::CompletionOptions::default(),
                     Some(&self.cancel),
-                    &mut |chunk| renderer.assistant_delta(chunk),
+                    &mut |chunk| {
+                        if !holding {
+                            return renderer.assistant_delta(chunk);
+                        }
+                        held.push_str(chunk);
+                        if !crate::model::may_open_text_tool_call(&held) {
+                            holding = false;
+                            renderer.assistant_delta(&std::mem::take(&mut held));
+                        }
+                    },
                 );
                 let duration = start.elapsed().as_millis() as u64;
                 self.renderer.working_done();
                 let e = match completed {
-                    Ok(completion) => break (completion, duration),
+                    Ok(completion) => break (completion, duration, held),
                     Err(e) => e,
                 };
                 // A cancel raised while the model was replying surfaces
@@ -1398,8 +1603,27 @@ impl Agent {
                 }
                 break 'run Outcome::Error(stated.explain().into());
             };
-            let msg = completion.message;
+            let mut msg = completion.message;
             let telemetry = completion.telemetry;
+            // A small local model sometimes writes its tool call as text.
+            // Recovered calls replace the text and take the ordinary path
+            // below, policy and approval included. The strict rule is on
+            // `recover_text_tool_calls`.
+            let recovered = if msg.tool_calls.is_empty() && msg.finish_reason != "length" {
+                crate::model::recover_text_tool_calls(&msg.content, self.messages.len(), &|name| {
+                    self.registry.has_tool(name)
+                })
+            } else {
+                None
+            };
+            match recovered {
+                Some(calls) => {
+                    msg.tool_calls = calls;
+                    msg.content.clear();
+                }
+                None if !held.is_empty() => self.renderer.assistant_delta(&held),
+                None => {}
+            }
             // The reply landed, so the next step starts with its own budget.
             reasks = 0;
 
@@ -1408,6 +1632,7 @@ impl Agent {
                 seq,
                 tokens_used: usage,
                 duration_ms: duration,
+                output_tokens: telemetry.usage.and_then(|u| u.output_tokens),
                 identity,
             });
 
@@ -1512,6 +1737,7 @@ impl Agent {
                 self.trace(|seq, identity| TraceEvent::ToolCall {
                     seq,
                     tool_name: call.name.clone(),
+                    call_hash: call_hash(call),
                     identity,
                 });
 
@@ -1605,6 +1831,14 @@ impl Agent {
                     &out.summary,
                     call.description(),
                 );
+                // The summary stays the one word everything else matches on.
+                // The reason is shown beside it, read from the result the
+                // model is about to get and never written back into it.
+                if !succeeded {
+                    if let Some(reason) = crate::render::refusal_reason(&out.content) {
+                        self.renderer.tool_refused(&reason);
+                    }
+                }
 
                 #[cfg(feature = "otel")]
                 {
@@ -1618,14 +1852,35 @@ impl Agent {
                 } else {
                     denial_streak = 0;
                 }
-                let repeated = repeats.observe(call, &out.content, self.cx.changes().len());
+                // Both guards see every call. The exact one is asked first so
+                // an identical repeat keeps its own wording.
+                let changes = self.cx.changes().len();
+                let identical = repeats.observe(call, &out.content, changes);
+                let failing = failures.observe(call, &out.summary, changes);
+                let correction = if identical {
+                    Some(REPEAT_CORRECTION.to_string())
+                } else {
+                    failing
+                };
                 self.push_message(
                     Message::tool_result(&call.id, out.content),
                     MessageMetadata::default(),
                 );
-                if repeated {
-                    stop = Some(Outcome::RepeatedAction);
-                    break;
+                if let Some(correction) = correction {
+                    if repeat_corrected {
+                        stop = Some(Outcome::RepeatedAction);
+                        break;
+                    }
+                    // First trip: the model gets one correction and both
+                    // streaks start over. The message waits until every call
+                    // in this reply has its result, because a message between
+                    // a call and its result is a transcript a provider may
+                    // refuse.
+                    repeat_corrected = true;
+                    correction_due = Some(correction);
+                    repeats = RepeatGuard::default();
+                    failures = FailureGuard::default();
+                    denial_streak = 0;
                 }
                 if denial_streak >= DENIAL_STREAK_LIMIT {
                     stop = Some(Outcome::Blocked);
@@ -1634,6 +1889,9 @@ impl Agent {
             }
             if let Some(outcome) = stop {
                 break outcome;
+            }
+            if let Some(correction) = correction_due.take() {
+                self.push_message(Message::user(correction), MessageMetadata::default());
             }
             step += 1;
         };
@@ -3175,28 +3433,160 @@ mod tests {
             .starts_with(crate::compaction::SUMMARY_MARKER_PREFIX));
     }
 
-    /// The REPL's `/skill` sentence reaches the model and never the store,
-    /// and the question typed after it is still recorded.
-    #[test]
-    fn append_unrecorded_reaches_the_model_and_not_the_recorder() {
-        #[derive(Default)]
-        struct Recorded(Arc<Mutex<Vec<Message>>>);
-        impl RunRecorder for Recorded {
-            fn message(&mut self, m: &Message) {
-                self.0.lock().unwrap().push(m.clone());
-            }
-            fn change(&mut self, _c: &FileChange) {}
+    /// A model that keeps every request it was sent.
+    #[derive(Clone)]
+    struct Capturing {
+        inner: Scripted,
+        requests: Arc<Mutex<Vec<Vec<Message>>>>,
+    }
+    impl Model for Capturing {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
         }
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let mut a = agent(Scripted::new(vec![text("done")]))
-            .with_recorder(Box::new(Recorded(seen.clone())));
-        a.append_unrecorded(Message::user("load the skill"));
-        a.run("the question");
+        fn complete(&self, m: &[Message], _t: &[Value]) -> Result<AssistantMessage, BoxErr> {
+            self.requests.lock().unwrap().push(m.to_vec());
+            self.inner.pop().map(|completion| completion.message)
+        }
+    }
 
-        assert!(a.messages.iter().any(|m| m.text() == "load the skill"));
-        let recorded = seen.lock().unwrap().clone();
-        assert!(recorded.iter().all(|m| m.text() != "load the skill"));
-        assert!(recorded.iter().any(|m| m.text() == "the question"));
+    const NOTE: &str = "The person chose the skill `demo` for this message.";
+
+    fn noted_agent(
+        replies: Vec<AssistantMessage>,
+        path: &std::path::Path,
+    ) -> (Agent, Arc<Mutex<Vec<Vec<Message>>>>) {
+        let store = crate::session::Store::open_at(path).unwrap();
+        store.create_session("s1", "chat", "/r", "m").unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let a = Agent::new(
+            Box::new(Capturing {
+                inner: Scripted::new(replies),
+                requests: requests.clone(),
+            }),
+            "sys",
+            5,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .with_recorder(Box::new(crate::recorder::SqliteRecorder::new(
+            crate::session::Store::open_at(path).unwrap(),
+            "s1".into(),
+            0,
+            0,
+        )));
+        (a, requests)
+    }
+
+    /// The REPL's `/skill` sentence is on the request for the turn that
+    /// named the skill, in front of what the person typed, and nowhere
+    /// else: not in the transcript, not in `messages`, not in `task`, and
+    /// not on the next turn's request. The store is read back from disk,
+    /// because the store is what recall, memory, title and branch read.
+    #[test]
+    fn a_turn_note_reaches_the_model_for_one_turn_and_never_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        // The first line of a fresh session, which is the case where the
+        // note would otherwise be the first thing a store ever saw.
+        let (mut a, requests) = noted_agent(vec![text("loaded"), text("again")], &path);
+
+        let (outcome, turn_start) = a.run_with_note(NOTE, "/demo do the thing");
+        assert!(matches!(outcome, Outcome::Complete(_)));
+        assert_eq!(a.messages[turn_start].text(), "/demo do the thing");
+        assert!(matches!(a.run("and then"), Outcome::Complete(_)));
+
+        let requests = requests.lock().unwrap().clone();
+        let first: Vec<String> = requests[0].iter().map(|m| m.text().into_owned()).collect();
+        assert_eq!(first, ["sys", NOTE, "/demo do the thing"]);
+        assert_eq!(requests[0][1].role, "user");
+        assert!(
+            requests[1].iter().all(|m| !m.text().contains(NOTE)),
+            "the note outlived its turn"
+        );
+        assert!(a.messages.iter().all(|m| !m.text().contains(NOTE)));
+
+        let store = crate::session::Store::open_at(&path).unwrap();
+        let stored: Vec<String> = store
+            .load_messages("s1")
+            .unwrap()
+            .iter()
+            .map(|m| m.text().into_owned())
+            .collect();
+        assert_eq!(
+            stored,
+            ["sys", "/demo do the thing", "loaded", "and then", "again"]
+        );
+        assert!(!store.session("s1").unwrap().unwrap().task.contains(NOTE));
+    }
+
+    /// A run that ends any other way drops the note too.
+    #[test]
+    fn a_turn_note_is_dropped_when_the_run_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut a, requests) = noted_agent(vec![text("later")], &dir.path().join("s.db"));
+        a.max_steps = 0;
+        assert!(matches!(a.run_with_note(NOTE, "one").0, Outcome::StepLimit));
+        a.max_steps = 5;
+        a.run("two");
+        let requests = requests.lock().unwrap();
+        assert!(requests[0].iter().all(|m| !m.text().contains(NOTE)));
+    }
+
+    /// A compaction during a noted turn never hands the note to the
+    /// summarizer, whose words are stored, and records a boundary that is
+    /// the true store seq. The note is not a transcript message, so it
+    /// cannot put the live indexes out of step with the store.
+    #[test]
+    fn a_turn_note_is_never_summarized_and_does_not_move_the_boundary() {
+        struct Reading(Arc<Mutex<Vec<Message>>>);
+        impl Summarizer for Reading {
+            fn summarize(&mut self, older: &[Message], _f: Option<&str>) -> Result<String, String> {
+                self.0.lock().unwrap().extend(older.iter().cloned());
+                Ok(full_summary())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let (a, requests) = noted_agent(vec![text("done")], &path);
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let mut a = a
+            .with_context_budget(ContextBudget::default().with_limit(Some(200)))
+            .with_summarizer(Box::new(Reading(read.clone())));
+        // Ten earlier exchanges, recorded the way a REPL records them.
+        for i in 0..10 {
+            a.push_message(
+                Message::user(format!("a question about something {i}")),
+                MessageMetadata::default(),
+            );
+            a.push_message(
+                Message::assistant(format!("answer {i}")),
+                MessageMetadata::default(),
+            );
+        }
+
+        let (_, turn_start) = a.run_with_note(NOTE, "/demo do the thing");
+
+        let read = read.lock().unwrap();
+        assert!(!read.is_empty(), "nothing was summarized");
+        assert!(read.iter().all(|m| !m.text().contains(NOTE)));
+        // Still sent, and still immediately in front of the person's words.
+        let sent = &requests.lock().unwrap()[0];
+        let at = sent.iter().position(|m| m.text() == NOTE).unwrap();
+        assert_eq!(sent[at + 1].text(), "/demo do the thing");
+        assert_eq!(a.messages[turn_start].text(), "/demo do the thing");
+
+        let store = crate::session::Store::open_at(&path).unwrap();
+        let c = store.latest_compaction("s1").unwrap().unwrap();
+        let all = store.load_messages("s1").unwrap();
+        assert!(!c.summary.contains(NOTE));
+        // Seq 0 is the system message, which a summary never covers.
+        assert_eq!(
+            all[c.boundary_seq as usize].text(),
+            read.last().unwrap().text(),
+            "the boundary is the last message the summary covered"
+        );
+        assert!(all.iter().all(|m| !m.text().contains(NOTE)));
     }
 
     /// Compaction affects what is sent. The recorder has already been handed
@@ -3835,17 +4225,242 @@ mod tests {
 
     #[test]
     fn three_identical_no_change_observations_stop() {
+        // Three trip the guard and earn one correction; three more stop.
+        let model = Scripted::new((0..6).map(|_| wants_tool("read_file")).collect());
+        let left = model.clone();
+        let mut a =
+            configured_agent(model, ApprovalMode::NonInteractive).register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }));
+        assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
+        assert_eq!(
+            left.remaining(),
+            0,
+            "the run stopped before the second trip"
+        );
+        let corrections = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == REPEAT_CORRECTION)
+            .count();
+        assert_eq!(corrections, 1);
+    }
+
+    #[test]
+    fn a_model_that_heeds_the_repeat_correction_finishes() {
+        let mut replies: Vec<_> = (0..3).map(|_| wants_tool("read_file")).collect();
+        replies.push(text("done"));
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }));
+        match a.run("hi") {
+            Outcome::Complete(answer) => assert_eq!(answer, "done"),
+            other => panic!("expected Complete, got {}", other.describe()),
+        }
+        // The correction comes after the third result, never before it.
+        let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles[roles.len() - 3..], ["tool", "user", "assistant"]);
+        assert_eq!(a.messages[a.messages.len() - 2].text(), REPEAT_CORRECTION);
+    }
+
+    /// Both calls of one reply get their results before the correction, so
+    /// no message ever sits between a call and its result.
+    #[test]
+    fn the_repeat_correction_waits_for_every_result_of_the_reply() {
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "a"}),
+        };
         let replies = vec![
-            wants_tool("read_file"),
-            wants_tool("read_file"),
-            wants_tool("read_file"),
+            AssistantMessage {
+                content: String::new(),
+                tool_calls: vec![call("a"), call("b"), call("c"), call("d")],
+                finish_reason: "tool_calls".into(),
+                reasoning_content: None,
+            },
+            text("done"),
         ];
         let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
             .register(Box::new(StaticNamed {
                 name: "read_file",
                 content: "same",
             }));
-        assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            roles[roles.len() - 7..],
+            [
+                "assistant",
+                "tool",
+                "tool",
+                "tool",
+                "tool",
+                "user",
+                "assistant"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_call_written_as_text_runs_and_leaves_no_text_behind() {
+        let replies = vec![
+            text("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}</tool_call>"),
+            text("done"),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "file body",
+            }));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let call = a
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .expect("the text call was not recovered");
+        assert_eq!(call.text(), "");
+        assert_eq!(call.tool_calls[0].name, "read_file");
+        let result = a.messages.iter().find(|m| m.role == "tool").unwrap();
+        assert_eq!(result.text(), "file body");
+        assert_eq!(
+            result.tool_call_id.as_deref(),
+            Some(call.tool_calls[0].id.as_str())
+        );
+    }
+
+    struct DeltaRenderer(Arc<Mutex<Vec<String>>>);
+    impl crate::render::Renderer for DeltaRenderer {
+        fn tool(&mut self, _name: &str, _summary: &str) {}
+        fn verify(&mut self, _command: &str, _passed: bool) {}
+        fn notice(&mut self, _text: &str) {}
+        fn assistant(&mut self, _text: &str) {}
+        fn assistant_delta(&mut self, chunk: &str) {
+            self.0.lock().unwrap().push(chunk.to_string());
+        }
+    }
+
+    /// The browser draws deltas as they come, so the text of a recovered
+    /// call must never reach the renderer, and text that only looked like a
+    /// call until the reply ended must still arrive.
+    #[test]
+    fn a_recovered_call_is_never_shown_and_a_lookalike_answer_still_is() {
+        let lookalike = "{\"name\":\"no_such_tool\",\"arguments\":{}}";
+        let replies = vec![
+            text("```json\n{\"name\":\"read_file\",\"arguments\":{}}\n```"),
+            text(lookalike),
+        ];
+        let deltas = Arc::new(Mutex::new(Vec::new()));
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }))
+            .with_renderer(Box::new(DeltaRenderer(deltas.clone())));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        assert_eq!(*deltas.lock().unwrap(), [lookalike]);
+    }
+
+    /// A scripted model that streams its text one character at a time.
+    #[derive(Clone)]
+    struct Chunked(Scripted);
+    impl Model for Chunked {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
+        }
+        fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[Value],
+        ) -> Result<AssistantMessage, BoxErr> {
+            self.0.complete(messages, tools)
+        }
+        fn complete_streaming(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _options: &crate::reasoning::CompletionOptions,
+            _cancel: Option<&CancelToken>,
+            on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ModelCompletion, BoxErr> {
+            let completion = self.0.pop()?;
+            for c in completion.message.content.chars() {
+                on_delta(c.encode_utf8(&mut [0; 4]));
+            }
+            Ok(completion)
+        }
+    }
+
+    /// The gate one character at a time: a call split across deltas is never
+    /// shown, a quoted call is released at the first character that rules a
+    /// call out, and nothing is lost or reordered on the way.
+    #[test]
+    fn the_delta_gate_holds_a_call_split_across_chunks() {
+        let call = "<tool_call>{\"name\":\"read_file\",\"arguments\":{}}</tool_call>";
+        let answer = format!("```json\n[1]\n``` and {call}");
+        let model = Chunked(Scripted::new(vec![text(call), text(&answer)]));
+        let deltas = Arc::new(Mutex::new(Vec::new()));
+        let mut a = Agent::new(
+            Box::new(model),
+            "sys",
+            10,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .register(Box::new(StaticNamed {
+            name: "read_file",
+            content: "same",
+        }))
+        .with_renderer(Box::new(DeltaRenderer(deltas.clone())));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let deltas = deltas.lock().unwrap();
+        assert_eq!(deltas.concat(), answer);
+        // Held up to the `[` that rules a call out, then one delta a character.
+        assert_eq!(deltas[0], "```json\n[");
+        assert!(deltas.len() > 2);
+    }
+
+    /// A recovered call is a call: an edit under a mode that approves
+    /// nothing is denied exactly as a native one is.
+    #[test]
+    fn a_recovered_text_call_goes_through_approval() {
+        let replies = vec![text("{\"name\":\"custom\",\"arguments\":{}}"), text("done")];
+        let ran = Arc::new(AtomicBool::new(false));
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
+            Box::new(RecordingNamed {
+                name: "custom",
+                ran: ran.clone(),
+            }),
+        );
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let result = a.messages.iter().find(|m| m.role == "tool").unwrap();
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(result.text().starts_with("denied"), "{}", result.text());
+    }
+
+    #[test]
+    fn an_unregistered_or_quoted_text_call_stays_an_answer() {
+        for answer in [
+            "{\"name\":\"no_such_tool\",\"arguments\":{}}",
+            "Call it like this: <tool_call>{\"name\":\"read_file\",\"arguments\":{}}</tool_call>",
+        ] {
+            let mut a = configured_agent(
+                Scripted::new(vec![text(answer)]),
+                ApprovalMode::NonInteractive,
+            )
+            .register(Box::new(StaticNamed {
+                name: "read_file",
+                content: "same",
+            }));
+            match a.run("hi") {
+                Outcome::Complete(got) => assert_eq!(got, answer),
+                other => panic!("expected Complete, got {}", other.describe()),
+            }
+        }
     }
 
     /// The description is display only, so three of the same command under
@@ -3878,6 +4493,319 @@ mod tests {
         .collect();
         assert_eq!(worded_trips, bare_trips);
         assert_eq!(worded_trips, vec![false, false, true]);
+    }
+
+    fn patch_call(path: &str, search: &str) -> ToolCall {
+        ToolCall {
+            id: "1".into(),
+            name: "apply_patch".into(),
+            arguments: json!({"patch": format!(
+                "------ {path}\n<<<<<<< SEARCH\n{search}\n=======\nnew\n>>>>>>> REPLACE\n"
+            )}),
+        }
+    }
+
+    fn shell_call(command: &str) -> ToolCall {
+        ToolCall {
+            id: "1".into(),
+            name: "run_command".into(),
+            arguments: json!({"command": command}),
+        }
+    }
+
+    /// Feeds one guard a run of calls and says which of them tripped it.
+    fn failure_trips(observations: &[(ToolCall, &str, usize)]) -> Vec<bool> {
+        let mut guard = FailureGuard::default();
+        observations
+            .iter()
+            .map(|(call, summary, changes)| guard.observe(call, summary, *changes).is_some())
+            .collect()
+    }
+
+    #[test]
+    fn a_failing_edit_of_one_file_with_varied_text_trips_the_failure_guard() {
+        let mut guard = FailureGuard::default();
+        let mut said = None;
+        for search in ["fn a()", "fn a( )", "fn a() {", "pub fn a()"] {
+            assert!(said.is_none(), "tripped early");
+            said = guard.observe(&patch_call("src/lib.rs", search), "0/1 blocks applied", 0);
+        }
+        let said = said.expect("the fourth failure trips");
+        assert!(said.contains("apply_patch"), "{said}");
+        assert!(said.contains("src/lib.rs"), "{said}");
+        // `./` in front of the path is the same file.
+        let dotted = failure_trips(&[
+            (patch_call("src/lib.rs", "a"), "0/1 blocks applied", 0),
+            (patch_call("./src/lib.rs", "b"), "0/1 blocks applied", 0),
+            (patch_call("src/lib.rs", "c"), "0/1 blocks applied", 0),
+            (patch_call("./src/lib.rs", "d"), "0/1 blocks applied", 0),
+        ]);
+        assert_eq!(dotted, [false, false, false, true]);
+    }
+
+    #[test]
+    fn a_failing_command_with_varied_flags_trips_the_failure_guard() {
+        let mut guard = FailureGuard::default();
+        let mut said = None;
+        for (command, summary) in [
+            ("cargo test", "exited 101"),
+            ("cargo test -- --nocapture", "exited 101"),
+            ("cargo test --lib 2>&1 | tail -20", "exited 1"),
+            ("cd core && cargo test", "timed out"),
+        ] {
+            assert!(said.is_none(), "tripped early");
+            said = guard.observe(&shell_call(command), summary, 0);
+        }
+        let said = said.expect("the fourth failure trips");
+        assert!(said.contains("run_command"), "{said}");
+        assert!(said.contains("cargo"), "{said}");
+        // A path argument is a target too: write_file refused four times.
+        let write = |content: &str| ToolCall {
+            id: "1".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": "../out.txt", "content": content}),
+        };
+        let writes = failure_trips(&[
+            (write("a"), "error", 0),
+            (write("b"), "error", 0),
+            (write("c"), "error", 0),
+            (write("d"), "error", 0),
+        ]);
+        assert_eq!(writes, [false, false, false, true]);
+    }
+
+    #[test]
+    fn progress_never_trips_the_failure_guard() {
+        let read = |path: &str| ToolCall {
+            id: "1".into(),
+            name: "read_file".into(),
+            arguments: json!({"path": path}),
+        };
+        let none = |observations: &[(ToolCall, &str, usize)], what: &str| {
+            let trips = failure_trips(observations);
+            assert!(trips.iter().all(|tripped| !tripped), "{what}: {trips:?}");
+        };
+        none(
+            &[
+                (read("a.rs"), "error", 0),
+                (read("b.rs"), "error", 0),
+                (read("c.rs"), "error", 0),
+                (read("d.rs"), "error", 0),
+                (read("e.rs"), "error", 0),
+            ],
+            "missing files, a different one each time",
+        );
+        none(
+            &[
+                (patch_call("a.rs", "1"), "1/1 blocks applied", 1),
+                (patch_call("a.rs", "2"), "1/1 blocks applied", 2),
+                (patch_call("a.rs", "3"), "1/1 blocks applied", 3),
+                (patch_call("a.rs", "4"), "1/1 blocks applied", 4),
+                (patch_call("a.rs", "5"), "1/1 blocks applied", 5),
+            ],
+            "edits that apply",
+        );
+        none(
+            &[
+                (shell_call("cargo test"), "exited 101", 1),
+                (shell_call("cargo test"), "exited 101", 2),
+                (shell_call("cargo test -q"), "exited 101", 3),
+                (shell_call("cargo test"), "exited 101", 4),
+                (shell_call("cargo test"), "exited 101", 5),
+            ],
+            "a test run after each real change",
+        );
+        none(
+            &[
+                (shell_call("cargo test"), "exited 101", 0),
+                (shell_call("cargo test -q"), "exited 101", 0),
+                (shell_call("cargo test"), "exited 101", 0),
+                (read("src/lib.rs"), "src/lib.rs (10 lines)", 0),
+                (shell_call("cargo test"), "exited 101", 0),
+                (shell_call("cargo test -q"), "exited 101", 0),
+                (shell_call("cargo test"), "exited 101", 0),
+            ],
+            "any other call in between starts the streak over",
+        );
+        none(
+            &[
+                (patch_call("a.rs", "1"), "0/1 blocks applied", 0),
+                (patch_call("b.rs", "1"), "0/1 blocks applied", 0),
+                (patch_call("a.rs", "2"), "0/1 blocks applied", 0),
+                (patch_call("b.rs", "2"), "0/1 blocks applied", 0),
+                (patch_call("a.rs", "3"), "0/1 blocks applied", 0),
+            ],
+            "failures on different files",
+        );
+        none(
+            &[
+                (shell_call("grep -rn alpha src"), "exited 1", 0),
+                (shell_call("grep -rn beta src"), "exited 1", 0),
+                (shell_call("grep -rn gamma src"), "exited 1", 0),
+                (shell_call("grep -rn delta src"), "exited 1", 0),
+                (shell_call("grep -rn epsilon src"), "exited 1", 0),
+            ],
+            "a search that finds nothing is an answer",
+        );
+        none(
+            &[
+                (shell_call("cd src && grep -rn alpha ."), "exited 1", 0),
+                (shell_call("cd src && grep -rn beta ."), "exited 1", 0),
+                (shell_call("cd src && grep -rn gamma ."), "exited 1", 0),
+                (shell_call("cd src && grep -rn delta ."), "exited 1", 0),
+                (shell_call("cd src && ls nowhere"), "exited 1", 0),
+                (shell_call("cd src && cat nothing"), "exited 1", 0),
+                (shell_call("cd src && wc -l missing"), "exited 1", 0),
+            ],
+            "a leading cd is not the command",
+        );
+        none(
+            &[
+                (shell_call("ls a"), "exited 0", 0),
+                (shell_call("ls b"), "exited 0", 0),
+                (shell_call("ls c"), "exited 0", 0),
+                (shell_call("ls d"), "exited 0", 0),
+                (shell_call("ls e"), "finished", 0),
+            ],
+            "commands that succeed",
+        );
+        none(
+            &[
+                (patch_call("a.rs", "1"), "denied", 0),
+                (patch_call("a.rs", "2"), "denied", 0),
+                (patch_call("a.rs", "3"), "denied", 0),
+                (patch_call("a.rs", "4"), "denied", 0),
+            ],
+            "denials belong to the denial streak",
+        );
+        let untargeted = |n: u32| ToolCall {
+            id: "1".into(),
+            name: "take_note".into(),
+            arguments: json!({"text": n}),
+        };
+        none(
+            &[
+                (untargeted(1), "error", 0),
+                (untargeted(2), "error", 0),
+                (untargeted(3), "error", 0),
+                (untargeted(4), "error", 0),
+            ],
+            "a call with no target is not tracked",
+        );
+    }
+
+    /// The real `apply_patch` and the real shell, because the guard reads
+    /// the summaries those two write. If either changes its wording this
+    /// fails, where a stub tool returning `Err` would go on passing.
+    fn real_tools_agent(model: Scripted, dir: &std::path::Path) -> Agent {
+        Agent::new(
+            Box::new(model),
+            "sys",
+            20,
+            dir.to_path_buf(),
+            cancel_token(),
+            ApprovalMode::AutoApprove,
+        )
+        .register(Box::new(crate::tools::patch::ApplyPatch))
+        .register(Box::new(crate::tools::shell::RunCommand))
+    }
+
+    #[test]
+    fn a_varied_failing_edit_is_corrected_once_and_then_stops_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        let replies: Vec<_> = (0..8)
+            .map(|n| {
+                let call = patch_call("a.txt", &format!("not in the file {n}"));
+                wants_tool_with("apply_patch", call.arguments)
+            })
+            .collect();
+        let model = Scripted::new(replies);
+        let left = model.clone();
+        let mut a = real_tools_agent(model, dir.path());
+        assert!(matches!(a.run("edit a.txt"), Outcome::RepeatedAction));
+        assert_eq!(
+            left.remaining(),
+            0,
+            "the run stopped before the second trip"
+        );
+        let corrections: Vec<String> = a
+            .messages
+            .iter()
+            .skip(2)
+            .filter(|m| m.role == "user")
+            .map(|m| m.text().into_owned())
+            .collect();
+        assert_eq!(corrections.len(), 1, "{corrections:?}");
+        assert!(corrections[0].contains("apply_patch"), "{corrections:?}");
+        assert!(corrections[0].contains("a.txt"), "{corrections:?}");
+        // The correction sits after the fourth result: system, user, four
+        // call and result pairs, then it.
+        assert_eq!(a.messages[10].role, "user");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "hello\n"
+        );
+    }
+
+    #[test]
+    fn a_varied_failing_command_is_corrected_and_a_model_that_listens_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut replies: Vec<_> = ["", " -l", " -a", " -la"]
+            .into_iter()
+            .map(|flags| {
+                wants_tool_with(
+                    "run_command",
+                    json!({"command": format!("ls{flags} no-such-directory")}),
+                )
+            })
+            .collect();
+        replies.push(text("It is not there."));
+        let mut a = real_tools_agent(Scripted::new(replies), dir.path());
+        match a.run("list it") {
+            Outcome::Complete(answer) => assert_eq!(answer, "It is not there."),
+            other => panic!("expected Complete, got {}", other.describe()),
+        }
+        let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles[roles.len() - 3..], ["tool", "user", "assistant"]);
+        let said = a.messages[a.messages.len() - 2].text();
+        assert!(
+            said.contains("run_command") && said.contains("ls"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn edits_that_apply_between_failing_test_runs_never_trip_a_guard() {
+        // Edit, test, edit, test: the command fails every time with the same
+        // head, and every run follows a real change, so nothing is stuck.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "0\n").unwrap();
+        let mut replies = Vec::new();
+        for n in 0..6 {
+            let call = patch_call("a.txt", &n.to_string());
+            let mut arguments = call.arguments;
+            arguments["patch"] = json!(format!(
+                "------ a.txt\n<<<<<<< SEARCH\n{n}\n=======\n{}\n>>>>>>> REPLACE\n",
+                n + 1
+            ));
+            replies.push(wants_tool_with("apply_patch", arguments));
+            replies.push(wants_tool_with(
+                "run_command",
+                json!({"command": "ls no-such-directory"}),
+            ));
+        }
+        replies.push(text("done"));
+        let mut a = real_tools_agent(Scripted::new(replies), dir.path());
+        match a.run("fix it") {
+            Outcome::Complete(answer) => assert_eq!(answer, "done"),
+            other => panic!("expected Complete, got {}", other.describe()),
+        }
+        assert_eq!(a.messages.iter().filter(|m| m.role == "user").count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "6\n"
+        );
     }
 
     #[test]
@@ -3919,11 +4847,9 @@ mod tests {
 
     #[test]
     fn repeated_denials_are_guarded() {
-        let replies = vec![
-            wants_tool("custom"),
-            wants_tool("custom"),
-            wants_tool("custom"),
-        ];
+        // The correction resets the denial streak with the repeat streak, so
+        // identical denials still end as a repeat and not as Blocked.
+        let replies = (0..6).map(|_| wants_tool("custom")).collect();
         let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove);
         assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
     }
@@ -5116,6 +6042,22 @@ mod tests {
         }
     }
 
+    /// A tryout runs eighteen agent tasks with every command auto-approved
+    /// and holds the model for minutes. A person starts one, from the
+    /// terminal or the "Test this model" button, and nothing the model can
+    /// call does. (ADR 0168)
+    #[test]
+    fn no_tool_starts_a_tryout() {
+        let a = agent(Scripted::new(vec![])).register_builtins_filtered(None);
+        let names = a.tool_names();
+        for forbidden in ["tryout", "start_tryout", "test_model", "benchmark"] {
+            assert!(
+                !names.iter().any(|n| n == forbidden),
+                "{forbidden} is registered as a tool: {names:?}"
+            );
+        }
+    }
+
     /// Custom emoji are files a person adds in the settings pane, and the
     /// routes that add, remove and list them are a person's, not a turn's: a
     /// tool that wrote one would be a turn putting a file on disk the renderer
@@ -5203,6 +6145,7 @@ mod tests {
             seq: 0,
             tokens_used: 150,
             duration_ms: 1000,
+            output_tokens: None,
             identity: TraceIdentity::default(),
         };
         let s = serde_json::to_string(&event).unwrap();
@@ -5212,6 +6155,8 @@ mod tests {
         assert_eq!(val["seq"], 0);
         assert_eq!(val["duration_ms"].as_u64(), Some(1000));
         assert_eq!(val["tokens_used"].as_u64(), Some(150));
+        // No usage reported is no field, never a zero.
+        assert!(val.get("output_tokens").is_none());
     }
 
     #[test]

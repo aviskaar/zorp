@@ -429,7 +429,7 @@ public final class AppState: SessionHost {
         wantsWorkspacePicker = true
     }
 
-    public func turnFinished() {
+    public func filesChanged() {
         filesGeneration += 1
         Task { await refreshKnownFiles() }
     }

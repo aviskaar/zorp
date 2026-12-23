@@ -919,13 +919,8 @@ fn run_agent(
     }
 
     if let (Some(plan), Some(name)) = (seed.as_mut(), chosen_skill.as_deref()) {
-        plan.records.push(
-            zorp_agent::Message::user(format!(
-                "The person chose the skill `{name}` for this message. \
-                 Load it with the `skill` tool before doing anything else."
-            ))
-            .into(),
-        );
+        plan.records
+            .push(zorp_agent::Message::user(zorp_agent::chosen_skill_note(name)).into());
     }
 
     // Say what compaction took before the turn starts, not after, so it reads

@@ -1146,6 +1146,104 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* "Test this model": zorp-agent tryout from the page (ADR 0168)        */
+/* ------------------------------------------------------------------ */
+
+/** One task's outcome. `not_run` means nothing was measured, never a fail. */
+export type TryoutTaskStatus = "pass" | "fail" | "not_run";
+
+export interface TryoutRunResult {
+  task: string;
+  repetition: number;
+  status: TryoutTaskStatus;
+  /** From a fixed list chosen in code. Empty for a pass. */
+  reason: string;
+  steps: number | null;
+  wall_secs: number;
+  output_tokens: number | null;
+  timed_ms: number;
+}
+
+/** The report `zorp-agent tryout` writes as JSON, passed through untouched. */
+export interface TryoutReport {
+  zorp_version: string;
+  model: string;
+  /** A description such as "ollama, loopback". Never a URL. */
+  endpoint: string;
+  hardware: { cpu: string; ram_gb: number | null; os: string };
+  sandbox: string;
+  max_steps: number;
+  timeout_secs: number;
+  repetitions: number;
+  total_wall_secs: number;
+  summary: {
+    passed: number;
+    attempted: number;
+    not_run: number;
+    output_tokens_per_sec: number | null;
+    median_steps: number | null;
+  };
+  runs: TryoutRunResult[];
+}
+
+/** A run in progress, or the last one finished. */
+export interface TryoutRun {
+  running: boolean;
+  /** The tasks asked for, in order. A cancelled run reaches fewer. */
+  tasks: string[];
+  full: boolean;
+  timeout_secs: number;
+  current: string | null;
+  cancelled: boolean;
+  runs: TryoutRunResult[];
+  report: TryoutReport | null;
+  /** The block exactly as the CLI prints it. */
+  text: string | null;
+}
+
+export interface TryoutStatus {
+  /** False when the server cannot find the `zorp-agent` program. */
+  available: boolean;
+  unavailable_reason: string | null;
+  configured: boolean;
+  model: string;
+  catalogue: string[];
+  quick: string[];
+  timeout_secs: number;
+  max_steps: number;
+  sandbox: string;
+  running: boolean;
+  run: TryoutRun | null;
+}
+
+export async function fetchTryout(): Promise<TryoutStatus> {
+  return request<TryoutStatus>("GET", "/api/tryout");
+}
+
+/** Start a run: the quick subset, or every task when `full`. 409 if one is running. */
+export async function startTryout(full: boolean): Promise<void> {
+  await request<unknown>("POST", "/api/tryout/start", { full });
+}
+
+export async function cancelTryout(): Promise<void> {
+  await request<unknown>("POST", "/api/tryout/cancel");
+}
+
+/**
+ * Call `onChange` whenever the server says a run moved. The frame is only a
+ * nudge: the caller reads `GET /api/tryout`, which is the whole state, so a
+ * missed frame costs nothing. Returns the function that stops watching.
+ */
+export function watchTryout(onChange: () => void): () => void {
+  const source = new EventSource(url("/api/tryout/events"));
+  // On open too: a run can move between the caller's last read and this
+  // connection, and a frame sent before it existed is gone.
+  source.onopen = onChange;
+  source.onmessage = onChange;
+  return () => source.close();
+}
+
 /** Start a session. Returns its id. */
 /** Whether the configured base URL is actually a zorp server.
  *

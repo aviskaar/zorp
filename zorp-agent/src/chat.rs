@@ -64,9 +64,11 @@ pub enum ChatCommand {
     /// as every other tool call is. A person typing this wants to know what
     /// the model has to choose from.
     Skills,
-    /// Load a skill for the next message: `/skill <name> <prompt>`. If there
-    /// is no prompt the skill's instructions are sent with whatever the
-    /// REPL line has.
+    /// Name an installed skill for one message: `/skill <name> <prompt>`.
+    ///
+    /// A name, never a body. The turn carries [`chosen_skill_note`] and the
+    /// model loads the skill with the `skill` tool, gated as every call is.
+    /// With no prompt it is a usage line and not a turn.
     Skill(String, Option<String>),
     LoadCapsule(String),
     UnloadCapsule(String),
@@ -93,6 +95,8 @@ pub const COMMANDS: &[&str] = &[
     "model",
     "dial",
     "context",
+    "compact",
+    "doctor",
     "diff",
     "status",
     "undo",
@@ -103,12 +107,42 @@ pub const COMMANDS: &[&str] = &[
     "tools",
     "reasoning",
     "capsules",
+    "skills",
     "skill",
     "load",
     "unload",
     "capsule-create",
     "branch",
+    "recall",
+    "panel",
+    "project",
 ];
+
+/// The one sentence that tells the model a person chose a skill for this
+/// message (ADR 0147, 0165).
+///
+/// Zorp's words and the skill's name, nothing from the skill's file. The
+/// browser puts it on the seed and the REPL sends it with
+/// `Agent::run_with_note`; on both it reaches the model for that turn and
+/// never the store. One function so the two surfaces cannot say different
+/// things.
+pub fn chosen_skill_note(name: &str) -> String {
+    format!(
+        "The person chose the skill `{name}` for this message. \
+         Load it with the `skill` tool before doing anything else."
+    )
+}
+
+/// Whether these messages hold a `skill` tool call for `name`.
+///
+/// Given the messages of the turn that named the skill, this is what the
+/// "did not load" line is derived from: the call, in code, not the model's
+/// account of what it did.
+pub fn called_skill(turn: &[crate::Message], name: &str) -> bool {
+    turn.iter().flat_map(|m| m.tool_calls.iter()).any(|c| {
+        c.name == "skill" && c.arguments.get("name").and_then(|v| v.as_str()) == Some(name)
+    })
+}
 
 /// Parse one line of REPL input. A leading `/` marks a command (case-insensitive,
 /// first word only); anything else, including an empty line, is `Say`.
@@ -452,6 +486,38 @@ mod tests {
                 name: "foo".to_string(),
                 description: "does the thing".to_string()
             }
+        );
+    }
+
+    #[test]
+    fn the_did_not_load_line_is_derived_from_the_call_and_its_name() {
+        let call = |skill: &str| {
+            crate::Message::assistant_with_calls(
+                "",
+                vec![crate::ToolCall {
+                    id: "1".into(),
+                    name: "skill".into(),
+                    arguments: serde_json::json!({ "name": skill }),
+                }],
+            )
+        };
+        assert!(called_skill(&[call("demo")], "demo"));
+        assert!(!called_skill(&[call("other")], "demo"));
+        // Saying so is not doing so.
+        assert!(!called_skill(
+            &[crate::Message::assistant("I loaded demo")],
+            "demo"
+        ));
+    }
+
+    /// The sentence is #252's, word for word. The browser and the REPL both
+    /// send what this returns.
+    #[test]
+    fn the_sentence_is_the_one_the_issue_wrote() {
+        assert_eq!(
+            chosen_skill_note("demo"),
+            "The person chose the skill `demo` for this message. \
+             Load it with the `skill` tool before doing anything else."
         );
     }
 

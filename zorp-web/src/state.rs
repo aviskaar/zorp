@@ -175,6 +175,9 @@ pub struct AppState {
     pub code_index: Arc<crate::code::IndexJob>,
     /// The one semantic index build this server may have going (#369).
     pub code_search: Arc<crate::code::IndexJob>,
+    /// The one "Test this model" run this server may have going, and the
+    /// last result (ADR 0168).
+    pub tryout: Arc<crate::tryout::Job>,
     /// Developer mode pretraining state (env, supervisor, model registry).
     #[cfg(feature = "train")]
     pub dev_state: Option<Arc<crate::train::DevState>>,
@@ -218,6 +221,13 @@ impl AppState {
     /// saved path.
     pub fn with_workspace(mut self, root: std::path::PathBuf) -> Self {
         self.workspace_flag = Some(root);
+        self
+    }
+
+    /// Name the `zorp-agent` program a tryout runs, rather than looking for
+    /// it beside this one and on `PATH`.
+    pub fn with_tryout_agent(mut self, exe: std::path::PathBuf) -> Self {
+        self.tryout = Arc::new(crate::tryout::Job::with_exe(exe));
         self
     }
 

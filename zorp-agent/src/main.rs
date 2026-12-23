@@ -210,13 +210,19 @@ struct Cli {
     /// Attach image file(s) to the prompt. Can be specified multiple times.
     #[arg(long = "image", global = true, value_name = "PATH")]
     images: Vec<PathBuf>,
+    /// What `tryout` runs each task under: nobody is asked anything, the
+    /// file tools are allowed, and the shell runs only what
+    /// `Policy::confined_to` lets through. It wins over --yes. Only a
+    /// one-shot run takes it; with a subcommand it is refused, not ignored.
+    #[arg(long, global = true, hide = true)]
+    confined: bool,
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     task: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Overrides {
     flavor: Option<String>,
     model: Option<String>,
@@ -387,6 +393,34 @@ enum Command {
     /// usable in a script and safe to paste into a bug report: no key, no
     /// token and no manifest contents are printed.
     Doctor,
+    /// Find out whether the configured model can drive this agent.
+    ///
+    /// Runs a few small tasks with the real agent, each in a fresh temporary
+    /// directory, no Docker, and prints one block that is safe to paste:
+    /// pass rate, speed and hardware, with no URL, key, hostname or path.
+    /// A task that could not run is reported as not run, never as a fail.
+    /// The same result is written as JSON. Uses --model, --base-url,
+    /// --provider, --max-steps (20) and --sandbox like a plain run, and a
+    /// flavor's model settings. Commands the model writes run on this
+    /// machine, auto-approved.
+    Tryout {
+        /// Only these tasks, comma separated. --list shows the names.
+        #[arg(long, value_delimiter = ',')]
+        tasks: Vec<String>,
+        /// Print the task names and exit.
+        #[arg(long)]
+        list: bool,
+        /// How many times to run each task.
+        #[arg(long, default_value_t = 1)]
+        reps: u32,
+        /// Seconds one run of one task may take before it is killed.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Where to write the JSON result. Defaults to a dated file in the
+        /// `tryout` directory beside the session store.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Say what zorp keeps on this machine, and clear part of it.
     ///
     /// With no flag it lists the files and their sizes and changes nothing.
@@ -489,6 +523,10 @@ enum Command {
 
 fn main() {
     let cli = Cli::parse();
+    if cli.confined && cli.command.is_some() {
+        eprintln!("zorp-agent: --confined is for a one-shot task run only");
+        std::process::exit(2);
+    }
 
     #[cfg(feature = "otel")]
     let _otel_guard = match &cli.command {
@@ -536,6 +574,13 @@ fn main() {
         Some(Command::Projects { action }) => projects(action),
         Some(Command::Dreams { action }) => dreams(action),
         Some(Command::Doctor) => doctor(&overrides),
+        Some(Command::Tryout {
+            tasks,
+            list,
+            reps,
+            timeout,
+            out,
+        }) => tryout(&tasks, list, reps, timeout, out, &overrides),
         Some(Command::Data {
             clear_conversations,
             clear_index,
@@ -594,7 +639,7 @@ fn main() {
                     .exit();
             }
             #[cfg(feature = "memory")]
-            let use_recall = cli.recall;
+            let use_recall = cli.recall && !cli.confined;
             #[cfg(not(feature = "memory"))]
             let use_recall = false;
             run(
@@ -603,6 +648,7 @@ fn main() {
                 cli.yes,
                 cli.no_verify,
                 use_recall,
+                cli.confined,
                 &overrides,
             );
         }
@@ -1536,7 +1582,7 @@ fn resolve_project<'a>(
     }
     let prefixed: Vec<&zorp_agent::ProjectRow> = projects
         .iter()
-        .filter(|p| p.id.starts_with(wanted))
+        .filter(|p| zorp_agent::sessions::matches(&p.id, wanted))
         .collect();
     if prefixed.len() == 1 {
         return Some(prefixed[0]);
@@ -1651,7 +1697,7 @@ fn resolve_suggestion(
     let rows = store.list_suggestions(None, 100_000).unwrap_or_default();
     let matches: Vec<zorp_agent::SuggestionRow> = rows
         .into_iter()
-        .filter(|r| r.id.starts_with(prefix))
+        .filter(|r| zorp_agent::sessions::matches(&r.id, prefix))
         .collect();
     match matches.len() {
         1 => Some(matches.into_iter().next().unwrap()),
@@ -1957,6 +2003,117 @@ fn doctor(overrides: &Overrides) {
     }
 }
 
+/// `zorp-agent tryout`. The rules are in `zorp_agent::tryout`; this resolves
+/// the configuration the way a plain run does, runs the tasks one at a time,
+/// and prints.
+fn tryout(
+    names: &[String],
+    list: bool,
+    reps: u32,
+    timeout: u64,
+    out: Option<PathBuf>,
+    overrides: &Overrides,
+) {
+    use zorp_agent::tryout::{self, Status};
+
+    if list {
+        for task in tryout::TASKS {
+            println!("{}", task.id);
+        }
+        return;
+    }
+    let fail = |message: String| -> ! {
+        eprintln!("zorp-agent: {message}");
+        std::process::exit(2);
+    };
+    let tasks = tryout::select(names).unwrap_or_else(|e| fail(e));
+    let (user_flavor, project_flavor) = resolve_flavor(overrides);
+    let merged = user_flavor.merge(project_flavor);
+    let (base_url, model) = resolve_host_and_model_quietly(overrides, &merged);
+    if model.is_empty() {
+        fail("no model set. Use --model, ZORP_MODEL, or `zorp-agent config set model`.".into());
+    }
+    let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| fail(e.to_string()));
+    // Sandboxed when it can be, and the block says which it was. A mode
+    // somebody asked for, by flag, variable, flavor or saved setting, is
+    // passed on as asked, so a missing `srt` refuses there rather than
+    // running unsandboxed here. Only "nobody said" is upgraded.
+    let asked = sandbox_mode(overrides, &merged);
+    let sandbox = tryout::sandbox_for(
+        overrides
+            .sandbox
+            .clone()
+            .or_else(|| (!asked.is_off()).then(|| asked.as_str().to_string())),
+    );
+    let options = tryout::Options {
+        base_url,
+        model,
+        provider: provider.name(),
+        sandbox,
+        max_steps: overrides.max_steps.unwrap_or(20),
+        timeout: std::time::Duration::from_secs(timeout),
+        api_key: None,
+    };
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|e| fail(format!("cannot find this program to run it again: {e}")));
+    let cancel = install_cancel();
+    // A task runs in a process group of its own, so a SIGTERM or SIGHUP
+    // sent here does not reach it. Catch both, kill the group, then die.
+    tryout::watch_termination();
+
+    let report = tryout::run_all(
+        &exe,
+        &tasks,
+        reps,
+        &options,
+        &cancel,
+        |progress| match progress {
+            tryout::Progress::Started { index, total, task } => {
+                eprint!("[{}/{total}] {task} ... ", index + 1);
+            }
+            tryout::Progress::Finished(run) => eprintln!(
+                "{} {}",
+                match run.status {
+                    Status::Pass => "pass",
+                    Status::Fail => "fail",
+                    Status::NotRun => "not run",
+                },
+                run.reason
+            ),
+        },
+    );
+    if tryout::terminated() {
+        // `run_one` has killed the task and removed its directory.
+        tryout::die_terminated();
+    }
+    println!("{}", tryout::render(&report));
+
+    // Outside the block, because the path has a home directory in it.
+    let path = out.unwrap_or_else(|| {
+        Store::default_path().with_file_name("tryout").join(format!(
+            "{}.json",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        ))
+    });
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+            std::fs::write(&path, json + "\n")
+        });
+    match written {
+        Ok(()) => eprintln!("Full result: {}", path.display()),
+        Err(e) => eprintln!("zorp-agent: could not write {}: {e}", path.display()),
+    }
+    if report.summary.attempted == 0 {
+        eprintln!(
+            "Nothing could be run. `zorp-agent doctor` says whether the model endpoint answers."
+        );
+        std::process::exit(1);
+    }
+}
+
 fn open_store() -> Option<Store> {
     match Store::open_default() {
         Ok(s) => Some(s),
@@ -2238,16 +2395,6 @@ mod finish_tests {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct OllamaTagsResponse {
-    models: Vec<OllamaModel>,
-}
-
-#[derive(serde::Deserialize)]
-struct OllamaModel {
-    name: String,
-}
-
 /// Resolve the endpoint and the model, offering to pick one when there is
 /// no model and Ollama has some.
 ///
@@ -2297,7 +2444,7 @@ fn resolve_host_and_model_with(
     if may_prompt
         && std::io::stdin().is_terminal()
         && model_name.is_empty()
-        && base_url.contains("localhost:11434")
+        && (base_url.contains("localhost:11434") || base_url.contains("127.0.0.1:11434"))
     {
         let tags_url = base_url.replace("/v1", "/api/tags");
         // Plain GET, so it cannot go through `zorp_raw`, which only knows
@@ -2307,23 +2454,44 @@ fn resolve_host_and_model_with(
         // then says nothing would hold the CLI here before it had printed a
         // single line.
         if let Ok(res) = zorp::http_agent().get(&tags_url).call() {
-            if let Ok(json) = res.into_json::<OllamaTagsResponse>() {
-                if !json.models.is_empty() {
-                    eprintln!("No model specified. Available Ollama models:");
-                    for (i, model) in json.models.iter().enumerate() {
-                        eprintln!("  {}) {}", i + 1, model.name);
-                    }
-                    eprint!("Select a model (1-{}): ", json.models.len());
-                    let _ = std::io::stdout().flush();
-                    let mut input = String::new();
-                    if std::io::stdin().read_line(&mut input).is_ok() {
-                        let input = input.trim();
-                        if let Ok(idx) = input.parse::<usize>() {
-                            if idx > 0 && idx <= json.models.len() {
-                                model_name = json.models[idx - 1].name.clone();
-                                eprintln!("Selected model: {}", model_name);
-                            }
-                        }
+            // One parser for Ollama's listing, shared with `zorp --init`
+            // (`zorp::detect`), and the same suggestion: a guess from the
+            // names, the sizes and this machine's memory, offered as the
+            // answer to a bare Enter and never chosen without one.
+            let models = res
+                .into_json::<serde_json::Value>()
+                .map(|body| zorp::detect::parse_ollama_tags(&body))
+                .unwrap_or_default();
+            if !models.is_empty() {
+                let suggested = zorp::detect::suggest(&models, zorp::detect::total_ram_bytes());
+                eprintln!("No model specified. Available Ollama models:");
+                for (i, model) in models.iter().enumerate() {
+                    let mark = match suggested {
+                        Some(s) if s.id == model.id => "  (suggested)",
+                        _ => "",
+                    };
+                    eprintln!("  {}) {}{mark}", i + 1, model.id);
+                }
+                match suggested {
+                    Some(s) => eprint!(
+                        "Select a model (1-{}), or Enter for {}: ",
+                        models.len(),
+                        s.id
+                    ),
+                    None => eprint!("Select a model (1-{}): ", models.len()),
+                }
+                let _ = std::io::stdout().flush();
+                let mut input = String::new();
+                if std::io::stdin().read_line(&mut input).is_ok() {
+                    let input = input.trim();
+                    let picked = match input.parse::<usize>() {
+                        Ok(idx) if idx > 0 && idx <= models.len() => Some(&models[idx - 1]),
+                        _ if input.is_empty() => suggested,
+                        _ => None,
+                    };
+                    if let Some(model) = picked {
+                        model_name = model.id.clone();
+                        eprintln!("Selected model: {}", model_name);
                     }
                 }
             }
@@ -2331,6 +2499,77 @@ fn resolve_host_and_model_with(
     }
 
     (base_url, model_name)
+}
+
+/// `chat`'s first run: when nobody has said where the model is, ask the
+/// machine. The sweep and what a person is shown are `zorp::detect`'s, the
+/// same as `zorp --init` (ADR 0163): loopback only, fixed ports, no key.
+///
+/// It runs only when all of this holds, and `sweep` is not called
+/// otherwise, so a configured or scripted start costs nothing:
+///
+/// - no base URL from a flag, the environment, a flavor or the saved file.
+///   Provenance and not the value, because `--base-url` set to the built-in
+///   default is still somebody saying where the model is;
+/// - no model from any of those either;
+/// - a terminal on both ends, since a question nobody can answer is a hang.
+///
+/// `None` means go on as before, which is also what nothing found means.
+fn first_run_pick(
+    base_url: &zorp_agent::config::Resolved,
+    model: &zorp_agent::config::Resolved,
+    terminal: bool,
+    sweep: impl FnOnce() -> Vec<zorp::detect::Server>,
+    ram: Option<u64>,
+    input: &mut impl BufRead,
+    prompts: &mut impl Write,
+) -> Option<(String, Option<String>)> {
+    use zorp_agent::config::Source;
+    if base_url.source != Source::Default || model.source != Source::Default || !terminal {
+        return None;
+    }
+    zorp::detect::pick_detected(input, prompts, &sweep(), ram)
+        .ok()
+        .flatten()
+}
+
+/// What `chat` runs with after `first_run_pick`: the pick as if it had been
+/// given as `--base-url` and `--model`, so everything later in the session
+/// that resolves the endpoint again, `/doctor` included, agrees with the
+/// conversation. Nothing is saved. `None` leaves the overrides alone, and
+/// the Ollama picker in `resolve_host_and_model_with` then runs as it
+/// always did.
+fn first_run_overrides(overrides: &Overrides, merged: &Flavor) -> Option<Overrides> {
+    let saved = zorp_agent::config::load().unwrap_or_default();
+    let base_url = zorp_agent::config::resolve(
+        overrides.base_url.as_deref(),
+        "ZORP_BASE_URL",
+        merged.base_url.as_deref(),
+        saved.base_url.as_deref(),
+        "",
+    );
+    let model = zorp_agent::config::resolve(
+        overrides.model.as_deref(),
+        "ZORP_MODEL",
+        merged.model.as_deref(),
+        saved.model.as_deref(),
+        "",
+    );
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let (base_url, model) = first_run_pick(
+        &base_url,
+        &model,
+        terminal,
+        zorp::detect::local_servers,
+        zorp::detect::total_ram_bytes(),
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr(),
+    )?;
+    Some(Overrides {
+        base_url: Some(base_url),
+        model,
+        ..overrides.clone()
+    })
 }
 
 fn resolve_provider(
@@ -2397,10 +2636,19 @@ fn run(
     auto_approve: bool,
     no_verify: bool,
     use_recall: bool,
+    confined: bool,
     overrides: &Overrides,
 ) {
     let cancel = install_cancel();
-    let approval = ApprovalMode::terminal(auto_approve);
+    // A confined run has nobody to ask and must never wait on a prompt, so
+    // an ask is a no whatever --yes said, and a project flavor is not
+    // trusted on its say-so either.
+    let auto_approve = auto_approve && !confined;
+    let approval = if confined {
+        ApprovalMode::NonInteractive
+    } else {
+        ApprovalMode::terminal(auto_approve)
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let (user_flavor, project_flavor) = resolve_flavor(overrides);
     let gated = gated_flavor(
@@ -2410,7 +2658,10 @@ fn run(
         auto_approve,
     );
     let merged = user_flavor.merge(project_flavor);
-    let system = compose_system_with_persona(&cwd, persona(&cwd, &merged).as_deref());
+    // A confined run is a measurement of the model, so it gets the plain
+    // agent on every machine: no persona from the person's own flavor.
+    let persona = persona(&cwd, &merged).filter(|_| !confined);
+    let system = compose_system_with_persona(&cwd, persona.as_deref());
     let (base_url, model_name) = resolve_host_and_model(overrides, &merged);
     let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| {
         eprintln!("zorp-agent: {e}");
@@ -2439,6 +2690,7 @@ fn run(
         .or(merged.max_steps)
         .unwrap_or(20);
 
+    let confined_tools = zorp_agent::tryout::TOOLS.map(str::to_string);
     let session_id = new_session_id();
     let mut agent = Agent::new(
         Box::new(model),
@@ -2448,11 +2700,28 @@ fn run(
         cancel,
         approval,
     )
-    .register_builtins_filtered(merged.tools.enabled.as_deref())
-    .with_policy(build_policy(overrides.approval.as_deref(), &gated, &cwd))
+    .register_builtins_filtered(if confined {
+        // The same six tools on every machine, whatever skills are
+        // installed and whatever a flavor lists. `skill` reads files from
+        // the person's own directories and the git tools walk up out of
+        // the working directory, and no task needs either.
+        Some(&confined_tools)
+    } else {
+        merged.tools.enabled.as_deref()
+    })
+    .with_policy(if confined {
+        // Last, so no override above it can loosen it.
+        build_policy(overrides.approval.as_deref(), &gated, &cwd).confined_to(&cwd)
+    } else {
+        build_policy(overrides.approval.as_deref(), &gated, &cwd)
+    })
     .with_sandbox_mode(sandbox_mode(overrides, &gated));
 
-    agent = attach_mcp_tools(agent, overrides, true);
+    // An MCP server is a program from the person's own configuration, and
+    // starting it is not something a confined run gets to do.
+    if !confined {
+        agent = attach_mcp_tools(agent, overrides, true);
+    }
 
     agent = attach_verifier(agent, no_verify, &gated);
 
@@ -3444,6 +3713,8 @@ fn chat(auto_approve: bool, no_verify: bool, overrides: &Overrides) {
     let capsule_registry =
         CapsuleRegistry::discover(&user_capsules_dir, &project_capsules_dir_path);
     let mut capsules = CapsuleState::new(capsule_registry, system.clone());
+    let first_run = first_run_overrides(overrides, &merged);
+    let overrides = first_run.as_ref().unwrap_or(overrides);
     let (base_url, model_name) = resolve_host_and_model(overrides, &merged);
     let provider = resolve_provider(overrides, &merged).unwrap_or_else(|e| {
         eprintln!("zorp-agent: {e}");
@@ -3774,6 +4045,20 @@ fn chat(auto_approve: bool, no_verify: bool, overrides: &Overrides) {
                                     .iter()
                                     .map(|name| format!("{before}{name}:"))
                                     .collect()
+                            } else if let Some(skills) =
+                                zorp_agent::line_editor::complete_skill(&flat, || {
+                                    // Read now, as `/skill` itself does, so
+                                    // a name Tab offers is one it accepts.
+                                    zorp_skill::SkillRegistry::discover(
+                                        &zorp_skill::scope_dirs_from_env(&cwd),
+                                    )
+                                    .0
+                                    .iter()
+                                    .map(|skill| skill.name.clone())
+                                    .collect()
+                                })
+                            {
+                                skills
                             } else {
                                 zorp_agent::line_editor::complete(
                                     &flat,
@@ -4362,17 +4647,25 @@ fn handle_chat_command(
                 if registry.get(&name).is_none() {
                     out.notice(&format!("unknown skill: '{name}' is not installed"));
                 } else {
-                    // The browser's shape (ADR 0147): one zorp-authored sentence
-                    // naming the skill, which the model sees and the store never
-                    // keeps, and the person's words sent as typed. The body
+                    // The browser's shape (ADR 0147, 0165): one zorp-authored
+                    // sentence naming the skill, on this turn's requests and
+                    // never in the transcript or the store, and the person's
+                    // words stored the way the browser stores them. The body
                     // travels only through the `skill` tool, gated as always.
-                    agent.append_unrecorded(zorp_agent::Message::user(format!(
-                        "The person chose the skill `{name}` for this message. \
-                         Load it with the `skill` tool before doing anything else."
-                    )));
-                    let prompt = prompt.unwrap_or_default();
-                    run_and_render(agent, &format!("/{name} {prompt}"), out);
+                    let prompt = zorp_agent::emoji::expand(prompt.as_deref().unwrap_or_default());
+                    let (outcome, turn_start) = agent.run_with_note(
+                        &zorp_agent::chosen_skill_note(&name),
+                        &format!("/{name} {prompt}"),
+                    );
+                    render_outcome(outcome, out);
+                    // Derived from the turn's tool calls, the way the
+                    // browser's line is: the person asked for something and
+                    // can see whether it happened.
+                    if !zorp_agent::called_skill(&agent.transcript()[turn_start..], &name) {
+                        out.notice(&format!("The model did not load `{name}`"));
+                    }
                     feed_recall(session_id);
+                    spawn_titling(session_id, agent.config().model);
                 }
             }
         }
@@ -4581,7 +4874,11 @@ fn title_now(session_id: &str, model: Box<dyn zorp_agent::Model>) {
 }
 
 fn run_and_render(agent: &mut Agent, text: &str, out: &mut dyn Renderer) {
-    match agent.run(text) {
+    render_outcome(agent.run(text), out);
+}
+
+fn render_outcome(outcome: Outcome, out: &mut dyn Renderer) {
+    match outcome {
         Outcome::Complete(answer) => out.assistant(&answer),
         Outcome::StepLimit => out.notice("(step limit reached)"),
         Outcome::VerificationFailed { attempts } => out.notice(&format!(
@@ -5216,6 +5513,137 @@ mod main_tests {
         fn assistant(&mut self, text: &str) {
             self.assistant_replies.push(text.to_string());
         }
+    }
+
+    /// A model server on loopback for the first-run sweep, and a count of
+    /// the connections it took. The count is what proves a sweep did not
+    /// run. Any request carrying a credential fails the test.
+    fn model_server(ids: &[&str]) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        let body = serde_json::json!({
+            "data": ids.iter().map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>()
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                assert!(!request.contains("authorization"), "{request}");
+                assert!(!request.contains("api-key"), "{request}");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (port, hits)
+    }
+
+    /// A loopback port with nothing listening on it.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    /// One setting as the config chain resolves it, from a flag or from
+    /// nothing. The variable is one nobody sets.
+    fn setting(flag: Option<&str>, default: &str) -> zorp_agent::config::Resolved {
+        zorp_agent::config::resolve(flag, "ZORP_FIRST_RUN_TEST_UNSET", None, None, default)
+    }
+
+    /// Runs the first-run gate against the given ports and returns the pick
+    /// and what a person was shown.
+    fn first_run(
+        base_url: Option<&str>,
+        model: Option<&str>,
+        terminal: bool,
+        targets: &[(&'static str, u16)],
+        typed: &str,
+    ) -> (Option<(String, Option<String>)>, String) {
+        let mut prompts = Vec::new();
+        let picked = first_run_pick(
+            &setting(base_url, "http://localhost:11434/v1"),
+            &setting(model, ""),
+            terminal,
+            || zorp::detect::probe(targets, std::time::Duration::from_millis(300)),
+            // A fixed memory size, so the suggestion is not this machine's.
+            Some(16 << 30),
+            &mut std::io::Cursor::new(typed.to_string()),
+            &mut prompts,
+        );
+        (picked, String::from_utf8(prompts).unwrap())
+    }
+
+    #[test]
+    fn first_run_finds_lm_studio_when_it_is_the_only_server() {
+        let (port, hits) = model_server(&["qwen2.5-coder-7b", "nomic-embed-text"]);
+        let targets = [("Ollama", closed_port()), ("LM Studio", port)];
+        let (picked, shown) = first_run(None, None, true, &targets, "\n\n");
+        let url = format!("http://127.0.0.1:{port}/v1");
+        assert_eq!(
+            picked,
+            Some((url.clone(), Some("qwen2.5-coder-7b".to_string())))
+        );
+        assert!(shown.contains(&format!("LM Studio at {url}")), "{shown}");
+        assert!(!shown.contains("Ollama"), "{shown}");
+        assert!(
+            shown.contains("Suggested model: qwen2.5-coder-7b (a guess, not a tested pick"),
+            "{shown}"
+        );
+        assert!(hits.load(Ordering::SeqCst) > 0);
+        // A number is not a model here: what is typed is taken as written.
+        let (picked, _) = first_run(None, None, true, &targets, "\nnomic-embed-text\n");
+        assert_eq!(picked, Some((url, Some("nomic-embed-text".to_string()))));
+    }
+
+    #[test]
+    fn first_run_with_nothing_listening_says_so_and_changes_nothing() {
+        let targets = [("Ollama", closed_port()), ("LM Studio", closed_port())];
+        let (picked, shown) = first_run(None, None, true, &targets, "");
+        assert_eq!(picked, None);
+        assert!(shown.contains("No local model server answered"), "{shown}");
+        assert!(!shown.contains("Base URL"), "{shown}");
+    }
+
+    #[test]
+    fn first_run_does_not_sweep_when_a_base_url_or_a_model_is_configured() {
+        let (port, hits) = model_server(&["qwen2.5-coder-7b"]);
+        let targets = [("LM Studio", port)];
+        // The built-in default, but said out loud: still configured.
+        for (base_url, model) in [
+            (Some("http://localhost:11434/v1"), None),
+            (Some("https://api.example/v1"), None),
+            (None, Some("llama3.1:8b")),
+            (Some("http://127.0.0.1:1234/v1"), Some("llama3.1:8b")),
+        ] {
+            let (picked, shown) = first_run(base_url, model, true, &targets, "\n\n");
+            assert_eq!(picked, None);
+            assert_eq!(shown, "");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a configured start swept");
+    }
+
+    #[test]
+    fn first_run_does_not_sweep_without_a_terminal() {
+        let (port, hits) = model_server(&["qwen2.5-coder-7b"]);
+        let (picked, shown) = first_run(None, None, false, &[("LM Studio", port)], "\n\n");
+        assert_eq!(picked, None);
+        assert_eq!(shown, "");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a piped start swept");
     }
 
     fn test_agent(mode: Option<ReasoningMode>) -> Agent {

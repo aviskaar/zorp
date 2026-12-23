@@ -133,7 +133,13 @@ wrong.
   non-off mode, and in `off` there is no server and no wall.
 - **Process supervision (`ProcessGroup`, every build including Windows):**
   background and descendant processes, which are reaped with the group when
-  the command finishes, is cancelled, or times out.
+  the command finishes, is cancelled, or times out. A process started on
+  purpose with `start_background_process` is a different thing: it is a
+  shell command that keeps running, so it is built by the same function as
+  a `run_command` (`Sandbox::shell_command`) and gets the same `srt` wrap,
+  the same refusal when the mode cannot run, and the same denylist and
+  approval decision. It used to be spawned as a bare shell in every mode,
+  which let a run step around `--sandbox`; see the matrix row below.
 - **Output capture (`capture.rs`, every build):** malicious or oversized
   tool output, which is capped and has known secrets redacted before it
   reaches the model.
@@ -165,6 +171,7 @@ sandbox does not".
 | Reach zorp's own loopback server | code (zorp-web); not blocked on bare CLI | srt net wall (+ code under zorp-web) | srt net wall (+ code under zorp-web) | srt net wall (+ code under zorp-web) | own-server deny under zorp-web; srt network wall in non-off modes |
 | Destructive command (e.g. `rm -rf`) outside the workspace | full | blocked (write-confined) | blocked (write-confined) | blocked (no writes) | srt |
 | Destructive command inside the workspace | full | confined to workspace | confined to workspace | blocked (no writes) | srt write-confinement; denylist and approvals above it |
+| Process started with `start_background_process` | full | same wall as `run_command` | same wall as `run_command` | same wall as `run_command` | srt, through the one shared command builder; refused when `srt` is missing; denylist and approvals above it |
 | Background / descendant process outlives the command | reaped | reaped | reaped | reaped | process supervision |
 | Symlink or path traversal out of the write set | full | relies on srt path resolution | relies on srt path resolution | blocked (no writes) | srt |
 | Malicious or oversized tool output | capped, secrets redacted | capped, secrets redacted | capped, secrets redacted | capped, secrets redacted | output capture |
@@ -186,11 +193,11 @@ tests, and the Windows job runs the `sandbox::` filter explicitly
 (where the `#[cfg(unix)]` enforcement and refuse tests do not compile, so
 only the cross-platform ones run there). Each named test below asserted and
 passed in this container; use the exact command in the Reproducing section
-at the end, which skips the one environment-dependent test. One other member of `sandbox::tests`,
-`output_below_cap_is_not_dropped_after_head_fills`, fails here for a reason
-that is about output redaction and this container's environment, not about
-any `srt` mode; it is not in the list below, and it is analyzed in full at
-the end of this section.
+at the end. One other member of `sandbox::tests`,
+`output_below_cap_is_not_dropped_after_head_fills`, failed here when this
+was written, for a reason that was about output redaction and this
+container's environment, not about any `srt` mode. That is fixed (issue
+#327); the analysis is kept at the end of this section.
 
 - `sandbox::srt::tests` (10 tests, all pass): modes parse and round-trip;
   the strictness ordering `off < build < workspace < read-only`; `off`
@@ -208,12 +215,32 @@ the end of this section.
   (`timeout_kills_descendant_process_group`); cancellation kills the running
   group (`cancellation_kills_running_group`); output is capped and secrets
   redacted (`caps_and_redacts_output`,
-  `redacts_longest_overlapping_secret_before_truncation`); secrets are
+  `redacts_longest_overlapping_secret_before_truncation`); a value under
+  eight bytes is not a secret and one of eight or more is
+  (`short_value_under_a_secret_looking_name_is_not_redacted`,
+  `value_at_the_minimum_length_and_an_ordinary_key_are_still_redacted`);
+  redaction does not cut output that fit the cap
+  (`redaction_does_not_truncate_output_that_was_under_the_cap`); secrets are
   snapshotted before the child runs (`snapshots_secrets_before_the_child_runs`).
+- `sandbox::tests` background path (pass): under every non-off mode the
+  command both paths spawn is `srt --settings <file> -- <shell> -c <cmd>`,
+  and under `off` it is the shell
+  (`a_mode_wraps_the_shell_command_in_srt_and_off_does_not`); a background
+  process under a mode whose tools are missing is refused with the same
+  message as a waited-for command and never runs
+  (`a_background_process_is_refused_when_the_mode_cannot_run`). Both hand
+  the sandbox a probe result instead of reading `PATH`, so they assert
+  whether or not `srt` is installed. `policy::tests::a_background_process_gets_the_run_command_decision`
+  pins that `start_background_process` gets the denylist and approval
+  decision `run_command` gets.
 - `sandbox::capture::tests` redaction (pass): a secret inside large output is
   still redacted (`secret_inside_large_output_is_still_redacted`), large
   output with no secret bytes passes through unchanged
-  (`large_output_without_secret_bytes_passes_through_unchanged`), and
+  (`large_output_without_secret_bytes_passes_through_unchanged`), output
+  under the cap is kept whole when redaction grows it and the allowance for
+  that stops at the cap
+  (`output_under_the_cap_is_not_cut_because_redaction_grew_it`,
+  `output_over_the_cap_is_still_bounded_when_full_of_short_secrets`), and
   streaming redaction holds across chunk boundaries
   (`streaming_redaction_retains_bounded_output_and_cross_chunk_secrets`).
 
@@ -227,6 +254,12 @@ condition the refuse-when-missing rule is about:
   message naming the mode and `srt`, and is never run unsandboxed. This test
   only asserts when `srt` is absent, which is the case here. Observed passing.
 
+- `tools::tests::a_background_process_under_a_mode_is_refused_without_srt`:
+  the same rule through the `start_background_process` tool itself. The
+  call is refused naming the mode, nothing is tracked as running, and the
+  command's marker file never appears. Also only asserts when `srt` is
+  absent. Observed passing.
+
 `off_mode_runs_the_shell_directly_even_without_srt` also passes here, but it
 is not evidence about `srt`'s absence: `off` short-circuits in `srt_settings`
 before any detection, so it runs the shell directly whether or not `srt` is
@@ -234,7 +267,7 @@ installed. It confirms `off` is unchanged, nothing more.
 
 ### Not observed: OS-level enforcement
 
-Three tests exercise `srt`'s behavior directly, and each begins with
+Four tests exercise `srt`'s behavior directly, and each begins with
 `if !srt_usable() { return; }`, so on a machine with no `srt` it returns
 without asserting. It reports as `ok` but checked nothing:
 
@@ -245,9 +278,13 @@ without asserting. It reports as `ok` but checked nothing:
   `~/.ssh` is refused.
 - `workspace_mode_refuses_the_network` asserts a `curl` to a remote host is
   refused.
+- `workspace_mode_confines_a_background_process` starts a background process
+  under `workspace` that writes inside and outside the workspace, and
+  asserts the inside write lands and the outside one does not. It has never
+  run against a real `srt`: no machine this was developed on has one.
 
-Note what is not here: no test asserts that a write *outside* the workspace
-is denied. That cell of the matrix (the top row) rests on `srt`'s
+Note what is not here: no test asserts that a waited-for write *outside*
+the workspace is denied. That cell of the matrix (the top row) rests on `srt`'s
 write-confinement contract and the generated `allowWrite` list being
 correct, both of which this suite does not exercise end to end. It is listed
 as a gap below.
@@ -260,32 +297,40 @@ automated test today.** They rest on the generated settings being correct,
 which is tested, and on `srt` enforcing those settings, which is `srt`'s own
 contract and is not re-tested here.
 
-One capture test fails in this environment, and the honest finding is that
-it is not about any `srt` mode and not the timing flake it first looks like.
-`output_below_cap_is_not_dropped_after_head_fills` runs `printf 12345678`
-with an output cap of 10 and expects `12345678` back. It fails here
-deterministically (three identical runs), and the cause is secret redaction,
-not timing or root. `secret_values` treats any environment variable whose
-name contains `KEY`, `TOKEN`, `SECRET` or `PASSWORD` as holding a secret and
-redacts its value from command output. This container sets
+One capture test used to fail in this environment, and the finding was that
+it was not about any `srt` mode and not the timing flake it first looked
+like. `output_below_cap_is_not_dropped_after_head_fills` runs
+`printf 12345678` with an output cap of 10 and expects `12345678` back. It
+failed here deterministically (three identical runs), and the cause was
+secret redaction, not timing or root. `secret_values` treated any
+environment variable whose name contains `KEY`, `TOKEN`, `SECRET` or
+`PASSWORD` as holding a secret, whatever its value. This container sets
 `CCR_AUTO_MODE_USER_ENV_KEYS_FACT=1`: the name matches `KEY`, so the one byte
-`1` is treated as a secret, the `1` in `12345678` is replaced with
-`[REDACTED]`, and the expanded output runs past the cap and is truncated.
-The test passes in an environment with no such short secret-named variable.
-This is a test-isolation and heuristic problem in the capture layer: the
-heuristic (`secret_values` and its `KEY`/`TOKEN`/`SECRET`/`PASSWORD` name
-match) lives in `sandbox/mod.rs`, and `capture.rs` applies whatever secrets
-it is handed. It is unrelated to the sandbox modes this document is about,
-is tracked as issue #327, and is left out of this change to keep it to one
-subject.
+`1` was treated as a secret, the `1` in `12345678` was replaced with
+`[REDACTED]`, and the expanded output ran past the cap and was truncated.
+
+Issue #327 fixed the three things under that. A value shorter than eight
+bytes is no longer a secret (`MIN_SECRET_LEN` in `sandbox/mod.rs`, with the
+reasoning beside it), so flags and limits under secret-looking names are
+left alone, while anything of eight bytes or more under a matching name is
+redacted as before. The capture no longer cuts output that fit the cap as
+the command wrote it because the marker is longer than the secret it
+replaced. And the test seeds its sandbox with an empty secret set, so it
+tests the cap and nothing about the host. It passes with that variable set
+and unset, and
+`short_value_under_a_secret_looking_name_is_not_redacted`,
+`value_at_the_minimum_length_and_an_ordinary_key_are_still_redacted` and
+`redaction_does_not_truncate_output_that_was_under_the_cap` pin the rule
+through the real environment.
 
 ## Gaps and remediation status
 
 | Gap | Status | Remediation |
 | --- | --- | --- |
-| OS-level filesystem and network enforcement is not exercised by automation | Open | Install `srt`, `ripgrep` and (on Linux) `bwrap`, run as a non-root user, and run `cargo test -p zorp-agent --lib sandbox::`. The three `workspace_mode_*` tests then assert instead of skipping. A CI job that installs these would close this; none exists yet. |
+| OS-level filesystem and network enforcement is not exercised by automation | Open | Install `srt`, `ripgrep` and (on Linux) `bwrap`, run as a non-root user, and run `cargo test -p zorp-agent --lib sandbox::`. The four `workspace_mode_*` tests then assert instead of skipping. A CI job that installs these would close this; none exists yet. |
 | A write outside the workspace has no denial test | Open | The three `workspace_mode_*` tests cover an allowed write, a credential read and the network, but none asserts that a write outside the workspace is denied. Add a `workspace_mode_refuses_a_write_outside_the_workspace` test, gated the same way on `srt` being present, so the matrix's top row is backed directly rather than resting on the `allowWrite` list alone. |
 | Symlink and path-traversal escape from the write set is not independently tested | Open | Covered in principle by `srt` resolving real paths before applying the write set, but zorp has no test that creates a symlink out of the workspace and confirms the write is denied. Add one alongside the `workspace_mode_*` tests, gated the same way on `srt` being present. |
+| A background process under a real `srt` has not been observed | Open | That it is wrapped or refused is tested without `srt`. That a long-lived process runs correctly under `srt`, and that killing its group takes `srt` and everything under it down, is not: `workspace_mode_confines_a_background_process` skips without `srt`, and nothing tests the kill through `srt`. Run the `sandbox::` tests with `srt` installed, then start and kill a server under `--sandbox workspace` by hand. |
 | Windows has no OS-level wall | By design (ADR 0141) | `srt`'s Windows path is alpha and is not shipped. `off` (the default) runs normally; a non-off mode refuses commands because `srt` is missing, so there is no silent fall back to unsandboxed. A Windows user who needs the wall runs zorp under WSL or a Linux container. Supervision, output capture and redaction still apply on Windows. |
 | Destructive commands inside the workspace are confined, not forbidden | By design | `srt` confines writes to the workspace; it does not decide that `rm -rf ./build` is unwanted. That judgement is the denylist's and the approval gate's, above the sandbox. `read-only` forbids all writes for a run that wants that floor. |
 | Prompt injection is out of the sandbox's scope | By design | Handled by the harness boundary (fenced, nonce-marked, data-labelled recall, memory and skill content), documented in the [threat model](THREAT_MODEL.md). The sandbox is not a defense against it and is not claimed to be. |
@@ -294,12 +339,12 @@ subject.
 
 ```
 # Settings generation, supervision, capture, refuse-when-missing, off.
-# Skip the one test that is environment-dependent (issue #327): it fails
-# wherever a short secret-named env var matches the test output.
-cargo test -p zorp-agent --lib sandbox:: -- \
-  --skip output_below_cap_is_not_dropped_after_head_fills
+cargo test -p zorp-agent --lib sandbox::
+
+# The background path through the tool, and its policy decision.
+cargo test -p zorp-agent --lib a_background_process
 
 # With srt present (closes the main gap), as a non-root user on Linux:
 #   install srt + ripgrep + bwrap on PATH, then run the same command;
-#   the three workspace_mode_* tests will assert instead of returning early.
+#   the four workspace_mode_* tests will assert instead of returning early.
 ```

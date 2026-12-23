@@ -11,7 +11,7 @@ pub mod srt;
 
 use crate::tools::ToolError;
 use capture::{capture_stream, render_capture};
-pub(crate) use group::{shell, ProcessGroup};
+pub(crate) use group::{die_terminated, shell, terminated, watch_termination, ProcessGroup};
 pub use srt::{SandboxMode, SrtStatus};
 use std::collections::HashSet;
 #[cfg(unix)]
@@ -149,28 +149,10 @@ impl Sandbox {
             .secrets
             .get_or_init(|| Arc::new(secret_values()))
             .clone();
-        let shell = shell().map_err(|e| ToolError::new(format!("spawn: {e}")))?;
         // Hold the generated `srt` settings file for the whole run; it is
-        // removed when this guard drops. `None` when the mode is `Off`, which
-        // runs the shell directly exactly as before. A mode that is on but
-        // whose tools are missing refuses here, loudly, and never falls back
-        // to running unsandboxed.
-        let settings = self.srt_settings()?;
-        let mut cmd = match &settings {
-            Some(settings) => {
-                let mut cmd = Command::new(srt::SRT_BIN);
-                cmd.args(srt::wrap(settings.path(), &shell, command));
-                cmd
-            }
-            None => {
-                let mut cmd = Command::new(&shell);
-                cmd.arg("-c").arg(command);
-                cmd
-            }
-        };
-        cmd.current_dir(&self.repo_root)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        // removed when this guard drops.
+        let (mut cmd, settings) = self.shell_command(command)?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         ProcessGroup::prepare(&mut cmd);
         let mut child = cmd
             .spawn()
@@ -277,6 +259,68 @@ impl Sandbox {
         })
     }
 
+    /// The command that runs `command` at the repository root, and the `srt`
+    /// settings file it reads when there is one.
+    ///
+    /// The one place a shell command is built, so the waited-for path and the
+    /// background path cannot disagree about the sandbox. `Off` runs the shell
+    /// directly exactly as before. Any other mode wraps it as `srt --settings
+    /// <file> -- <shell> -c <cmd>`, and a mode whose tools are missing refuses
+    /// here, loudly, and never falls back to running unsandboxed. The caller
+    /// keeps the returned guard for as long as the process may read the file.
+    fn shell_command(&self, command: &str) -> Result<(Command, Option<SettingsFile>), ToolError> {
+        let shell = shell().map_err(|e| ToolError::new(format!("spawn: {e}")))?;
+        let settings = self.srt_settings()?;
+        let mut cmd = match &settings {
+            Some(settings) => {
+                let mut cmd = Command::new(srt::SRT_BIN);
+                cmd.args(srt::wrap(settings.path(), &shell, command));
+                cmd
+            }
+            None => {
+                let mut cmd = Command::new(&shell);
+                cmd.arg("-c").arg(command);
+                cmd
+            }
+        };
+        cmd.current_dir(&self.repo_root);
+        Ok((cmd, settings))
+    }
+
+    /// Start `command` and return without waiting for it, under the same
+    /// mode as `run`.
+    ///
+    /// A background process is a shell command like any other, so it gets the
+    /// same wall: wrapped in `srt` under a mode, refused when the mode cannot
+    /// run. It used to be spawned as a bare shell whatever the mode was, which
+    /// let a model step around `--sandbox` by asking for a background process.
+    /// Its output is discarded, as it always was.
+    pub(crate) fn spawn_background(
+        &self,
+        command: &str,
+    ) -> Result<(Child, BackgroundGroup), ToolError> {
+        let (mut cmd, settings) = self.shell_command(command)?;
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        ProcessGroup::prepare(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| ToolError::new(format!("spawn: {e}")))?;
+        match ProcessGroup::adopt(&child) {
+            Ok(group) => Ok((
+                child,
+                BackgroundGroup {
+                    group,
+                    _settings: settings,
+                },
+            )),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(ToolError::new(format!("adopt process group: {e}")))
+            }
+        }
+    }
+
     /// The `srt` settings file for this run, or `None` when the mode is
     /// `Off`. Refuses loudly when a mode is on but `srt` or a dependency is
     /// missing: the one thing this must never do is run a command that asked
@@ -297,6 +341,21 @@ impl Sandbox {
         let json = srt::settings_json(self.mode, &self.repo_root)
             .ok_or_else(|| ToolError::new("sandbox: no settings for an active mode"))?;
         SettingsFile::write(&json).map(Some)
+    }
+}
+
+/// The group a background process leads, and the `srt` settings file it was
+/// started with. The file lives exactly as long as this does, so `srt` can
+/// read it for as long as the process runs and it is removed afterwards.
+pub(crate) struct BackgroundGroup {
+    group: ProcessGroup,
+    _settings: Option<SettingsFile>,
+}
+
+impl BackgroundGroup {
+    /// Kill every process still in the group.
+    pub(crate) fn kill(&self) -> std::io::Result<()> {
+        self.group.kill()
     }
 }
 
@@ -485,13 +544,28 @@ pub(crate) fn kill_process_group(pgid: i32) -> io::Result<()> {
 // redaction path down. Values stay raw bytes so a non-UTF-8 secret is still
 // redacted from the byte stream. The lossy view of the name keeps every ASCII
 // byte as it was, so the keyword match is exactly the old byte match.
+//
+// The name match alone sweeps in flags and limits that are not secrets:
+// `..._KEYS_FACT=1`, `TOKENIZERS_PARALLELISM=false`, `MAX_TOKENS=128000`.
+// Treating such a value as a secret replaces every `1` or `false` in command
+// output, and in the task text and replies `redact_secrets` covers, with the
+// marker (#327). So a value under `MIN_SECRET_LEN` bytes is not a secret.
+// Eight because it is the shortest length a real credential has in practice:
+// it is the usual minimum a password policy accepts, and issued API keys
+// and tokens are several times longer, while booleans, flags and counts up
+// to seven digits fall under it. A value shorter than that has too little
+// entropy for hiding it to protect anything, and redacting it mostly tells
+// the reader what it was. The rule is length only, on purpose: any value of
+// eight bytes or more under a matching name is redacted exactly as before.
+const MIN_SECRET_LEN: usize = 8;
+
 fn secret_values() -> Vec<Vec<u8>> {
     let mut seen = HashSet::new();
     let mut values = Vec::new();
     for (name, value) in std::env::vars_os() {
         let name = name.to_string_lossy().to_ascii_uppercase();
         let value = value.into_encoded_bytes();
-        if !value.is_empty()
+        if value.len() >= MIN_SECRET_LEN
             && ["KEY", "TOKEN", "SECRET", "PASSWORD"]
                 .iter()
                 .any(|pattern| name.contains(pattern))
@@ -604,7 +678,7 @@ mod tests {
     #[test]
     fn snapshots_non_unicode_environment_best_effort() {
         let _env_lock = ENV_LOCK.lock().unwrap();
-        let invalid = std::ffi::OsString::from_vec(vec![b'a', 0xff, b'b']);
+        let invalid = std::ffi::OsString::from_vec(b"non-\xffunicode".to_vec());
         let _env = EnvVarGuard::set_os("ZORP_TEST_SECRET", &invalid);
         let dir = tempfile::tempdir().unwrap();
 
@@ -646,15 +720,78 @@ mod tests {
         }
     }
 
+    // This is about the cap, so it runs with no secrets at all rather than
+    // whatever the host's environment happens to hold (#327).
     #[test]
     fn output_below_cap_is_not_dropped_after_head_fills() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path().to_path_buf(), cancel_token()).with_output_cap(10);
+        sandbox.secrets.set(Arc::new(Vec::new())).unwrap();
+        let out = sandbox.run("printf 12345678").unwrap();
+
+        assert_eq!(out.stdout, "12345678");
+    }
+
+    // #327: a flag under a secret-looking name is not a secret. These are the
+    // shapes that were swept in, through the real environment.
+    #[test]
+    fn short_value_under_a_secret_looking_name_is_not_redacted() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _flag = EnvVarGuard::set("ZORP_TEST_ENV_KEYS_FACT", "1");
+        let _bool = EnvVarGuard::set("ZORP_TEST_TOKENIZERS_PARALLELISM", "false");
+        let _limit = EnvVarGuard::set("ZORP_TEST_MAX_TOKENS", "128000");
+        let _seven = EnvVarGuard::set("ZORP_TEST_SECRET", "1234567");
+
+        let values = secret_values();
+        assert!(values.iter().all(|value| value.len() >= MIN_SECRET_LEN));
+
         let dir = tempfile::tempdir().unwrap();
         let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
             .with_output_cap(10)
             .run("printf 12345678")
             .unwrap();
-
         assert_eq!(out.stdout, "12345678");
+        assert_eq!(
+            redact_secrets("1 false 128000 1234567"),
+            "1 false 128000 1234567"
+        );
+    }
+
+    // The other side of the same line: eight bytes is a secret, in command
+    // output and in text, and so is a key of ordinary length.
+    #[test]
+    fn value_at_the_minimum_length_and_an_ordinary_key_are_still_redacted() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let key = "sk-test-0123456789abcdefghijklmnopqrstuv";
+        let _password = EnvVarGuard::set("ZORP_TEST_PASSWORD", "hunter22");
+        let _key = EnvVarGuard::set("ZORP_TEST_API_KEY", key);
+        let dir = tempfile::tempdir().unwrap();
+
+        let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
+            .run("printf '%s %s' \"$ZORP_TEST_PASSWORD\" \"$ZORP_TEST_API_KEY\"")
+            .unwrap();
+
+        assert_eq!(out.stdout, "[REDACTED] [REDACTED]");
+        assert_eq!(
+            redact_secrets(&format!("a hunter22 b {key} c")),
+            "a [REDACTED] b [REDACTED] c"
+        );
+    }
+
+    // Output that fit the cap as the command wrote it comes back whole even
+    // though the marker is longer than the secret it replaces.
+    #[test]
+    fn redaction_does_not_truncate_output_that_was_under_the_cap() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _password = EnvVarGuard::set("ZORP_TEST_PASSWORD", "hunter22");
+        let dir = tempfile::tempdir().unwrap();
+
+        let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
+            .with_output_cap(21)
+            .run("printf 'a:hunter22 b:hunter22'")
+            .unwrap();
+
+        assert_eq!(out.stdout, "a:[REDACTED] b:[REDACTED]");
     }
 
     #[test]
@@ -808,15 +945,15 @@ mod tests {
     fn redacts_longest_overlapping_secret_before_truncation() {
         let _env_lock = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let _short = EnvVarGuard::set("ZORP_TEST_TOKEN", "abc");
-        let _long = EnvVarGuard::set("ZORP_TEST_SECRET", "abcdef");
+        let _short = EnvVarGuard::set("ZORP_TEST_TOKEN", "abcdefgh");
+        let _long = EnvVarGuard::set("ZORP_TEST_SECRET", "abcdefghijklmnop");
         let out = Sandbox::new(dir.path().to_path_buf(), cancel_token())
             .with_output_cap(40)
-            .run("printf xxabcdef0123456789")
+            .run("printf xxabcdefghijklmnop0123456789")
             .unwrap();
 
-        assert!(!out.stdout.contains("abc"));
-        assert!(!out.stdout.contains("def"));
+        assert!(!out.stdout.contains("abcdefgh"));
+        assert!(!out.stdout.contains("ijklmnop"));
         assert!(out.stdout.contains("[REDACTED]"));
     }
 
@@ -875,6 +1012,124 @@ mod tests {
         let text = err.message;
         assert!(text.contains("sandbox mode workspace"), "{text}");
         assert!(text.contains("srt"), "{text}");
+    }
+
+    /// A sandbox whose probe has already answered, so a test can say what
+    /// `srt` looks like without one being installed and without touching
+    /// `PATH`, which every other test in the process shares.
+    fn sandbox_with_srt(dir: &std::path::Path, mode: SandboxMode, usable: bool) -> Sandbox {
+        let sandbox = Sandbox::new(dir.to_path_buf(), cancel_token()).with_mode(mode);
+        let status = SrtStatus {
+            present: usable,
+            version: None,
+            missing: if usable {
+                Vec::new()
+            } else {
+                vec!["srt".to_string()]
+            },
+        };
+        sandbox.srt_status.set(status).unwrap();
+        sandbox
+    }
+
+    /// The command both paths spawn. Under a mode it is `srt` around the
+    /// shell, and under `off` it is the shell. The background path is built
+    /// from this same function, which is the whole fix: it used to build its
+    /// own bare shell and never looked at the mode.
+    #[test]
+    fn a_mode_wraps_the_shell_command_in_srt_and_off_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [
+            SandboxMode::Workspace,
+            SandboxMode::Build,
+            SandboxMode::ReadOnly,
+        ] {
+            let sandbox = sandbox_with_srt(dir.path(), mode, true);
+            let (cmd, settings) = sandbox.shell_command("sleep 30").unwrap();
+            let settings = settings.expect("a mode writes a settings file");
+            assert_eq!(cmd.get_program(), srt::SRT_BIN, "{mode}");
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_os_string()).collect();
+            assert_eq!(
+                args,
+                srt::wrap(settings.path(), &shell().unwrap(), "sleep 30"),
+                "{mode}"
+            );
+        }
+        let sandbox = sandbox_with_srt(dir.path(), SandboxMode::Off, false);
+        let (cmd, settings) = sandbox.shell_command("sleep 30").unwrap();
+        assert!(settings.is_none());
+        assert_eq!(cmd.get_program(), shell().unwrap().as_os_str());
+    }
+
+    /// A background process under a mode that cannot run is refused with the
+    /// same words as a waited-for command, and nothing is started. Before
+    /// this it ran as a bare shell with no wall at all.
+    #[test]
+    fn a_background_process_is_refused_when_the_mode_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [
+            SandboxMode::Workspace,
+            SandboxMode::Build,
+            SandboxMode::ReadOnly,
+        ] {
+            let sandbox = sandbox_with_srt(dir.path(), mode, false);
+            let foreground = sandbox.run("printf hi").unwrap_err().message;
+            let background = match sandbox.spawn_background("touch started") {
+                Err(e) => e.message,
+                Ok((mut child, group)) => {
+                    let _ = group.kill();
+                    let _ = child.wait();
+                    panic!("a background process started under {mode} with no srt");
+                }
+            };
+            assert_eq!(background, foreground);
+            assert!(
+                background.contains(&format!("sandbox mode {mode} was requested but cannot run")),
+                "{background}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !dir.path().join("started").exists(),
+            "the refused command ran anyway"
+        );
+    }
+
+    /// A background process under `workspace` is behind the same wall as a
+    /// waited-for command: it can write inside the workspace and cannot
+    /// write outside it. Skipped when `srt` is not installed.
+    #[cfg(unix)]
+    #[test]
+    fn workspace_mode_confines_a_background_process() {
+        if !srt_usable() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let escaped = outside.path().join("escaped");
+        let sandbox = Sandbox::new(dir.path().to_path_buf(), cancel_token())
+            .with_mode(SandboxMode::Workspace);
+        let (mut child, group) = sandbox
+            .spawn_background(&format!(
+                "touch '{}'; touch inside; sleep 30",
+                escaped.display()
+            ))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.path().join("inside").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the background process never ran"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let wrote_outside = escaped.exists();
+        group.kill().unwrap();
+        let _ = child.wait();
+        assert!(
+            !wrote_outside,
+            "a background process wrote outside the workspace"
+        );
     }
 
     /// `off` is unchanged: no `srt`, no refusal, the shell runs directly.
