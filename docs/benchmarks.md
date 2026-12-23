@@ -83,6 +83,9 @@ import the adapter by path.
 Inside the container the agent runs from `/`, so the path policy's root is
 the whole filesystem and a task may write to `/results` or `/root/results`
 as its instruction says. The file tools take absolute paths as a result.
+The adapter reads the image's `WORKDIR` and names it at the top of the
+instruction, so a task that says `hello.txt` and tests `/app/hello.txt`
+finds the file where it looks.
 
 One task:
 

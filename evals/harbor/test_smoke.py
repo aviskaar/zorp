@@ -77,6 +77,23 @@ class TestZorpAgentAdapter(unittest.TestCase):
         asyncio.run(agent.run("do the task", MagicMock(), MagicMock()))
         self.assertEqual(agent.exec_as_agent.call_args.kwargs["cwd"], "/")
 
+    def test_the_instruction_names_the_tasks_workdir(self):
+        # Running from `/` put a task's relative `hello.txt` at `/hello.txt`
+        # while its tests read `/app/hello.txt`.
+        agent = self.agent("openai/m")
+        agent.exec_as_agent = AsyncMock(return_value=MagicMock(stdout="/app\n"))
+        asyncio.run(agent.run("create hello.txt", MagicMock(), MagicMock()))
+        command = agent.exec_as_agent.call_args.kwargs["command"]
+        self.assertIn("working directory is /app", command)
+        self.assertIn("create hello.txt", command)
+
+    def test_a_root_workdir_leaves_the_instruction_alone(self):
+        agent = self.agent("openai/m")
+        agent.exec_as_agent = AsyncMock(return_value=MagicMock(stdout="/\n"))
+        asyncio.run(agent.run("create hello.txt", MagicMock(), MagicMock()))
+        command = agent.exec_as_agent.call_args.kwargs["command"]
+        self.assertNotIn("working directory", command)
+
     def test_binary_path_follows_the_container_architecture(self):
         with patch.dict(os.environ, {}, clear=True):
             path = self.agent()._host_binary("amd64")

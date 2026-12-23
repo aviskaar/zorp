@@ -53,6 +53,21 @@ _ARCH_DIRS = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64"}
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _with_workdir(instruction: str, workdir: str) -> str:
+    """Name the task's own folder, since the agent runs from `/`.
+
+    A task written for its image's WORKDIR says `hello.txt` and its tests
+    read `/app/hello.txt`. Running from `/` put that file at `/hello.txt`.
+    """
+    if not workdir or workdir == AGENT_CWD:
+        return instruction
+    return (
+        f"The task's working directory is {workdir}. A relative path in the "
+        f"task means a path under {workdir}; give the file tools absolute "
+        f"paths.\n\n{instruction}"
+    )
+
+
 class ZorpAgent(BaseInstalledAgent):
     """Runs zorp-agent --yes "<instruction>" inside the task container, or
     zorp-agent ensemble --yes when ZORP_ENSEMBLE names a roles file on the
@@ -149,7 +164,8 @@ class ZorpAgent(BaseInstalledAgent):
     ) -> None:
         env = self._zorp_env()
         log_path = f"{self.environment_logs_dir}/zorp-agent.txt"
-        command = self._command(instruction, log_path)
+        workdir = await self._task_workdir(environment)
+        command = self._command(_with_workdir(instruction, workdir), log_path)
 
         try:
             await self.exec_as_agent(
@@ -164,6 +180,12 @@ class ZorpAgent(BaseInstalledAgent):
             # verify gate or gives up. That is a scored zero, not a broken
             # trial, so let the verifier run and say so.
             self.logger.warning(f"zorp-agent exited non-zero: {exc}")
+
+    async def _task_workdir(self, environment: BaseEnvironment) -> str:
+        """The image's WORKDIR: where the task expects relative paths to land."""
+        result = await self.exec_as_agent(environment, command="pwd")
+        stdout = getattr(result, "stdout", None)
+        return stdout.strip() if isinstance(stdout, str) else ""
 
     def _zorp_env(self) -> dict[str, str]:
         """Map Harbor's resolved model connection onto zorp's own env vars."""
