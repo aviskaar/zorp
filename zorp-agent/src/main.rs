@@ -2238,16 +2238,6 @@ mod finish_tests {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct OllamaTagsResponse {
-    models: Vec<OllamaModel>,
-}
-
-#[derive(serde::Deserialize)]
-struct OllamaModel {
-    name: String,
-}
-
 /// Resolve the endpoint and the model, offering to pick one when there is
 /// no model and Ollama has some.
 ///
@@ -2297,7 +2287,7 @@ fn resolve_host_and_model_with(
     if may_prompt
         && std::io::stdin().is_terminal()
         && model_name.is_empty()
-        && base_url.contains("localhost:11434")
+        && (base_url.contains("localhost:11434") || base_url.contains("127.0.0.1:11434"))
     {
         let tags_url = base_url.replace("/v1", "/api/tags");
         // Plain GET, so it cannot go through `zorp_raw`, which only knows
@@ -2307,23 +2297,44 @@ fn resolve_host_and_model_with(
         // then says nothing would hold the CLI here before it had printed a
         // single line.
         if let Ok(res) = zorp::http_agent().get(&tags_url).call() {
-            if let Ok(json) = res.into_json::<OllamaTagsResponse>() {
-                if !json.models.is_empty() {
-                    eprintln!("No model specified. Available Ollama models:");
-                    for (i, model) in json.models.iter().enumerate() {
-                        eprintln!("  {}) {}", i + 1, model.name);
-                    }
-                    eprint!("Select a model (1-{}): ", json.models.len());
-                    let _ = std::io::stdout().flush();
-                    let mut input = String::new();
-                    if std::io::stdin().read_line(&mut input).is_ok() {
-                        let input = input.trim();
-                        if let Ok(idx) = input.parse::<usize>() {
-                            if idx > 0 && idx <= json.models.len() {
-                                model_name = json.models[idx - 1].name.clone();
-                                eprintln!("Selected model: {}", model_name);
-                            }
-                        }
+            // One parser for Ollama's listing, shared with `zorp --init`
+            // (`zorp::detect`), and the same suggestion: a guess from the
+            // names, the sizes and this machine's memory, offered as the
+            // answer to a bare Enter and never chosen without one.
+            let models = res
+                .into_json::<serde_json::Value>()
+                .map(|body| zorp::detect::parse_ollama_tags(&body))
+                .unwrap_or_default();
+            if !models.is_empty() {
+                let suggested = zorp::detect::suggest(&models, zorp::detect::total_ram_bytes());
+                eprintln!("No model specified. Available Ollama models:");
+                for (i, model) in models.iter().enumerate() {
+                    let mark = match suggested {
+                        Some(s) if s.id == model.id => "  (suggested)",
+                        _ => "",
+                    };
+                    eprintln!("  {}) {}{mark}", i + 1, model.id);
+                }
+                match suggested {
+                    Some(s) => eprint!(
+                        "Select a model (1-{}), or Enter for {}: ",
+                        models.len(),
+                        s.id
+                    ),
+                    None => eprint!("Select a model (1-{}): ", models.len()),
+                }
+                let _ = std::io::stdout().flush();
+                let mut input = String::new();
+                if std::io::stdin().read_line(&mut input).is_ok() {
+                    let input = input.trim();
+                    let picked = match input.parse::<usize>() {
+                        Ok(idx) if idx > 0 && idx <= models.len() => Some(&models[idx - 1]),
+                        _ if input.is_empty() => suggested,
+                        _ => None,
+                    };
+                    if let Some(model) = picked {
+                        model_name = model.id.clone();
+                        eprintln!("Selected model: {}", model_name);
                     }
                 }
             }

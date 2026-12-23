@@ -204,7 +204,16 @@ fn run_init() -> Result<(), BoxErr> {
     let mut input = stdin.lock();
     let stderr = io::stderr();
     let mut prompts = stderr.lock();
-    let pairs = zorp::init_exports(&mut input, &mut prompts)?;
+    // Look for a local server only when a person is at the keyboard. A
+    // scripted `--init` (answers piped in) keeps the fixed prompts it was
+    // written against, and never has its blanks turned into defaults.
+    let pairs = if io::IsTerminal::is_terminal(&stdin) {
+        let servers = zorp::detect::local_servers();
+        let ram = zorp::detect::total_ram_bytes();
+        zorp::detect::init_exports_detected(&mut input, &mut prompts, &servers, ram)?
+    } else {
+        zorp::init_exports(&mut input, &mut prompts)?
+    };
     for (k, v) in pairs {
         // Single-quote the value so $, backticks, and double quotes are inert
         // under `eval "$(zorp --init)"`; escape any embedded single quote.

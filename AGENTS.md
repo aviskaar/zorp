@@ -1209,6 +1209,15 @@ resulting artifact, deliver it in the right form.
   `zorp-search` each build and bound their own. A feature that is off is
   reported and never counted as a failure, or every default build would exit
   non-zero.
+- `zorp --init` looks for a local model server first (`src/detect.rs`,
+  ADR 0161): it asks `127.0.0.1` on the default ports of Ollama, LM Studio,
+  llama.cpp and oMLX for `/v1/models`, lists what answered, and offers that
+  base URL and one installed model as defaults. The addresses are constants,
+  no key is sent, each probe has 800 ms, and it runs only when stdin is a
+  terminal, so piped answers get the old prompts. The model is "suggested",
+  a guess from names, sizes and total memory; there is no tested-models
+  list and none should be implied. `zorp-agent`'s Ollama picker shares the
+  parser and the suggestion. `doctor` does not run the sweep.
 - The terminal is line oriented and stays that way. No alternate screen, no
   panes, no `ratatui`: a full screen mode would cost piping, scrollback,
   selection and screen reader support, and every win it was supposed to buy
