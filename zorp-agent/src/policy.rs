@@ -1159,6 +1159,30 @@ mod tests {
         ));
     }
 
+    /// A background process is a shell command, so it answers to the same
+    /// denylist and the same approval as `run_command`, under every preset.
+    #[test]
+    fn a_background_process_gets_the_run_command_decision() {
+        for preset in [Preset::ReadOnly, Preset::Full] {
+            let p = Policy::from_preset(preset);
+            for command in ["cargo test", "sudo rm -rf /", "git push origin main"] {
+                let args = json!({"command": command});
+                assert_eq!(
+                    std::mem::discriminant(&p.decide(&call("run_command", args.clone()))),
+                    std::mem::discriminant(&p.decide(&call("start_background_process", args))),
+                    "{command}"
+                );
+            }
+        }
+        assert!(matches!(
+            Policy::from_preset(Preset::Full).decide(&call(
+                "start_background_process",
+                json!({"command":"sudo rm -rf /"})
+            )),
+            Decision::Deny(_)
+        ));
+    }
+
     #[test]
     fn full_preset_allows_run_but_denylist_still_wins() {
         let p = Policy::from_preset(Preset::Full);

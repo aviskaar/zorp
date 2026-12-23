@@ -149,28 +149,10 @@ impl Sandbox {
             .secrets
             .get_or_init(|| Arc::new(secret_values()))
             .clone();
-        let shell = shell().map_err(|e| ToolError::new(format!("spawn: {e}")))?;
         // Hold the generated `srt` settings file for the whole run; it is
-        // removed when this guard drops. `None` when the mode is `Off`, which
-        // runs the shell directly exactly as before. A mode that is on but
-        // whose tools are missing refuses here, loudly, and never falls back
-        // to running unsandboxed.
-        let settings = self.srt_settings()?;
-        let mut cmd = match &settings {
-            Some(settings) => {
-                let mut cmd = Command::new(srt::SRT_BIN);
-                cmd.args(srt::wrap(settings.path(), &shell, command));
-                cmd
-            }
-            None => {
-                let mut cmd = Command::new(&shell);
-                cmd.arg("-c").arg(command);
-                cmd
-            }
-        };
-        cmd.current_dir(&self.repo_root)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        // removed when this guard drops.
+        let (mut cmd, settings) = self.shell_command(command)?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         ProcessGroup::prepare(&mut cmd);
         let mut child = cmd
             .spawn()
@@ -277,6 +259,68 @@ impl Sandbox {
         })
     }
 
+    /// The command that runs `command` at the repository root, and the `srt`
+    /// settings file it reads when there is one.
+    ///
+    /// The one place a shell command is built, so the waited-for path and the
+    /// background path cannot disagree about the sandbox. `Off` runs the shell
+    /// directly exactly as before. Any other mode wraps it as `srt --settings
+    /// <file> -- <shell> -c <cmd>`, and a mode whose tools are missing refuses
+    /// here, loudly, and never falls back to running unsandboxed. The caller
+    /// keeps the returned guard for as long as the process may read the file.
+    fn shell_command(&self, command: &str) -> Result<(Command, Option<SettingsFile>), ToolError> {
+        let shell = shell().map_err(|e| ToolError::new(format!("spawn: {e}")))?;
+        let settings = self.srt_settings()?;
+        let mut cmd = match &settings {
+            Some(settings) => {
+                let mut cmd = Command::new(srt::SRT_BIN);
+                cmd.args(srt::wrap(settings.path(), &shell, command));
+                cmd
+            }
+            None => {
+                let mut cmd = Command::new(&shell);
+                cmd.arg("-c").arg(command);
+                cmd
+            }
+        };
+        cmd.current_dir(&self.repo_root);
+        Ok((cmd, settings))
+    }
+
+    /// Start `command` and return without waiting for it, under the same
+    /// mode as `run`.
+    ///
+    /// A background process is a shell command like any other, so it gets the
+    /// same wall: wrapped in `srt` under a mode, refused when the mode cannot
+    /// run. It used to be spawned as a bare shell whatever the mode was, which
+    /// let a model step around `--sandbox` by asking for a background process.
+    /// Its output is discarded, as it always was.
+    pub(crate) fn spawn_background(
+        &self,
+        command: &str,
+    ) -> Result<(Child, BackgroundGroup), ToolError> {
+        let (mut cmd, settings) = self.shell_command(command)?;
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        ProcessGroup::prepare(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| ToolError::new(format!("spawn: {e}")))?;
+        match ProcessGroup::adopt(&child) {
+            Ok(group) => Ok((
+                child,
+                BackgroundGroup {
+                    group,
+                    _settings: settings,
+                },
+            )),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(ToolError::new(format!("adopt process group: {e}")))
+            }
+        }
+    }
+
     /// The `srt` settings file for this run, or `None` when the mode is
     /// `Off`. Refuses loudly when a mode is on but `srt` or a dependency is
     /// missing: the one thing this must never do is run a command that asked
@@ -297,6 +341,21 @@ impl Sandbox {
         let json = srt::settings_json(self.mode, &self.repo_root)
             .ok_or_else(|| ToolError::new("sandbox: no settings for an active mode"))?;
         SettingsFile::write(&json).map(Some)
+    }
+}
+
+/// The group a background process leads, and the `srt` settings file it was
+/// started with. The file lives exactly as long as this does, so `srt` can
+/// read it for as long as the process runs and it is removed afterwards.
+pub(crate) struct BackgroundGroup {
+    group: ProcessGroup,
+    _settings: Option<SettingsFile>,
+}
+
+impl BackgroundGroup {
+    /// Kill every process still in the group.
+    pub(crate) fn kill(&self) -> std::io::Result<()> {
+        self.group.kill()
     }
 }
 
@@ -875,6 +934,124 @@ mod tests {
         let text = err.message;
         assert!(text.contains("sandbox mode workspace"), "{text}");
         assert!(text.contains("srt"), "{text}");
+    }
+
+    /// A sandbox whose probe has already answered, so a test can say what
+    /// `srt` looks like without one being installed and without touching
+    /// `PATH`, which every other test in the process shares.
+    fn sandbox_with_srt(dir: &std::path::Path, mode: SandboxMode, usable: bool) -> Sandbox {
+        let sandbox = Sandbox::new(dir.to_path_buf(), cancel_token()).with_mode(mode);
+        let status = SrtStatus {
+            present: usable,
+            version: None,
+            missing: if usable {
+                Vec::new()
+            } else {
+                vec!["srt".to_string()]
+            },
+        };
+        sandbox.srt_status.set(status).unwrap();
+        sandbox
+    }
+
+    /// The command both paths spawn. Under a mode it is `srt` around the
+    /// shell, and under `off` it is the shell. The background path is built
+    /// from this same function, which is the whole fix: it used to build its
+    /// own bare shell and never looked at the mode.
+    #[test]
+    fn a_mode_wraps_the_shell_command_in_srt_and_off_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [
+            SandboxMode::Workspace,
+            SandboxMode::Build,
+            SandboxMode::ReadOnly,
+        ] {
+            let sandbox = sandbox_with_srt(dir.path(), mode, true);
+            let (cmd, settings) = sandbox.shell_command("sleep 30").unwrap();
+            let settings = settings.expect("a mode writes a settings file");
+            assert_eq!(cmd.get_program(), srt::SRT_BIN, "{mode}");
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_os_string()).collect();
+            assert_eq!(
+                args,
+                srt::wrap(settings.path(), &shell().unwrap(), "sleep 30"),
+                "{mode}"
+            );
+        }
+        let sandbox = sandbox_with_srt(dir.path(), SandboxMode::Off, false);
+        let (cmd, settings) = sandbox.shell_command("sleep 30").unwrap();
+        assert!(settings.is_none());
+        assert_eq!(cmd.get_program(), shell().unwrap().as_os_str());
+    }
+
+    /// A background process under a mode that cannot run is refused with the
+    /// same words as a waited-for command, and nothing is started. Before
+    /// this it ran as a bare shell with no wall at all.
+    #[test]
+    fn a_background_process_is_refused_when_the_mode_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [
+            SandboxMode::Workspace,
+            SandboxMode::Build,
+            SandboxMode::ReadOnly,
+        ] {
+            let sandbox = sandbox_with_srt(dir.path(), mode, false);
+            let foreground = sandbox.run("printf hi").unwrap_err().message;
+            let background = match sandbox.spawn_background("touch started") {
+                Err(e) => e.message,
+                Ok((mut child, group)) => {
+                    let _ = group.kill();
+                    let _ = child.wait();
+                    panic!("a background process started under {mode} with no srt");
+                }
+            };
+            assert_eq!(background, foreground);
+            assert!(
+                background.contains(&format!("sandbox mode {mode} was requested but cannot run")),
+                "{background}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !dir.path().join("started").exists(),
+            "the refused command ran anyway"
+        );
+    }
+
+    /// A background process under `workspace` is behind the same wall as a
+    /// waited-for command: it can write inside the workspace and cannot
+    /// write outside it. Skipped when `srt` is not installed.
+    #[cfg(unix)]
+    #[test]
+    fn workspace_mode_confines_a_background_process() {
+        if !srt_usable() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let escaped = outside.path().join("escaped");
+        let sandbox = Sandbox::new(dir.path().to_path_buf(), cancel_token())
+            .with_mode(SandboxMode::Workspace);
+        let (mut child, group) = sandbox
+            .spawn_background(&format!(
+                "touch '{}'; touch inside; sleep 30",
+                escaped.display()
+            ))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.path().join("inside").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the background process never ran"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let wrote_outside = escaped.exists();
+        group.kill().unwrap();
+        let _ = child.wait();
+        assert!(
+            !wrote_outside,
+            "a background process wrote outside the workspace"
+        );
     }
 
     /// `off` is unchanged: no `srt`, no refusal, the shell runs directly.

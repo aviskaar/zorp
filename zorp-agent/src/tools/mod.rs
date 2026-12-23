@@ -13,7 +13,7 @@ pub mod shell;
 pub mod subagent;
 
 use crate::model::ToolCall;
-use crate::sandbox::{CancelToken, CommandOutput, ProcessGroup, Sandbox};
+use crate::sandbox::{BackgroundGroup, CancelToken, CommandOutput, Sandbox};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -127,7 +127,7 @@ pub struct Context {
     pub background_processes: HashMap<u32, (String, Child)>,
     /// The group each background process leads, keyed like
     /// `background_processes`, so a kill reaches what it started too.
-    background_groups: HashMap<u32, ProcessGroup>,
+    background_groups: HashMap<u32, BackgroundGroup>,
 }
 
 impl Context {
@@ -272,27 +272,11 @@ impl Context {
         self.changes.clear();
     }
 
+    /// Start a command that keeps running, under the same sandbox mode as
+    /// `run_command`: wrapped in `srt` when a mode is on, and refused when
+    /// that mode cannot run. Never a bare shell under a mode.
     pub fn start_background_process(&mut self, command: &str) -> Result<u32, ToolError> {
-        let shell = crate::sandbox::shell().map_err(|e| ToolError::new(format!("spawn: {e}")))?;
-        let mut cmd = std::process::Command::new(shell);
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(&self.repo_root)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        ProcessGroup::prepare(&mut cmd);
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| ToolError::new(format!("spawn: {e}")))?;
-        let group = match ProcessGroup::adopt(&child) {
-            Ok(group) => group,
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ToolError::new(format!("adopt process group: {e}")));
-            }
-        };
+        let (child, group) = self.sandbox.spawn_background(command)?;
         let pid = child.id();
         self.background_processes
             .insert(pid, (command.to_string(), child));
@@ -667,6 +651,35 @@ mod tests {
         for pid in cx.background_processes.keys().copied().collect::<Vec<_>>() {
             cx.kill_background_process(pid).unwrap();
         }
+    }
+
+    /// `start_background_process` under a sandbox mode goes through the
+    /// sandbox. With `srt` missing that is a refusal naming the mode, nothing
+    /// is tracked and the command never runs. Only asserts when `srt` is
+    /// absent; with it installed the enforcement test in `sandbox` applies.
+    #[cfg(unix)]
+    #[test]
+    fn a_background_process_under_a_mode_is_refused_without_srt() {
+        if crate::sandbox::srt::detect().usable() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        cx.set_sandbox_mode(crate::sandbox::SandboxMode::Workspace);
+        let Err(err) = shell::StartBackgroundProcess
+            .run(&serde_json::json!({"command": "touch started"}), &mut cx)
+        else {
+            panic!("a background process started under workspace with no srt");
+        };
+        assert!(
+            err.message
+                .contains("sandbox mode workspace was requested but cannot run"),
+            "{}",
+            err.message
+        );
+        assert_eq!(cx.background_process_count(), 0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!dir.path().join("started").exists());
     }
 
     /// Killing a background process takes its whole group down, not just
