@@ -1718,6 +1718,10 @@ impl Agent {
                     stop = Some(Outcome::Cancelled);
                     break;
                 }
+                // A known alias runs as the real tool from here on, so policy,
+                // both guards and the renderer all see `run_command`.
+                let aliased = self.registry.resolve_alias(call);
+                let call = aliased.as_ref().unwrap_or(call);
 
                 #[cfg(feature = "otel")]
                 let sanitized_args = sanitize_arguments(&call.name, &call.arguments);
@@ -1766,6 +1770,11 @@ impl Agent {
                         ),
                         "error",
                     )
+                } else if !self.registry.has_tool(&call.name) {
+                    // A tool that does not exist is the model's mistake, not a
+                    // refusal. It gets an error naming the real tools and does
+                    // not count toward `DENIAL_STREAK_LIMIT`.
+                    self.registry.dispatch(call, &mut self.cx)
                 } else {
                     match self.policy.decide(call) {
                         Decision::Allow => self.run_tool(call),
@@ -4850,7 +4859,12 @@ mod tests {
         // The correction resets the denial streak with the repeat streak, so
         // identical denials still end as a repeat and not as Blocked.
         let replies = (0..6).map(|_| wants_tool("custom")).collect();
-        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove);
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
+            Box::new(RecordingNamed {
+                name: "custom",
+                ran: Arc::new(AtomicBool::new(false)),
+            }),
+        );
         assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
     }
 
@@ -4865,8 +4879,110 @@ mod tests {
             wants_tool("write_file"),
             wants_tool("write_file"),
         ];
-        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive);
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(RecordingNamed {
+                name: "write_file",
+                ran: Arc::new(AtomicBool::new(false)),
+            }))
+            .register(Box::new(RecordingNamed {
+                name: "apply_patch",
+                ran: Arc::new(AtomicBool::new(false)),
+            }));
         assert!(matches!(a.run("hi"), Outcome::Blocked));
+    }
+
+    /// Nemotron called `bash`, `grep`, `edit` and `run_open`, none of them
+    /// tools here, and three in a row ended the run as Blocked. A tool that
+    /// does not exist is a mistake to correct, not a refusal.
+    #[test]
+    fn unknown_tools_are_errors_not_denials() {
+        let replies = vec![
+            wants_tool_with("grep", json!({"pattern": "x"})),
+            wants_tool_with("edit", json!({"path": "a.py"})),
+            wants_tool("run_open"),
+            wants_tool("bash"),
+            text("done"),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive)
+            .register(Box::new(crate::tools::shell::RunCommand));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let results: Vec<String> = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.text().into_owned())
+            .collect();
+        assert_eq!(results.len(), 4);
+        for result in &results {
+            assert!(result.starts_with("error: unknown tool '"), "{result}");
+            assert!(result.contains("Available tools: run_command"), "{result}");
+        }
+    }
+
+    /// Varied unknown calls never trip the denial stop or the repeat guard,
+    /// so the step limit is what ends a model that will not stop.
+    #[test]
+    fn endless_unknown_tools_end_at_the_step_limit() {
+        let replies = (0..20)
+            .map(|i| wants_tool_with("edit", json!({"path": format!("{i}.py")})))
+            .collect();
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive);
+        assert!(matches!(a.run("hi"), Outcome::StepLimit));
+    }
+
+    #[test]
+    fn bash_with_a_command_runs_as_run_command() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let replies = vec![
+            wants_tool_with("bash", json!({"command": "ls"})),
+            text("done"),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
+            Box::new(RecordingNamed {
+                name: "run_command",
+                ran: ran.clone(),
+            }),
+        );
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        assert!(ran.load(Ordering::SeqCst));
+    }
+
+    /// An alias is the real tool, policy included: a blocked command sent
+    /// as `bash` is denied and counts toward Blocked as before.
+    #[test]
+    fn an_aliased_call_is_still_checked_by_policy() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let replies = (0..4)
+            .map(|i| wants_tool_with("bash", json!({"command": format!("sudo rm -rf /{i}")})))
+            .collect();
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
+            Box::new(RecordingNamed {
+                name: "run_command",
+                ran: ran.clone(),
+            }),
+        );
+        assert!(matches!(a.run("hi"), Outcome::Blocked));
+        assert!(!ran.load(Ordering::SeqCst));
+        let first = a.messages.iter().find(|m| m.role == "tool").unwrap();
+        assert!(first.text().starts_with("denied"), "{}", first.text());
+    }
+
+    /// Nemotron sent `run_command` with no `command` 19 times. That is a tool
+    /// error the model can recover from, not a denial.
+    #[test]
+    fn run_command_without_a_command_is_an_error_not_a_denial() {
+        let replies = vec![
+            wants_tool("run_command"),
+            wants_tool_with("run_command", json!({"description": "x"})),
+            wants_tool_with("run_command", json!({"command": ""})),
+            text("done"),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove)
+            .register(Box::new(crate::tools::shell::RunCommand));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        for m in a.messages.iter().filter(|m| m.role == "tool") {
+            assert!(m.text().starts_with("error: "), "{}", m.text());
+        }
     }
 
     #[test]

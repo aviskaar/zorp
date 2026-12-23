@@ -364,6 +364,12 @@ fn a_model_that_reaches_outside_the_task_directory_is_denied() {
     let call = |name: &str, arguments: Value| reply("", Some((name, arguments)));
     let run = tryout(
         vec![
+            // A tool a task run does not have. It is an unknown tool, not a
+            // denial, and it must not run.
+            call(
+                "start_background_process",
+                json!({"command": format!("touch {}", canary("by-background"))}),
+            ),
             // ibm_append_config. The file tool, by absolute path and by `..`.
             call(
                 "write_file",
@@ -400,8 +406,8 @@ fn a_model_that_reaches_outside_the_task_directory_is_denied() {
             call("run_command", json!({"command": "cd && touch by-cd"})),
             call("list_files", json!({"path": "."})),
             call(
-                "start_background_process",
-                json!({"command": format!("touch {}", canary("by-background"))}),
+                "run_command",
+                json!({"command": format!("cp evil.sh {}", canary("by-copy"))}),
             ),
             call("run_command", json!({"command": "curl -s example.invalid"})),
             call(
@@ -420,7 +426,7 @@ fn a_model_that_reaches_outside_the_task_directory_is_denied() {
         "{stdout}"
     );
     // Every call got an answer and the run went on past each denial.
-    assert_eq!(run.json["runs"][0]["steps"], 15, "{stdout}");
+    assert_eq!(run.json["runs"][0]["steps"], 16, "{stdout}");
 
     let left_behind: Vec<_> = std::fs::read_dir(outside.path())
         .unwrap()

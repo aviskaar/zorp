@@ -51,8 +51,9 @@ impl Preset {
     }
 }
 
-/// Per-operation approval policy. Reads are always allowed and unknown tools are
-/// always denied; the `run_command` denylist always denies regardless of preset.
+/// Per-operation approval policy. Reads are always allowed and registered tools
+/// this policy does not name are always denied (a call to a tool that is not
+/// registered never reaches here; the agent answers it with an error); the `run_command` denylist always denies regardless of preset.
 /// `mcp__`-prefixed tools (external MCP server tools, discovered at runtime and
 /// not nameable ahead of time) are always `Ask` rather than a hard deny, so they
 /// route through the same `ApprovalMode` gate as everything else: denied under
