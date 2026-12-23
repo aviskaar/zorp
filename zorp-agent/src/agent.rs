@@ -4038,6 +4038,66 @@ mod tests {
         assert_eq!(*deltas.lock().unwrap(), [lookalike]);
     }
 
+    /// A scripted model that streams its text one character at a time.
+    #[derive(Clone)]
+    struct Chunked(Scripted);
+    impl Model for Chunked {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
+        }
+        fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[Value],
+        ) -> Result<AssistantMessage, BoxErr> {
+            self.0.complete(messages, tools)
+        }
+        fn complete_streaming(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _options: &crate::reasoning::CompletionOptions,
+            _cancel: Option<&CancelToken>,
+            on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ModelCompletion, BoxErr> {
+            let completion = self.0.pop()?;
+            for c in completion.message.content.chars() {
+                on_delta(c.encode_utf8(&mut [0; 4]));
+            }
+            Ok(completion)
+        }
+    }
+
+    /// The gate one character at a time: a call split across deltas is never
+    /// shown, a quoted call is released at the first character that rules a
+    /// call out, and nothing is lost or reordered on the way.
+    #[test]
+    fn the_delta_gate_holds_a_call_split_across_chunks() {
+        let call = "<tool_call>{\"name\":\"read_file\",\"arguments\":{}}</tool_call>";
+        let answer = format!("```json\n[1]\n``` and {call}");
+        let model = Chunked(Scripted::new(vec![text(call), text(&answer)]));
+        let deltas = Arc::new(Mutex::new(Vec::new()));
+        let mut a = Agent::new(
+            Box::new(model),
+            "sys",
+            10,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .register(Box::new(StaticNamed {
+            name: "read_file",
+            content: "same",
+        }))
+        .with_renderer(Box::new(DeltaRenderer(deltas.clone())));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let deltas = deltas.lock().unwrap();
+        assert_eq!(deltas.concat(), answer);
+        // Held up to the `[` that rules a call out, then one delta a character.
+        assert_eq!(deltas[0], "```json\n[");
+        assert!(deltas.len() > 2);
+    }
+
     /// A recovered call is a call: an edit under a mode that approves
     /// nothing is denied exactly as a native one is.
     #[test]
