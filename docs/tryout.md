@@ -99,6 +99,17 @@ Windows they run under Git Bash, like every other command.
 
 A tryout does not add to your conversation list.
 
+## From the browser and the Mac app
+
+Settings has a "Test this model" button under the model form, and first-run
+setup offers it on its last step. It runs this same command against the
+model you have connected. By default it runs a quick six of the eighteen
+tasks; tick "Run every task" for all of them. The card says which it was.
+"Copy result" copies the block above exactly as the terminal prints it, and
+Cancel stops the task that is running. The server needs the `zorp-agent`
+program beside it or on `PATH`, and says so when it is missing. See
+[ADR 0168](decisions/0168-test-this-model-runs-the-tryout-from-the-settings-screen.md).
+
 ## How it differs from the other evals
 
 `zorp-eval compat`, `harness` and `bench` are for people working on zorp from

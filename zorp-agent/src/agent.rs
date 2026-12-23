@@ -5589,6 +5589,22 @@ mod tests {
         }
     }
 
+    /// A tryout runs eighteen agent tasks with every command auto-approved
+    /// and holds the model for minutes. A person starts one, from the
+    /// terminal or the "Test this model" button, and nothing the model can
+    /// call does. (ADR 0168)
+    #[test]
+    fn no_tool_starts_a_tryout() {
+        let a = agent(Scripted::new(vec![])).register_builtins_filtered(None);
+        let names = a.tool_names();
+        for forbidden in ["tryout", "start_tryout", "test_model", "benchmark"] {
+            assert!(
+                !names.iter().any(|n| n == forbidden),
+                "{forbidden} is registered as a tool: {names:?}"
+            );
+        }
+    }
+
     /// Custom emoji are files a person adds in the settings pane, and the
     /// routes that add, remove and list them are a person's, not a turn's: a
     /// tool that wrote one would be a turn putting a file on disk the renderer

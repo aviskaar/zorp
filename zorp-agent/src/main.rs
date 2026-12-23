@@ -2028,32 +2028,36 @@ fn tryout(
     // passed on as asked, so a missing `srt` refuses there rather than
     // running unsandboxed here. Only "nobody said" is upgraded.
     let asked = sandbox_mode(overrides, &merged);
-    let sandbox = match &overrides.sandbox {
-        Some(mode) => mode.clone(),
-        None if !asked.is_off() => asked.as_str().to_string(),
-        None if zorp_agent::srt::detect().usable() => "workspace".to_string(),
-        None => "off".to_string(),
-    };
+    let sandbox = tryout::sandbox_for(
+        overrides
+            .sandbox
+            .clone()
+            .or_else(|| (!asked.is_off()).then(|| asked.as_str().to_string())),
+    );
     let options = tryout::Options {
-        base_url: base_url.clone(),
-        model: model.clone(),
+        base_url,
+        model,
         provider: provider.name(),
-        sandbox: sandbox.clone(),
+        sandbox,
         max_steps: overrides.max_steps.unwrap_or(20),
         timeout: std::time::Duration::from_secs(timeout),
+        api_key: None,
     };
     let exe = std::env::current_exe()
         .unwrap_or_else(|e| fail(format!("cannot find this program to run it again: {e}")));
     let cancel = install_cancel();
 
-    let started = std::time::Instant::now();
-    let total = tasks.len() * reps as usize;
-    let mut runs = Vec::new();
-    'all: for task in &tasks {
-        for repetition in 0..reps {
-            eprint!("[{}/{total}] {} ... ", runs.len() + 1, task.id);
-            let run = tryout::run_one(&exe, task, repetition, &options, &cancel);
-            eprintln!(
+    let report = tryout::run_all(
+        &exe,
+        &tasks,
+        reps,
+        &options,
+        &cancel,
+        |progress| match progress {
+            tryout::Progress::Started { index, total, task } => {
+                eprint!("[{}/{total}] {task} ... ", index + 1);
+            }
+            tryout::Progress::Finished(run) => eprintln!(
                 "{} {}",
                 match run.status {
                     Status::Pass => "pass",
@@ -2061,26 +2065,9 @@ fn tryout(
                     Status::NotRun => "not run",
                 },
                 run.reason
-            );
-            runs.push(run);
-            if cancel.load(Ordering::SeqCst) {
-                break 'all;
-            }
-        }
-    }
-    let report = tryout::Report {
-        zorp_version: env!("CARGO_PKG_VERSION").to_string(),
-        model: tryout::model_label(&model),
-        endpoint: tryout::endpoint_kind(&base_url, provider.name()),
-        hardware: tryout::hardware(),
-        sandbox,
-        max_steps: options.max_steps,
-        timeout_secs: timeout,
-        repetitions: reps,
-        total_wall_secs: started.elapsed().as_secs_f64(),
-        summary: tryout::summarize(&runs),
-        runs,
-    };
+            ),
+        },
+    );
     println!("{}", tryout::render(&report));
 
     // Outside the block, because the path has a home directory in it.

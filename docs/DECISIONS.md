@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-22 | [0168](decisions/0168-test-this-model-runs-the-tryout-from-the-settings-screen.md) "Test this model" runs the tryout from the settings screen |
 | 2026-12-22 | [0165](decisions/0165-the-repl-names-a-skill-with-a-note-the-transcript-never-holds.md) The REPL names a skill with a note the transcript never holds |
 | 2026-12-22 | [0164](decisions/0164-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md) `zorp-agent tryout` answers whether a local model can drive the agent |
 | 2026-12-22 | [0163](decisions/0163-first-run-setup-asks-the-machine-which-local-server-is-running.md) First-run setup asks the machine which local server is running |

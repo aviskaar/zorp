@@ -11,6 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
+| 0168 | 2026-12-22 | ["Test this model" runs the tryout from the settings screen](0168-test-this-model-runs-the-tryout-from-the-settings-screen.md) | accepted |
 | 0165 | 2026-12-22 | [The REPL names a skill with a note the transcript never holds](0165-the-repl-names-a-skill-with-a-note-the-transcript-never-holds.md) | accepted |
 | 0164 | 2026-12-22 | [`zorp-agent tryout` answers whether a local model can drive the agent](0164-zorp-agent-tryout-answers-whether-a-local-model-can-drive-the-agent.md) | accepted |
 | 0162 | 2026-12-22 | [A tool call written as text is recovered, and the repeat guard corrects once before it stops](0162-a-tool-call-written-as-text-is-recovered-and-the-repeat-guard-corrects-once.md) | accepted |

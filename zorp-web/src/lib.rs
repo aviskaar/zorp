@@ -38,6 +38,7 @@ pub mod title;
 pub mod tool_safety;
 #[cfg(feature = "train")]
 pub mod train;
+pub mod tryout;
 pub mod turn;
 pub mod voice;
 pub mod workspace;

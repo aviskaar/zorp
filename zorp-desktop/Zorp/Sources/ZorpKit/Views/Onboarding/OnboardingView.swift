@@ -328,6 +328,11 @@ private struct StartStep: View {
                 Link("Questions go to Q&A", destination: URL(string: "https://github.com/aviskaar/zorp/discussions/categories/q-a")!)
                     .font(.zorp(12))
             }
+            // Answering is not the same as driving the agent, so the last
+            // step offers the test before the first real message.
+            if state == .current, app.settings?.configured == true {
+                TryoutSection(client: app.client, quietWhenUnavailable: true)
+            }
         }
     }
 }
