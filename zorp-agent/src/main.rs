@@ -183,7 +183,8 @@ struct Cli {
     /// Select the provider wire format: "openai" (default) or "anthropic".
     #[arg(long, global = true)]
     provider: Option<String>,
-    /// Override the max_tokens sent to Anthropic requests (ignored for openai).
+    /// Override the max_tokens sent with each request. Anthropic needs one;
+    /// an OpenAI-compatible endpoint gets one only when it is set.
     #[arg(long, global = true)]
     max_tokens: Option<u32>,
     /// Limit the number of agent steps. A failing verification gate needs a
@@ -662,7 +663,7 @@ const SCAFFOLD_TEMPLATE: &str = r#"name = "{name}"
 # model         = "qwen3.6:35b"
 # base_url      = "http://localhost:11434/v1"
 # provider      = "openai"  # openai | anthropic
-# max_tokens    = 4096      # required by Anthropic; ignored for openai
+# max_tokens    = 4096      # required by Anthropic; sent to openai only if set
 # reasoning_mode  = "low"
 # max_steps     = 30
 # auto_verify   = true

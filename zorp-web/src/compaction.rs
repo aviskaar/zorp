@@ -82,7 +82,7 @@ impl Summarizer for SettingsSummarizer {
             api_key: resolved.api_key,
             model: resolved.model,
             provider: resolved.provider,
-            max_tokens: Some(MAX_TOKENS),
+            max_tokens: resolved.provider.anthropic_cap(MAX_TOKENS),
         }
         .with_default_reasoning_mode(None);
         zorp_agent::compaction::summarize(&model, older, focus, self.standing.as_deref())

@@ -12,6 +12,7 @@ To add one, copy the last file, take the next number, and add a row below.
 | # | Date | Decision | Status |
 |---|------|----------|--------|
 | 0171 | 2026-12-23 | [A message can be sent into a running turn](0171-a-message-can-be-sent-into-a-running-turn.md) | accepted |
+| 0170 | 2026-12-23 | [A reply that was all reasoning at the output limit is asked again, and a configured cap reaches an OpenAI-compatible server](0170-a-reply-that-was-all-reasoning-at-the-output-limit-is-asked-again.md) | accepted |
 | 0169 | 2026-12-23 | [Tool errors name the next step](0169-tool-errors-name-the-next-step.md) | accepted |
 | 0168 | 2026-12-22 | ["Test this model" runs the tryout from the settings screen](0168-test-this-model-runs-the-tryout-from-the-settings-screen.md) | accepted |
 | 0165 | 2026-12-22 | [The REPL names a skill with a note the transcript never holds](0165-the-repl-names-a-skill-with-a-note-the-transcript-never-holds.md) | accepted |

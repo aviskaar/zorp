@@ -22,6 +22,13 @@ impl Provider {
         }
     }
 
+    /// A fixed output cap for one internal call: `n` for Anthropic, which
+    /// requires one on every request, and nothing for an OpenAI-compatible
+    /// endpoint, where a small cap stops a reasoning model before it answers.
+    pub fn anthropic_cap(&self, n: u32) -> Option<u32> {
+        (*self == Provider::Anthropic).then_some(n)
+    }
+
     /// The path segment to append to `base_url` for this provider's completion endpoint.
     pub fn path_suffix(&self) -> &'static str {
         match self {

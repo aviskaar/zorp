@@ -226,6 +226,16 @@ const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 t
 /// (2026-09-04).
 const REASKS_PER_STEP: usize = 2;
 
+/// How many times one run asks again after a reply that was all reasoning
+/// when the provider's output limit cut it off. Per run, not per streak: a
+/// model that keeps thinking past the limit is not going to stop, and two is
+/// the same bound the re-ask uses. See docs/DECISIONS.md (2026-12-23).
+const THOUGHT_ONLY_RETRIES: usize = 2;
+
+/// What the model is told after a reply that was all reasoning.
+const THOUGHT_ONLY_NUDGE: &str = "Your reasoning reached the output limit before you acted. \
+     Stop thinking and make your next tool call now.";
+
 /// How many summaries one turn may write before it gives up.
 ///
 /// A summary that is itself too long, or a window that is smaller than the
@@ -1476,6 +1486,8 @@ impl Agent {
         // re-ask goes back round it, so the count has to survive the trip;
         // reset once a step's reply lands.
         let mut reasks = 0usize;
+        // Replies cut off at the output limit before any text, per run.
+        let mut thought_only_cuts = 0usize;
         // Per turn, so a long conversation gets its three attempts on every
         // message rather than three for its whole life.
         self.compactions_this_turn = 0;
@@ -1689,6 +1701,26 @@ impl Agent {
                 // and a run that returns it as one reads exactly like a run
                 // that finished. See docs/DECISIONS.md (2026-09-03).
                 if msg.finish_reason == "length" {
+                    // Nothing came back but reasoning: the model thought until
+                    // the limit and never acted. Nothing partial would be
+                    // mistaken for an answer, so tell it to act and ask
+                    // again, a bounded number of times. The cut reply is
+                    // already in the transcript. See docs/DECISIONS.md
+                    // (2026-12-23).
+                    if msg.content.trim().is_empty() && thought_only_cuts < THOUGHT_ONLY_RETRIES {
+                        thought_only_cuts += 1;
+                        eprintln!(
+                            "zorp-agent: the reply was all reasoning when the provider's output \
+                             limit cut it off; asking for the next action (retry \
+                             {thought_only_cuts} of {THOUGHT_ONLY_RETRIES})"
+                        );
+                        self.push_message(
+                            Message::user(THOUGHT_ONLY_NUDGE),
+                            MessageMetadata::default(),
+                        );
+                        step += 1;
+                        continue;
+                    }
                     break Outcome::Error(
                         format!(
                             "the model's reply was cut off at the provider's output limit \
@@ -2728,6 +2760,63 @@ mod tests {
         assert!(reason.contains("output limit"), "{reason}");
         assert!(reason.contains("finish_reason=length"), "{reason}");
         assert!(reason.contains("not an answer"), "{reason}");
+    }
+
+    /// A reasoning model on oMLX thought until the output limit and sent no
+    /// text and no call: 5 of 19 trials ended there "after 0 bytes".
+    fn all_reasoning_cut_off(content: &str) -> AssistantMessage {
+        AssistantMessage {
+            content: content.to_string(),
+            tool_calls: vec![],
+            finish_reason: "length".to_string(),
+            reasoning_content: Some("thinking ".repeat(100)),
+        }
+    }
+
+    #[test]
+    fn a_reply_that_was_all_reasoning_at_the_limit_is_asked_again() {
+        let model = Scripted::new(vec![
+            all_reasoning_cut_off(""),
+            all_reasoning_cut_off(" \n"),
+            text("done"),
+        ]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(_)));
+        assert_eq!(model.remaining(), 0);
+        // Both cut replies stay in the transcript with their reasoning, each
+        // followed by the nudge.
+        let cut: Vec<_> = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant" && m.reasoning_content.is_some())
+            .collect();
+        assert_eq!(cut.len(), 2);
+        let nudges = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == THOUGHT_ONLY_NUDGE)
+            .count();
+        assert_eq!(nudges, 2);
+    }
+
+    #[test]
+    fn a_third_reply_that_was_all_reasoning_at_the_limit_ends_the_run() {
+        let model = Scripted::new(vec![
+            all_reasoning_cut_off(""),
+            all_reasoning_cut_off(""),
+            all_reasoning_cut_off(""),
+            text("never sent"),
+        ]);
+        let mut a = agent(model.clone());
+
+        let reason = match a.run("fix it") {
+            Outcome::Error(e) => e.to_string(),
+            other => panic!("a third cut was not an error: {}", other.describe()),
+        };
+        assert!(reason.contains("finish_reason=length"), "{reason}");
+        assert!(reason.contains("after 0 bytes"), "{reason}");
+        assert_eq!(model.remaining(), 1, "asked more than three times");
     }
 
     #[test]
