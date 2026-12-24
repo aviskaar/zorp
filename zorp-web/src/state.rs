@@ -24,6 +24,11 @@ pub struct SessionState {
     /// sandbox read. Replaced per turn by `spawn_turn`, so a stop can only
     /// ever reach the run it was pressed on.
     pub cancel: Option<CancelToken>,
+    /// Where a message sent into the running turn waits for the agent's
+    /// next step. Present only while a turn started by `spawn_turn` is
+    /// running: a panel or an investigate run has none, so neither can be
+    /// steered, and the turn's own thread takes it away as it ends.
+    pub steer: Option<zorp_agent::SteerInbox>,
     /// Sequence counter for the whole session, not one turn.
     ///
     /// Last-Event-ID resume is keyed on this, so restarting it per turn makes
@@ -72,6 +77,7 @@ impl SessionState {
             running: false,
             approver: None,
             cancel: None,
+            steer: None,
             seq: Arc::new(Mutex::new(0)),
             auto_approve: Arc::new(AtomicBool::new(false)),
             checkpoint: None,
@@ -93,6 +99,22 @@ impl SessionState {
     /// What this does not do is set `running` to false. The turn's own thread
     /// does that after it has emitted its closing events, and moving it here
     /// would let a second turn start while the first is still winding down.
+    /// Hand a message to the running turn. Returns false when there is no
+    /// turn to take it, and the caller keeps the message.
+    ///
+    /// True means it is waiting for the agent's next step, not that the
+    /// model has seen it. A turn on its last model call never looks again,
+    /// so the `steered` event is the only word that a message went in.
+    pub fn steer(&mut self, message: String) -> bool {
+        match (&self.steer, self.running) {
+            (Some(inbox), true) => {
+                inbox.lock().unwrap().push(message);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn stop(&mut self) -> bool {
         if !self.running {
             return false;

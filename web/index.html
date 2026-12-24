@@ -509,10 +509,12 @@
           What Enter used to do while a turn was running: nothing. The
           message vanished with no sign it had been read. This holds it in
           view instead, in the order it was typed, until the run in front
-          of it ends and it goes out as the next turn.
+          of it ends and it goes out as the next turn. Control+Enter sends
+          the queue into the running turn instead.
         -->
         <div class="message-queue" id="message-queue" hidden>
           <ul class="message-queue-list" id="message-queue-list"></ul>
+          <p class="message-queue-hint">Ctrl+Enter sends these into the running turn</p>
         </div>
 
         <form class="composer" id="composer">

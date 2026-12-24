@@ -3478,6 +3478,20 @@ button {
   font-size: 13px;
 }
 
+.message-queue-hint {
+  margin: 6px 2px 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.message-queue-item.is-sent {
+  border-style: dashed;
+}
+
+.message-queue-remove:disabled {
+  visibility: hidden;
+}
+
 .message-queue-remove {
   flex: none;
   color: var(--text-faint);

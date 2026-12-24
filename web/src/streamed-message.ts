@@ -99,6 +99,11 @@ export function endsStreamedMessage(type: ZorpEventType): boolean {
     case "compacting":
     case "compacted":
       return true;
+    // A message the person sent into the turn is its own row. It lands
+    // between two model calls, so whatever streamed before it is a finished
+    // reply and must not carry on underneath it.
+    case "steered":
+      return true;
     default: {
       // A new event type has to make this decision on purpose.
       const unreachable: never = type;

@@ -107,6 +107,12 @@ impl Renderer for WebRenderer {
         });
     }
 
+    fn steered(&mut self, text: &str) {
+        self.emit(EventKind::Steered {
+            text: text.to_string(),
+        });
+    }
+
     fn assistant(&mut self, text: &str) {
         self.emit(EventKind::Assistant {
             text: text.to_string(),

@@ -646,6 +646,17 @@ export interface AssistantDeltaEvent {
  * without this the start of the new answer would land on the end of the
  * dead one.
  */
+/**
+ * A message the person sent into the running turn has joined the transcript,
+ * here in the stream. Until this arrives the message is only waiting: a turn
+ * on its last model call never takes it.
+ */
+export interface SteeredEvent {
+  seq: number;
+  type: "steered";
+  text: string;
+}
+
 export interface AssistantWithdrawnEvent {
   seq: number;
   type: "assistant_withdrawn";
@@ -1010,6 +1021,7 @@ export type ZorpEvent =
   | NoticeEvent
   | AssistantDeltaEvent
   | AssistantWithdrawnEvent
+  | SteeredEvent
   | AssistantEvent
   | ApprovalRequestEvent
   | ContextEvent
@@ -1433,6 +1445,24 @@ export class NothingRunningError extends ApiError {
 export async function stopTurn(id: string): Promise<void> {
   try {
     await request<void>("POST", `/api/sessions/${segment(id)}/stop`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      throw new NothingRunningError("no turn is running on this session");
+    }
+    throw error;
+  }
+}
+
+/**
+ * Send a message into the turn that is running, instead of after it.
+ *
+ * Resolving means the server is holding it for the agent's next step, not
+ * that the model has seen it; the `steered` event says that. A 409 means
+ * there is no turn to take it and the caller still has the message.
+ */
+export async function steerTurn(id: string, message: string): Promise<void> {
+  try {
+    await request<void>("POST", `/api/sessions/${segment(id)}/steer`, { message });
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) {
       throw new NothingRunningError("no turn is running on this session");
@@ -2221,6 +2251,7 @@ const EVENT_TYPES_BY_NAME: Record<ZorpEventType, true> = {
   notice: true,
   assistant_delta: true,
   assistant_withdrawn: true,
+  steered: true,
   assistant: true,
   approval_request: true,
   context: true,

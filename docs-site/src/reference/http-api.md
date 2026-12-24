@@ -17,6 +17,7 @@ client can say why a button is disabled instead of interpreting a 404.
 | `/api/sessions/:id` | GET | One session |
 | `/api/sessions/:id/turn` | POST | Start a turn |
 | `/api/sessions/:id/stop` | POST | Stop the running turn |
+| `/api/sessions/:id/steer` | POST | Send a message into the running turn |
 | `/api/sessions/:id/events` | GET | The event stream (SSE) |
 | `/api/sessions/:id/approve` | POST | Answer a tool approval prompt |
 | `/api/sessions/:id/auto-approve` | GET, POST | Read or set auto-approve for one chat |

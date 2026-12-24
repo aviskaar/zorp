@@ -310,6 +310,11 @@ pub trait Renderer: Send {
     /// The browser did show them, and without this it would stream the
     /// fresh answer onto the end of the dead one.
     fn assistant_withdrawn(&mut self, _events: usize, _reask: usize, _bound: usize) {}
+    /// A message the person sent into this run has just joined the
+    /// transcript. See `Agent::with_steer`.
+    ///
+    /// Empty by default: the terminal has no way to send one.
+    fn steered(&mut self, _text: &str) {}
     fn tool(&mut self, name: &str, summary: &str);
     /// `tool`, plus the model's own description of the call when it gave
     /// one, for a renderer that can show it beside the name.

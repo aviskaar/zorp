@@ -754,6 +754,19 @@ resulting artifact, deliver it in the right form.
   override in a listing reorders every row drawn after it. A project can be
   named by id, id prefix or name, since a person reading a listing has the
   name in front of them. See `docs/DECISIONS.md` (2026-09-09).
+- Steering (`POST /api/sessions/:id/steer`, `Agent::with_steer`, ADR 0171)
+  sends a message into the turn that is running. Control+Enter in the
+  browser composer sends what is typed and everything queued; plain Enter
+  still queues for after the turn. The agent loop empties the inbox at the
+  top of a step and nowhere else, never between a reply's tool calls and
+  their results, and appends each entry as an ordinary user message, word
+  for word. A 202 means waiting, not taken: the `steered` event says a
+  message went in, the browser keeps it queued until then, and a turn that
+  ends first leaves it to go out as the next turn. Only a turn started by
+  `spawn_turn` has an inbox, so a panel and an investigate run answer 409,
+  and no tool reaches it. The Mac app and the terminal do not send steers
+  yet. Run `cargo test -p zorp-web --test steer` and the `web/` commands
+  whenever it changes. See `docs/DECISIONS.md` (2026-12-23).
 - Branching (`POST /api/sessions/:id/branch`, `Store::branch_session`)
   copies a chat's stored messages up to and including its Nth answer into
   a new session, named by ordinal because the browser counts answers as
