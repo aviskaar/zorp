@@ -36,9 +36,27 @@ impl Tool for ReadFile {
             .get("path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::new("read_file: 'path' is required"))?;
-        let full = cx.resolve_existing(path)?;
-        let text =
-            std::fs::read_to_string(&full).map_err(|e| ToolError::new(format!("{path}: {e}")))?;
+        let full = cx
+            .resolve_existing(path)
+            .map_err(|e| ToolError::new(format!("{}{}", e.message, missing_hint(path, cx))))?;
+        // A model that reads a directory gets its listing, not an error it
+        // retries until the repeat guard stops it. Nemotron did that with
+        // `/app` 74 times in one benchmark run.
+        if full.is_dir() {
+            let listing = ListFiles.run(&json!({"path": path}), cx)?;
+            return Ok(ToolOutput::new(
+                format!(
+                    "{path} is a directory. Its entries are below; list_files is the tool for directories.\n{}",
+                    listing.content
+                ),
+                listing.summary,
+            ));
+        }
+        let bytes = std::fs::read(&full).map_err(|e| ToolError::new(format!("{path}: {e}")))?;
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => return Ok(binary_note(path, e.as_bytes())),
+        };
 
         let lines: Vec<&str> = text.lines().collect();
         let total = lines.len();
@@ -56,6 +74,56 @@ impl Tool for ReadFile {
             total,
         ))
     }
+}
+
+/// What a missing path probably meant. A model that doubles the workspace
+/// directory (`/app/app/x`) is told the path without the repeat; otherwise
+/// it sees the first entries of the nearest directory that exists. Both go
+/// through `resolve_existing` and `list_files`, so nothing outside the root
+/// is named.
+fn missing_hint(path: &str, cx: &mut Context) -> String {
+    let joined = cx.repo_root.join(path);
+    if joined.exists() {
+        return String::new();
+    }
+    let parts: Vec<_> = joined.components().collect();
+    for i in 1..parts.len() {
+        if parts[i] != parts[i - 1] {
+            continue;
+        }
+        let fixed: std::path::PathBuf = parts[..i].iter().chain(&parts[i + 1..]).collect();
+        let fixed = fixed.to_string_lossy();
+        if cx.resolve_existing(&fixed).is_ok() {
+            return format!(". Did you mean {fixed}?");
+        }
+    }
+    let mut hint = String::new();
+    if path.contains(".zorp/notes") {
+        hint.push_str(". No notes exist yet: take_note writes them and search_notes searches them");
+    }
+    let Some(dir) = joined.ancestors().skip(1).find(|d| d.is_dir()) else {
+        return hint;
+    };
+    let dir = dir.to_string_lossy();
+    if let Ok(listing) = ListFiles.run(&json!({"path": dir}), cx) {
+        let entries: Vec<&str> = listing.content.lines().take(20).collect();
+        hint.push_str(&format!(". {dir} contains:\n{}", entries.join("\n")));
+    }
+    hint
+}
+
+/// A file that is not UTF-8 text: its size and first bytes, and the shell
+/// tools that read it. An error here left the model retrying `read_file`.
+fn binary_note(path: &str, bytes: &[u8]) -> ToolOutput {
+    let head: Vec<String> = bytes.iter().take(64).map(|b| format!("{b:02x}")).collect();
+    ToolOutput::new(
+        format!(
+            "{path} is not UTF-8 text (binary or another encoding), {} bytes. First bytes in hex:\n{}\nInspect it with run_command, for example `file`, `xxd | head`, or `sqlite3` for a database.",
+            bytes.len(),
+            head.join(" ")
+        ),
+        format!("{path} (binary, {} bytes)", bytes.len()),
+    )
 }
 
 /// Whole lines from `first` on, up to the output cap, and when the cap cuts
@@ -302,6 +370,74 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
         assert!(ReadFile.run(&json!({"path":"nope.txt"}), &mut cx).is_err());
+    }
+
+    #[test]
+    fn read_file_on_a_directory_lists_it() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/a.txt"), "x").unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        let out = ReadFile.run(&json!({"path":"sub"}), &mut cx).unwrap();
+        assert!(out.content.contains("is a directory"), "{}", out.content);
+        assert!(out.content.contains("sub/a.txt"), "{}", out.content);
+        // The root by absolute path, the way a model names `/app`.
+        let root = cx.repo_root.to_string_lossy().to_string();
+        let out = ReadFile.run(&json!({ "path": root }), &mut cx).unwrap();
+        assert!(out.content.contains("sub/"), "{}", out.content);
+    }
+
+    #[test]
+    fn read_file_missing_names_the_path_without_a_doubled_dir() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("app")).unwrap();
+        fs::write(dir.path().join("app/main.py"), "x").unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        let err = ReadFile
+            .run(&json!({"path":"app/app/main.py"}), &mut cx)
+            .err()
+            .unwrap();
+        let want = cx.repo_root.join("app/main.py");
+        assert!(
+            err.message
+                .contains(&format!("Did you mean {}?", want.display())),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn read_file_missing_lists_the_nearest_directory() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/lib.rs"), "x").unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        let err = ReadFile
+            .run(&json!({"path":"src/nope/x.rs"}), &mut cx)
+            .err()
+            .unwrap();
+        assert!(
+            err.message.contains("contains:\nsrc/lib.rs"),
+            "{}",
+            err.message
+        );
+        // Nothing above the root is listed.
+        let err = ReadFile
+            .run(&json!({"path":"../../nope/x.rs"}), &mut cx)
+            .err()
+            .unwrap();
+        assert!(!err.message.contains("contains:"), "{}", err.message);
+    }
+
+    #[test]
+    fn read_file_on_binary_describes_it() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("db.bin"), [0u8, 0xff, 0xfe, 1]).unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        let out = ReadFile.run(&json!({"path":"db.bin"}), &mut cx).unwrap();
+        assert!(out.content.contains("4 bytes"), "{}", out.content);
+        assert!(out.content.contains("00 ff fe 01"), "{}", out.content);
+        assert!(out.content.contains("xxd"), "{}", out.content);
     }
 
     #[test]

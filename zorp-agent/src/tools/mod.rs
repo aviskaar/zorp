@@ -395,25 +395,40 @@ impl Registry {
     /// agent's name, or `None`. Nemotron calls `bash` with a `command` and
     /// `grep` with a `pattern` and `path`, the same arguments `run_command`
     /// and `search_text` take. Only names that mean one thing are here, and
-    /// only when the argument the real tool needs is present. The result
-    /// still goes through policy as the real tool.
+    /// only when the argument the real tool needs is present. Names match
+    /// without regard to case: Nemotron also calls `Bash`. A `cmd` argument
+    /// becomes `command` here, before policy, so the approval check reads
+    /// the real command. The result still goes through policy as the real
+    /// tool.
     pub fn resolve_alias(&self, call: &ToolCall) -> Option<ToolCall> {
-        if self.has_tool(&call.name) {
-            return None;
-        }
-        let has_text = |key: &str| {
-            call.arguments
-                .get(key)
+        let lower = call.name.to_ascii_lowercase();
+        let name = match lower.as_str() {
+            "bash" | "shell" | "sh" => "run_command",
+            "grep" | "grep_search" => "search_text",
+            other => other,
+        };
+        let has_text = |args: &Value, key: &str| {
+            args.get(key)
                 .and_then(Value::as_str)
                 .is_some_and(|text| !text.trim().is_empty())
         };
-        let name = match call.name.as_str() {
-            "bash" | "shell" | "sh" if has_text("command") => "run_command",
-            "grep" | "grep_search" if has_text("pattern") => "search_text",
-            _ => return None,
+        let mut arguments = call.arguments.clone();
+        if name == "run_command" && !has_text(&arguments, "command") {
+            if let Some(obj) = arguments.as_object_mut() {
+                if let Some(cmd) = obj.remove("cmd") {
+                    obj.insert("command".into(), cmd);
+                }
+            }
+        }
+        let needed = match name {
+            "run_command" => has_text(&arguments, "command"),
+            "search_text" => has_text(&arguments, "pattern"),
+            _ => true,
         };
-        self.has_tool(name).then(|| ToolCall {
+        let changed = name != call.name || arguments != call.arguments;
+        (changed && needed && self.has_tool(name)).then(|| ToolCall {
             name: name.to_string(),
+            arguments,
             ..call.clone()
         })
     }
@@ -567,6 +582,35 @@ mod tests {
             .is_none());
         assert!(r
             .resolve_alias(&call("edit", json!({"path": "a"})))
+            .is_none());
+    }
+
+    #[test]
+    fn aliases_ignore_case_and_take_cmd_for_command() {
+        let mut r = Registry::new();
+        r.register(Box::new(shell::RunCommand));
+        let resolved = r
+            .resolve_alias(&call("Bash", json!({"command": "ls"})))
+            .unwrap();
+        assert_eq!(resolved.name, "run_command");
+        // `cmd` is renamed before policy, so policy reads `command`.
+        let resolved = r
+            .resolve_alias(&call("run_command", json!({"cmd": "ls /app"})))
+            .unwrap();
+        assert_eq!(resolved.arguments, json!({"command": "ls /app"}));
+        let resolved = r
+            .resolve_alias(&call("bash", json!({"cmd": "ls"})))
+            .unwrap();
+        assert_eq!(resolved.arguments, json!({"command": "ls"}));
+        // A correct call is left alone, and junk names stay unknown.
+        assert!(r
+            .resolve_alias(&call("run_command", json!({"command": "ls"})))
+            .is_none());
+        assert!(r
+            .resolve_alias(&call("run_command", json!({"content": "x"})))
+            .is_none());
+        assert!(r
+            .resolve_alias(&call("bashash", json!({"command": "ls"})))
             .is_none());
     }
 
