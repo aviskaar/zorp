@@ -171,6 +171,7 @@ import {
   getLedger,
   resolveCheckpoint,
   stopAfterAttempt,
+  steerTurn,
   stopTurn,
   streamEvents,
   testConnection,
@@ -624,7 +625,9 @@ let turnSkill: string | null = null;
 let turnSkillLoaded = false;
 const queue: QueueView = queueView(document);
 /** Messages typed while a turn was running, oldest first. */
-const messageQueue: string[] = [];
+// `sent` is set once the entry has been posted into the running turn. It
+// stays in the queue until the stream says the turn took it.
+const messageQueue: { text: string; sent: boolean }[] = [];
 /**
  * Whether this session has stood its approvals down.
  *
@@ -1227,7 +1230,11 @@ function wireComposer(): void {
       return;
     }
     event.preventDefault();
-    void submitMessage();
+    // Control+Enter (Command+Enter on a Mac) while a turn runs sends what is
+    // typed, and everything already queued, into that turn. With no turn
+    // running there is nothing to steer and it is a plain send.
+    const steer = (event.ctrlKey || event.metaKey) && turnRunning;
+    void submitMessage().then(() => (steer ? steerQueued() : undefined));
   });
 
   dom.input.addEventListener("input", () => {
@@ -1816,12 +1823,39 @@ async function submitMessage(): Promise<void> {
   const message = expandShortcodes(raw);
 
   if (turnRunning) {
-    messageQueue.push(message);
+    messageQueue.push({ text: message, sent: false });
     paintQueue();
     return;
   }
 
   await sendMessage(message);
+}
+
+/**
+ * Send everything queued into the turn that is running: Control+Enter.
+ *
+ * One at a time and in order, so the turn reads them in the order they were
+ * typed. An entry stays in the queue, marked, until a `steered` frame says
+ * the turn took it. If the turn ends first, `finishTurn` sends whatever is
+ * left as the next turn, which is what the queue always did.
+ */
+async function steerQueued(): Promise<void> {
+  if (!sessionId || !turnRunning) {
+    return;
+  }
+  for (const entry of messageQueue.filter((queued) => !queued.sent)) {
+    entry.sent = true;
+    paintQueue();
+    try {
+      await steerTurn(sessionId, entry.text);
+    } catch {
+      // Refused, so it is still only queued. Nothing is lost: it goes out
+      // when the turn ends. Stop here to keep the order.
+      entry.sent = false;
+      paintQueue();
+      return;
+    }
+  }
 }
 
 /**
@@ -1858,10 +1892,16 @@ async function runCompact(focus: string): Promise<void> {
 
 /** Draw the queue from current state. Called on every push and every drain. */
 function paintQueue(): void {
-  renderQueue(document, queue, messageQueue, (index) => {
-    messageQueue.splice(index, 1);
-    paintQueue();
-  });
+  renderQueue(
+    document,
+    queue,
+    messageQueue.map((queued) => queued.text),
+    (index) => {
+      messageQueue.splice(index, 1);
+      paintQueue();
+    },
+    messageQueue.map((queued) => queued.sent),
+  );
 }
 
 async function sendMessage(message: string): Promise<void> {
@@ -2421,6 +2461,18 @@ function applyEvent(event: ZorpEvent): void {
       appendStreamDelta(event.text);
       break;
 
+    case "steered": {
+      // The turn took a message that was sent into it. It leaves the queue
+      // and joins the transcript here, which is where the store has it.
+      const at = messageQueue.findIndex((queued) => queued.sent && queued.text === event.text);
+      if (at !== -1) {
+        messageQueue.splice(at, 1);
+        paintQueue();
+      }
+      appendMessage("user", event.text);
+      break;
+    }
+
     case "assistant_withdrawn": {
       const status =
         `the provider dropped this answer after ${event.events} events; ` +
@@ -2636,10 +2688,14 @@ function finishTurn(): void {
   // run wrote, and a file written in the final second is the interesting one.
   void checkForProducedArtifacts(true);
 
+  // The turn is over, so anything sent into it and not taken went nowhere.
+  for (const queued of messageQueue) {
+    queued.sent = false;
+  }
   const next = messageQueue.shift();
   if (next !== undefined) {
     paintQueue();
-    void sendMessage(next);
+    void sendMessage(next.text);
   }
 }
 

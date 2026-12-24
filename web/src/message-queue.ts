@@ -42,6 +42,9 @@ export function renderQueue(
   view: QueueView,
   messages: readonly string[],
   onRemove: (index: number) => void,
+  // Which entries have been sent into the running turn and are waiting for
+  // it to take them. Marked, and no longer removable: the server has them.
+  sent: readonly boolean[] = [],
 ): void {
   view.list.replaceChildren();
   view.container.hidden = messages.length === 0;
@@ -49,6 +52,7 @@ export function renderQueue(
   messages.forEach((text, index) => {
     const item = doc.createElement("li");
     item.className = "message-queue-item";
+    item.classList.toggle("is-sent", sent[index] === true);
 
     const span = doc.createElement("span");
     span.className = "message-queue-text";
@@ -59,6 +63,7 @@ export function renderQueue(
     remove.className = "message-queue-remove";
     remove.setAttribute("aria-label", `Remove queued message: ${text}`);
     remove.textContent = "×";
+    remove.disabled = sent[index] === true;
     remove.addEventListener("click", () => onRemove(index));
 
     item.append(span, remove);

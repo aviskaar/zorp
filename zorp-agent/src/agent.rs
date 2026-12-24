@@ -444,6 +444,12 @@ impl FailureGuard {
     }
 }
 
+/// Messages a person sent into a run that is already going.
+///
+/// Whoever started the run keeps one handle and pushes to it; the loop
+/// empties it between steps. See [`Agent::with_steer`].
+pub type SteerInbox = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
 /// The agent loop: reason -> call read-only tools -> observe -> answer.
 pub struct Agent {
     model: Box<dyn Model>,
@@ -482,6 +488,8 @@ pub struct Agent {
     recorded_changes: usize,
     renderer: Box<dyn Renderer>,
     cancel: CancelToken,
+    /// Where a person's mid-run messages wait for the next step.
+    steer: Option<SteerInbox>,
     /// How large the context window is, when anybody has said, and how much of
     /// it the transcript may fill. Unknown by default; see `context_window`.
     context_budget: ContextBudget,
@@ -599,9 +607,23 @@ impl Agent {
             recorded_changes: 0,
             renderer: stderr_renderer(),
             cancel,
+            steer: None,
             context_budget: ContextBudget::from_env(),
             listed_window: None,
         }
+    }
+
+    /// Let a person steer a run that is already going.
+    ///
+    /// The loop empties the inbox at the top of every step and appends each
+    /// entry as an ordinary user message, word for word, so the next request
+    /// carries it. Only there, never between a reply's tool calls and their
+    /// results, which providers require to sit together. A message that
+    /// arrives during the last model call is never taken: the caller still
+    /// holds the inbox and decides what happens to what is left in it.
+    pub fn with_steer(mut self, inbox: SteerInbox) -> Self {
+        self.steer = Some(inbox);
+        self
     }
 
     /// Say what the provider's listing gave as this model's context window.
@@ -1472,6 +1494,20 @@ impl Agent {
             }
             if self.cancel.load(Ordering::SeqCst) {
                 break Outcome::Cancelled;
+            }
+            // After every check that can end the run, so a message is only
+            // taken by a step that is about to send it. One taken and then
+            // not sent would be stored and reported as in, and never read.
+            let steered = match &self.steer {
+                Some(inbox) => std::mem::take(&mut *inbox.lock().unwrap()),
+                None => Vec::new(),
+            };
+            if !steered.is_empty() {
+                for text in steered {
+                    self.renderer.steered(&text);
+                    self.push_message(Message::user(text), MessageMetadata::default());
+                }
+                self.sync();
             }
 
             #[cfg(feature = "otel")]
@@ -4201,6 +4237,74 @@ mod tests {
             Outcome::Complete(s) => assert_eq!(s, "done"),
             _ => panic!("expected Complete after error observation"),
         }
+    }
+
+    struct SteerOnRun {
+        inbox: SteerInbox,
+    }
+
+    impl Tool for SteerOnRun {
+        fn name(&self) -> &str {
+            "read_file"
+        }
+
+        fn description(&self) -> &str {
+            "steers the run"
+        }
+
+        fn schema(&self) -> Value {
+            json!({"type":"object","properties":{},"required":[]})
+        }
+
+        fn run(&self, _args: &Value, _cx: &mut Context) -> ToolResult {
+            self.inbox.lock().unwrap().push("use tabs".to_string());
+            Ok(ToolOutput::new("read", "read"))
+        }
+    }
+
+    /// A message sent while a tool runs lands after that tool's result and
+    /// before the next reply, word for word, and the inbox is left empty.
+    #[test]
+    fn a_steering_message_lands_after_the_tool_results_of_the_step_it_arrived_in() {
+        let inbox: SteerInbox = Arc::new(Mutex::new(Vec::new()));
+        let mut a = agent(Scripted::new(vec![wants_tool("read_file"), text("done")]))
+            .with_steer(Arc::clone(&inbox))
+            .register(Box::new(SteerOnRun {
+                inbox: Arc::clone(&inbox),
+            }));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        let shape: Vec<(String, String)> = a.messages[1..]
+            .iter()
+            .map(|m| (m.role.clone(), m.text().into_owned()))
+            .collect();
+        let at = |i: usize| (shape[i].0.as_str(), shape[i].1.as_str());
+        assert_eq!(at(0), ("user", "hi"));
+        assert_eq!(at(1).0, "assistant");
+        assert_eq!(at(2).0, "tool");
+        assert_eq!(at(3), ("user", "use tabs"));
+        assert_eq!(at(4), ("assistant", "done"));
+        assert!(inbox.lock().unwrap().is_empty());
+    }
+
+    /// A run that ends without another request leaves the inbox alone, so
+    /// whoever holds it still has the message.
+    #[test]
+    fn a_run_that_sends_nothing_more_takes_no_steering_message() {
+        let token = cancel_token();
+        token.store(true, Ordering::SeqCst);
+        let inbox: SteerInbox = Arc::new(Mutex::new(vec!["use tabs".to_string()]));
+        let mut a = Agent::new(
+            Box::new(Scripted::new(vec![text("unused")])),
+            "sys",
+            10,
+            PathBuf::from("."),
+            token,
+            ApprovalMode::NonInteractive,
+        )
+        .with_steer(Arc::clone(&inbox));
+        assert!(matches!(a.run("hi"), Outcome::Cancelled));
+        assert_eq!(*inbox.lock().unwrap(), vec!["use tabs".to_string()]);
+        assert_eq!(a.messages.len(), 2);
     }
 
     #[test]

@@ -66,3 +66,19 @@ test("a second render fully replaces the first", () => {
   assert.equal(view.list.children.length, 1);
   assert.equal(view.list.textContent?.includes("only"), true);
 });
+
+/** A message sent into the running turn is marked and can no longer be pulled. */
+test("an entry sent into the turn is marked and cannot be removed", () => {
+  const { view, doc } = page();
+  renderQueue(doc, view, ["first", "second"], () => {}, [true, false]);
+  const items = [...view.list.children];
+  assert.deepEqual(
+    items.map((item) => item.classList.contains("is-sent")),
+    [true, false],
+  );
+  const buttons = [...view.list.querySelectorAll<HTMLButtonElement>(".message-queue-remove")];
+  assert.deepEqual(
+    buttons.map((button) => button.disabled),
+    [true, false],
+  );
+});

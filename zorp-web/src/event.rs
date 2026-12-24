@@ -218,6 +218,11 @@ pub enum EventKind {
     Assistant {
         text: String,
     },
+    /// A message the person sent into this turn has joined the transcript,
+    /// at this point in the stream. Their own words, exactly as stored.
+    Steered {
+        text: String,
+    },
     /// The agent has parked on an approval-gated tool and is waiting for a
     /// decision from the browser.
     ApprovalRequest {

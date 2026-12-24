@@ -138,6 +138,7 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/sessions/:id/turn", post(start_turn))
         .route("/api/sessions/:id/stop", post(stop_turn))
+        .route("/api/sessions/:id/steer", post(steer_turn))
         .route("/api/sessions/:id/panel", post(start_panel))
         .route("/api/panel/lenses", get(list_lenses))
         .route("/api/capabilities", get(capabilities))
@@ -2218,6 +2219,35 @@ async fn stop_turn(State(state): State<AppState>, Path(id): Path<String>) -> imp
         return (StatusCode::NOT_FOUND, "no such session").into_response();
     };
     if session.lock().unwrap().stop() {
+        StatusCode::ACCEPTED.into_response()
+    } else {
+        (StatusCode::CONFLICT, "no turn is running").into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct SteerBody {
+    message: String,
+}
+
+/// Send a message into the turn that is running, instead of after it.
+///
+/// 202 means it is waiting for the agent's next step. It joins the
+/// transcript as an ordinary user message, word for word, and a `steered`
+/// event says when. 409 means there is no turn to take it, which includes a
+/// panel and an investigate run: neither can be steered.
+async fn steer_turn(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SteerBody>,
+) -> impl IntoResponse {
+    let Some(session) = state.get(&id) else {
+        return (StatusCode::NOT_FOUND, "no such session").into_response();
+    };
+    if body.message.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "message is empty").into_response();
+    }
+    if session.lock().unwrap().steer(body.message) {
         StatusCode::ACCEPTED.into_response()
     } else {
         (StatusCode::CONFLICT, "no turn is running").into_response()

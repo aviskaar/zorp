@@ -394,6 +394,9 @@ pub fn spawn_turn(
     // ever had a handle on it: the agent was cancellable and nothing could
     // cancel it.
     let cancel = cancel_token();
+    // One inbox per turn, for the same reason: a message sent into this turn
+    // can only ever reach this turn.
+    let steer = zorp_agent::SteerInbox::default();
     // The counter lives on the session so numbering continues across turns.
     // So does the standing approval answer: a user who stood approvals down
     // did it for this conversation, not for one message of it.
@@ -401,6 +404,7 @@ pub fn spawn_turn(
         let mut guard = session.lock().unwrap();
         guard.running = true;
         guard.cancel = Some(Arc::clone(&cancel));
+        guard.steer = Some(Arc::clone(&steer));
         (Arc::clone(&guard.seq), Arc::clone(&guard.auto_approve))
     };
     // The opening half of the closing write below, and it has to be here
@@ -452,6 +456,7 @@ pub fn spawn_turn(
             Box::new(renderer),
             approver,
             Arc::clone(&cancel),
+            steer,
             &settings,
             own_port,
         );
@@ -481,7 +486,15 @@ pub fn spawn_turn(
             *next += 1;
         }
         drop(next);
-        session.lock().unwrap().running = false;
+        {
+            // Together, under one lock, so a steer cannot be accepted by a
+            // turn that has already ended. Whatever was still waiting is
+            // dropped here on purpose: the browser holds every message until
+            // it sees `steered`, and sends the rest as the next turn.
+            let mut guard = session.lock().unwrap();
+            guard.running = false;
+            guard.steer = None;
+        }
 
         // Name the conversation, if it still needs a name. Strictly after
         // the closing events: `Done` has already gone out, so the composer
@@ -711,12 +724,15 @@ pub fn skill_offer_for(
     (id, offer)
 }
 
+// Eight, like `spawn_turn` above and for the same reason.
+#[allow(clippy::too_many_arguments)]
 fn run_agent(
     ask: Ask<'_>,
     workspace: std::path::PathBuf,
     mut renderer: Box<dyn zorp_agent::Renderer>,
     approver: Arc<WebApprover>,
     cancel: zorp_agent::CancelToken,
+    steer: zorp_agent::SteerInbox,
     settings: &SettingsHandle,
     own_port: Option<u16>,
 ) -> Result<Outcome, String> {
@@ -973,6 +989,7 @@ fn run_agent(
         ApprovalMode::Interactive(approver),
     )
     .with_context_budget(budget)
+    .with_steer(steer)
     // Before the builtins, because registering the `skill` tool is where the
     // offer is decided and this is one of the facts it reads.
     .with_listed_context_window(listed_window)
@@ -1508,6 +1525,24 @@ mod tests {
             matches!(kinds.last(), Some(EventKind::Done)),
             "a turn that hit the step limit never ended: {kinds:?}"
         );
+    }
+
+    /// A panel and an investigate run occupy the session without an inbox,
+    /// so neither can be steered. Nor can a session with nothing running.
+    #[test]
+    fn only_a_running_turn_with_an_inbox_takes_a_steer() {
+        let state = crate::state::AppState::new();
+        let session = state.create("s");
+        let mut guard = session.lock().unwrap();
+        assert!(!guard.steer("idle".into()));
+        guard.running = true;
+        assert!(!guard.steer("a panel is running".into()));
+        let inbox = zorp_agent::SteerInbox::default();
+        guard.steer = Some(Arc::clone(&inbox));
+        assert!(guard.steer("a turn is running".into()));
+        assert_eq!(*inbox.lock().unwrap(), vec!["a turn is running"]);
+        guard.running = false;
+        assert!(!guard.steer("it ended".into()));
     }
 
     /// A stopped turn is still a turn that ended.
