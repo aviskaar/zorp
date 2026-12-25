@@ -174,7 +174,7 @@ impl Row {
     /// `correct / scored`, or nothing when nothing was scored. Never 0.0 for
     /// a row with no answers in it.
     pub fn accuracy(&self) -> Option<f64> {
-        (self.scored > 0).then(|| self.correct as f64 / self.scored as f64)
+        (self.scored > 0).then_some(self.correct as f64 / self.scored as f64)
     }
 }
 
