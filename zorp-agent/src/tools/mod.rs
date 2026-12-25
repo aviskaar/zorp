@@ -128,6 +128,9 @@ pub struct Context {
     /// The group each background process leads, keyed like
     /// `background_processes`, so a kill reaches what it started too.
     background_groups: HashMap<u32, BackgroundGroup>,
+    /// When the run must be over, from `ZORP_DEADLINE_SECS`. `None` keeps
+    /// every command and result exactly as without one.
+    deadline: Option<std::time::Instant>,
 }
 
 impl Context {
@@ -139,7 +142,20 @@ impl Context {
             changes: Vec::new(),
             background_processes: HashMap::new(),
             background_groups: HashMap::new(),
+            deadline: crate::deadline::run_deadline().map(|(_, at)| at),
         }
+    }
+
+    /// Give this context a deadline without the environment variable.
+    #[cfg(test)]
+    pub fn set_deadline(&mut self, at: std::time::Instant) {
+        self.deadline = Some(at);
+    }
+
+    /// Time left before the run's deadline, if it has one.
+    pub fn time_left(&self) -> Option<std::time::Duration> {
+        self.deadline
+            .map(|at| at.saturating_duration_since(std::time::Instant::now()))
     }
 
     /// Run every shell command this context spawns under `mode`. Set by the
@@ -163,6 +179,11 @@ impl Context {
         command: &str,
         timeout: Option<std::time::Duration>,
     ) -> ToolResult {
+        let (timeout, note) = crate::deadline::command_timeout(
+            timeout,
+            crate::sandbox::Sandbox::DEFAULT_TIMEOUT,
+            self.time_left(),
+        );
         let output = self.sandbox.run_for(command, timeout)?;
         let summary = if output.cancelled {
             "cancelled".to_string()
@@ -173,7 +194,11 @@ impl Context {
         } else {
             "finished".to_string()
         };
-        Ok(ToolOutput::new(output.render(), summary))
+        let mut content = output.render();
+        if let Some(note) = note {
+            content = format!("{content}\n{note}");
+        }
+        Ok(ToolOutput::new(content, summary))
     }
 
     /// Run a pre-declared verification command through the sandbox, exposing the
@@ -873,6 +898,55 @@ mod tests {
         assert_eq!(
             summary_from_content("start_background_process", "spawn: failed"),
             None
+        );
+    }
+
+    /// A model that writes milliseconds gets 600 seconds and is told why.
+    #[test]
+    fn a_timeout_above_600_is_clamped_and_said() {
+        let dir = tempdir().unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        let out = shell::RunCommand
+            .run(
+                &serde_json::json!({"command":"printf hi","timeout_secs":30000}),
+                &mut cx,
+            )
+            .unwrap();
+        assert!(out.content.starts_with("exit_status: 0"), "{}", out.content);
+        assert!(
+            out.content
+                .ends_with("timeout_secs is in seconds; clamped to 600."),
+            "{}",
+            out.content
+        );
+        assert_eq!(
+            summary_from_content("run_command", &out.content).as_deref(),
+            Some(out.summary.as_str())
+        );
+    }
+
+    /// Near the deadline a command is cut to the time left, even one that
+    /// asked for the whole 600 seconds.
+    #[test]
+    fn the_deadline_cuts_a_long_command_short() {
+        let dir = tempdir().unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        cx.set_deadline(
+            std::time::Instant::now() + crate::deadline::MARGIN + std::time::Duration::from_secs(1),
+        );
+        let started = std::time::Instant::now();
+        let out = shell::RunCommand
+            .run(
+                &serde_json::json!({"command":"sleep 10","timeout_secs":600}),
+                &mut cx,
+            )
+            .unwrap();
+        assert_eq!(out.summary, "timed out");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(
+            out.content.ends_with("time left in this task."),
+            "{}",
+            out.content
         );
     }
 }

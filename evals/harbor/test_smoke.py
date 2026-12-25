@@ -11,7 +11,9 @@ not be imported, because the stub described an interface Harbor never had.
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 import asyncio
@@ -93,6 +95,46 @@ class TestZorpAgentAdapter(unittest.TestCase):
         asyncio.run(agent.run("create hello.txt", MagicMock(), MagicMock()))
         command = agent.exec_as_agent.call_args.kwargs["command"]
         self.assertNotIn("working directory", command)
+
+    def _trial(self, tmp: Path, task_toml: str, config: dict) -> MagicMock:
+        """A fake environment laid out the way Harbor lays out a trial."""
+        (tmp / "task" / "environment").mkdir(parents=True)
+        (tmp / "task" / "task.toml").write_text(task_toml)
+        (tmp / "config.json").write_text(json.dumps(config))
+        env = MagicMock()
+        env.environment_dir = tmp / "task" / "environment"
+        env.trial_paths.config_path = tmp / "config.json"
+        return env
+
+    def _env_for_run(self, environment) -> dict:
+        agent = self.agent("openai/m")
+        agent.exec_as_agent = AsyncMock(return_value=MagicMock(stdout="/app\n"))
+        asyncio.run(agent.run("do it", environment, MagicMock()))
+        return agent.exec_as_agent.call_args.kwargs["env"]
+
+    def test_the_task_time_limit_becomes_the_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env_for_run(
+                self._trial(Path(tmp), "[agent]\ntimeout_sec = 900.0\n", {"agent": {}})
+            )
+        self.assertIn(int(env["ZORP_DEADLINE_SECS"]), (869, 870))
+
+    def test_the_trial_override_cap_and_multiplier_apply(self):
+        config = {
+            "agent": {"override_timeout_sec": 3600, "max_timeout_sec": 1800},
+            "timeout_multiplier": 2.0,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env_for_run(
+                self._trial(Path(tmp), "[agent]\ntimeout_sec = 900.0\n", config)
+            )
+        self.assertIn(int(env["ZORP_DEADLINE_SECS"]), (3569, 3570))
+
+    def test_no_readable_limit_sets_no_deadline(self):
+        self.assertNotIn("ZORP_DEADLINE_SECS", self._env_for_run(MagicMock()))
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env_for_run(self._trial(Path(tmp), "", {}))
+        self.assertNotIn("ZORP_DEADLINE_SECS", env)
 
     def test_the_session_store_is_kept_with_the_trial_logs(self):
         # The trace, reasoning included, lives in sessions.db. In the

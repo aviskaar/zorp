@@ -559,9 +559,18 @@ impl Agent {
     /// stored system message is never replayed (seeding puts the current
     /// prompt first), so this cannot pile up across turns.
     fn add_tool_guidelines(&mut self) {
-        let Some(rules) = self.registry.guidelines() else {
+        let rules: Vec<String> = self
+            .registry
+            .guidelines()
+            .into_iter()
+            .chain(
+                crate::deadline::run_deadline().map(|(secs, _)| crate::deadline::prompt_line(secs)),
+            )
+            .collect();
+        if rules.is_empty() {
             return;
-        };
+        }
+        let rules = rules.join("\n\n");
         let Some(first) = self.messages.first() else {
             return;
         };
@@ -1939,8 +1948,14 @@ impl Agent {
                 } else {
                     failing
                 };
+                // After the guards, which compare content, so a ticking
+                // clock cannot hide a repeat.
+                let content = match self.cx.time_left() {
+                    Some(left) => format!("{}\n{}", out.content, crate::deadline::left_note(left)),
+                    None => out.content,
+                };
                 self.push_message(
-                    Message::tool_result(&call.id, out.content),
+                    Message::tool_result(&call.id, content),
                     MessageMetadata::default(),
                 );
                 if let Some(correction) = correction {
@@ -2277,6 +2292,43 @@ mod tests {
         assert!(system.starts_with("sys\n\n# Tool use\n"), "{system}");
         assert!(system.contains("start_background_process"), "{system}");
         assert_eq!(system.matches("# Tool use").count(), 1, "{system}");
+    }
+
+    /// With a deadline each tool result ends with the time left. Without
+    /// one, nothing is added.
+    #[test]
+    fn a_deadline_puts_the_time_left_on_tool_results() {
+        for deadline in [false, true] {
+            let mut a = Agent::new(
+                Box::new(Scripted::new(vec![
+                    wants_tool_with("read_file", json!({"path": "missing.txt"})),
+                    text("done"),
+                ])),
+                "sys",
+                5,
+                PathBuf::from("."),
+                cancel_token(),
+                ApprovalMode::NonInteractive,
+            )
+            .register(Box::new(crate::tools::fs::ReadFile));
+            if deadline {
+                a.cx.set_deadline(std::time::Instant::now() + std::time::Duration::from_secs(600));
+            }
+            assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+            let result = a
+                .transcript()
+                .iter()
+                .find(|m| m.role == "tool")
+                .expect("a tool result")
+                .text()
+                .into_owned();
+            assert_eq!(
+                result.ends_with("[time left: 9m]") || result.ends_with("[time left: 10m]"),
+                deadline,
+                "{result}"
+            );
+            assert!(deadline || !result.contains("time left"), "{result}");
+        }
     }
 
     fn text(c: &str) -> AssistantMessage {

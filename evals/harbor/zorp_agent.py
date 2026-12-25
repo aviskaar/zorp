@@ -20,8 +20,11 @@ and the adapter uploads it into each task container.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
+import time
+import tomllib
 from pathlib import Path
 from typing import override
 
@@ -51,6 +54,39 @@ REMOTE_ROSTER = "/installed-agent/ensemble.toml"
 _ARCH_DIRS = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64"}
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# Seconds of the task's agent time limit kept back from ZORP_DEADLINE_SECS,
+# for process start and for the run to write its result before Harbor kills it.
+DEADLINE_MARGIN_SECS = 30
+
+
+def _agent_timeout_sec(environment: BaseEnvironment) -> float | None:
+    """The agent time limit Harbor will enforce on this trial, or None.
+
+    Harbor passes it only to its own oracle agent, so it is read back from
+    the files the trial is built from: the task's task.toml beside its
+    environment/ directory, and the trial's config.json for the command
+    line's override, cap and multiplier. This mirrors
+    Trial._compute_agent_timeout_sec and is Harbor internals, not an API,
+    so anything unexpected means no deadline rather than a wrong one.
+    """
+    try:
+        task_dir = Path(environment.environment_dir).parent
+        task = tomllib.loads((task_dir / "task.toml").read_text())
+        trial = json.loads(Path(environment.trial_paths.config_path).read_text())
+        agent = trial.get("agent") or {}
+        base = agent.get("override_timeout_sec") or (task.get("agent") or {}).get(
+            "timeout_sec"
+        )
+        if not base:
+            return None
+        cap = agent.get("max_timeout_sec") or float("inf")
+        multiplier = trial.get("agent_timeout_multiplier")
+        if multiplier is None:
+            multiplier = trial.get("timeout_multiplier", 1.0)
+        return min(float(base), float(cap)) * float(multiplier)
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def _with_workdir(instruction: str, workdir: str) -> str:
@@ -162,10 +198,19 @@ class ZorpAgent(BaseInstalledAgent):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
+        started = time.monotonic()
         env = self._zorp_env()
         log_path = f"{self.environment_logs_dir}/zorp-agent.txt"
         workdir = await self._task_workdir(environment)
         command = self._command(_with_workdir(instruction, workdir), log_path)
+
+        # Tell the agent its time limit, less what this method has already
+        # spent and a margin. A value passed with --ae still wins.
+        limit = _agent_timeout_sec(environment)
+        if limit is not None:
+            left = int(limit - DEADLINE_MARGIN_SECS - (time.monotonic() - started))
+            if left > 0:
+                env.setdefault("ZORP_DEADLINE_SECS", str(left))
 
         try:
             await self.exec_as_agent(
