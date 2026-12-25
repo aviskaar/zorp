@@ -369,7 +369,7 @@ impl Store {
         Ok(CalibrationReport {
             n,
             covered,
-            mean_interval_width: (n > 0).then(|| width_sum / n as f64),
+            mean_interval_width: (n > 0).then_some(width_sum / n as f64),
             bands,
         })
     }
