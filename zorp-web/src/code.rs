@@ -1109,7 +1109,9 @@ mod handlers {
                 api_key: resolved.api_key.clone(),
                 model: resolved.model.clone(),
                 provider: resolved.provider,
-                max_tokens: Some(crate::code_explain::MAX_TOKENS),
+                max_tokens: resolved
+                    .provider
+                    .anthropic_cap(crate::code_explain::MAX_TOKENS),
             }
             .with_default_reasoning_mode(None);
             let reply = zorp_agent::Model::complete(

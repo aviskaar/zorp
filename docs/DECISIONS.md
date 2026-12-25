@@ -10,6 +10,7 @@ This table maps each date to its record so those references still resolve.
 | Date | Record |
 |------|--------|
 | 2026-12-23 | [0171](decisions/0171-a-message-can-be-sent-into-a-running-turn.md) A message can be sent into a running turn |
+| 2026-12-23 | [0170](decisions/0170-a-reply-that-was-all-reasoning-at-the-output-limit-is-asked-again.md) A reply that was all reasoning at the output limit is asked again, and a configured cap reaches an OpenAI-compatible server |
 | 2026-12-23 | [0169](decisions/0169-tool-errors-name-the-next-step.md) Tool errors name the next step |
 | 2026-12-22 | [0168](decisions/0168-test-this-model-runs-the-tryout-from-the-settings-screen.md) "Test this model" runs the tryout from the settings screen |
 | 2026-12-22 | [0165](decisions/0165-the-repl-names-a-skill-with-a-note-the-transcript-never-holds.md) The REPL names a skill with a note the transcript never holds |

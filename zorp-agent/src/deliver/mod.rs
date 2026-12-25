@@ -243,8 +243,10 @@ mod tests {
             prompt.contains("(3 candidates)"),
             "prompt should report 3 candidates, got: {prompt}"
         );
+        // Look for the count, not any "11": the prompt names a temp path, and
+        // a random name like `.tmp11skpS` made this fail once in CI.
         assert!(
-            !prompt.contains("11"),
+            !prompt.contains("(11 "),
             "prompt should not report the raw line count, got: {prompt}"
         );
     }

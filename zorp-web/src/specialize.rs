@@ -349,7 +349,7 @@ fn propose(
         api_key: resolved.api_key,
         model: resolved.model,
         provider: resolved.provider,
-        max_tokens: Some(2048),
+        max_tokens: resolved.provider.anthropic_cap(2048),
     }
     .with_default_reasoning_mode(None);
     let samples = sample_rows(Path::new(&session.data_path), 3);

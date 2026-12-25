@@ -835,8 +835,11 @@ pub struct HttpModel {
     pub api_key: Option<String>,
     pub model: String,
     pub provider: crate::provider::Provider,
-    /// Anthropic-only: forwarded as the request's `max_tokens`. Ignored for
-    /// `Provider::OpenAiCompatible`. `None` uses `DEFAULT_ANTHROPIC_MAX_TOKENS`.
+    /// The request's `max_tokens`. For Anthropic `None` uses
+    /// `DEFAULT_ANTHROPIC_MAX_TOKENS`, because Anthropic requires one. For an
+    /// OpenAI-compatible endpoint `None` sends nothing and the server's own
+    /// cap applies. A fixed cap meant only for Anthropic goes through
+    /// `Provider::anthropic_cap`. See docs/DECISIONS.md (2026-12-23).
     pub max_tokens: Option<u32>,
 }
 
@@ -848,6 +851,19 @@ pub struct ConfiguredHttpModel {
 }
 
 impl HttpModel {
+    /// The OpenAI-compatible request body, with `max_tokens` only when one
+    /// was set.
+    fn openai_body(&self, messages: &[Message], tools: &[Value]) -> Value {
+        let mut body = messages_to_body(&self.model, messages);
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools.to_vec());
+        }
+        if let Some(max_tokens) = self.max_tokens {
+            body["max_tokens"] = json!(max_tokens);
+        }
+        body
+    }
+
     /// Build from the legacy core env config only.
     /// Use [`HttpModel::try_from_env`] to also validate and apply `ZORP_REASONING_MODE`.
     pub fn from_env() -> Self {
@@ -979,10 +995,7 @@ impl Model for HttpModel {
             return Ok(completion);
         }
 
-        let mut body = messages_to_body(&self.model, messages);
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.to_vec());
-        }
+        let mut body = self.openai_body(messages, tools);
         let provider_reasoning_parameters =
             crate::reasoning::apply_reasoning_mode(&mut body, &self.url, options.reasoning_mode);
         let reasoning_parameters_sent = provider_reasoning_parameters.is_some();
@@ -1054,10 +1067,7 @@ impl Model for HttpModel {
             .provider
         {
             crate::provider::Provider::OpenAiCompatible => {
-                let mut body = messages_to_body(&self.model, messages);
-                if !tools.is_empty() {
-                    body["tools"] = Value::Array(tools.to_vec());
-                }
+                let mut body = self.openai_body(messages, tools);
                 let provider_reasoning_parameters =
                     crate::reasoning::apply_reasoning_mode(&mut body, &self.url, reasoning_mode);
                 let reasoning_parameters_sent = provider_reasoning_parameters.is_some();
@@ -2155,6 +2165,39 @@ mod tests {
             json!(true),
             "the request never asked the provider to stream"
         );
+        assert!(
+            body.get("max_tokens").is_none(),
+            "no cap was configured, so none may be sent: {body}"
+        );
+    }
+
+    /// A reasoning model on a local server spent the server's default output
+    /// cap on thinking. A cap the person configured has to reach that server.
+    #[test]
+    fn an_openai_compatible_request_carries_a_configured_max_tokens() {
+        let (address, requests) = sse_stub(hello_stream());
+        let model = HttpModel {
+            url: format!("http://{address}/v1/chat/completions"),
+            api_key: None,
+            model: "test-model".into(),
+            provider: crate::provider::Provider::OpenAiCompatible,
+            max_tokens: Some(65536),
+        };
+        model
+            .complete_streaming(
+                &[Message::user("hi")],
+                &[],
+                &crate::reasoning::CompletionOptions::default(),
+                None,
+                &mut |_| {},
+            )
+            .unwrap();
+
+        assert_eq!(requests.recv().unwrap()["max_tokens"], json!(65536));
+        // The fixed caps internal calls set are for Anthropic only.
+        use crate::provider::Provider;
+        assert_eq!(Provider::OpenAiCompatible.anthropic_cap(64), None);
+        assert_eq!(Provider::Anthropic.anthropic_cap(64), Some(64));
     }
 
     /// The trap. `zorp-web` builds a `ConfiguredHttpModel`, so a streaming
