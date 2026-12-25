@@ -236,6 +236,12 @@ const THOUGHT_ONLY_RETRIES: usize = 2;
 const THOUGHT_ONLY_NUDGE: &str = "Your reasoning reached the output limit before you acted. \
      Stop thinking and make your next tool call now.";
 
+/// What the model is told after a reply that ended normally with no text and
+/// no tool call. That is not an answer: a model thought, then sent nothing.
+const EMPTY_REPLY_NUDGE: &str = "Your reply had no text and no tool call. \
+     If there is more to do, make your next tool call now. If the task is done, \
+     say what you did.";
+
 /// How many summaries one turn may write before it gives up.
 ///
 /// A summary that is itself too long, or a window that is smaller than the
@@ -1740,6 +1746,22 @@ impl Agent {
                         .into(),
                     );
                 }
+                // The reply ended normally but said nothing and called
+                // nothing. Muse and Nemotron each ended a Terminal-Bench task
+                // this way, minutes in, and the empty text was taken as the
+                // answer. Ask again under the same per-run bound as a reply
+                // cut off at the limit; after that the empty answer stands.
+                // See docs/DECISIONS.md (2026-12-23).
+                if msg.content.trim().is_empty() && thought_only_cuts < THOUGHT_ONLY_RETRIES {
+                    thought_only_cuts += 1;
+                    eprintln!(
+                        "zorp-agent: the reply had no text and no tool call; asking again \
+                         (retry {thought_only_cuts} of {THOUGHT_ONLY_RETRIES})"
+                    );
+                    self.push_message(Message::user(EMPTY_REPLY_NUDGE), MessageMetadata::default());
+                    step += 1;
+                    continue;
+                }
                 if self
                     .verifier
                     .as_ref()
@@ -2868,6 +2890,38 @@ mod tests {
         };
         assert!(reason.contains("finish_reason=length"), "{reason}");
         assert!(reason.contains("after 0 bytes"), "{reason}");
+        assert_eq!(model.remaining(), 1, "asked more than three times");
+    }
+
+    #[test]
+    fn an_empty_reply_that_ended_normally_is_asked_again() {
+        let empty = AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: "stop".to_string(),
+            reasoning_content: Some("thinking ".repeat(10)),
+        };
+        let model = Scripted::new(vec![empty.clone(), text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(ref t) if t == "done"));
+        assert_eq!(model.remaining(), 0);
+        let nudges = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == EMPTY_REPLY_NUDGE)
+            .count();
+        assert_eq!(nudges, 1);
+
+        // Bounded: after two asks the empty answer stands, as it did before.
+        let model = Scripted::new(vec![
+            empty.clone(),
+            empty.clone(),
+            empty,
+            text("never sent"),
+        ]);
+        let mut a = agent(model.clone());
+        assert!(matches!(a.run("fix it"), Outcome::Complete(ref t) if t.is_empty()));
         assert_eq!(model.remaining(), 1, "asked more than three times");
     }
 
