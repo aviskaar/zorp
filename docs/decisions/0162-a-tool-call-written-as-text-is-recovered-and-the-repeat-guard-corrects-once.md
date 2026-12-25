@@ -109,3 +109,17 @@ those two write. Harness cases 05, 06, 07 and 08 run the real binary against
 the scripted provider for the streamed path.
 
 **Still open.** None of the three has been run against a live local model.
+
+## Addendum, 2026-12-25: repeats in a window, not only in a row
+
+The guard counted only back to back repeats, so two calls taking turns
+reset it every time. In a Terminal-Bench run Nemotron spent 64 of 206
+calls reading the same two binary files in turn and ran out of steps
+without the guard ever speaking. The guard now trips when one call,
+result and change count appears 3 times among the last 6 calls
+(`REPEAT_WINDOW`). Back to back repeats still trip at the third, and a
+file change still breaks the match. Replayed over every saved
+Terminal-Bench trace (about 200 runs on three models), with the window
+cleared after the correction as the loop does, the new rule ends no
+passing run and stops four failing ones sooner, one of them 132 calls
+sooner.

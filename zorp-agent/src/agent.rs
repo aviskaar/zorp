@@ -193,8 +193,8 @@ const VERIFY_NO_PROGRESS_ATTEMPTS: usize = 3;
 /// still stop promptly instead of grinding to the step limit.
 const DENIAL_STREAK_LIMIT: usize = 3;
 
-/// Consecutive identical tool call + result + change-count observations that
-/// trip the repeat guard and end a run early.
+/// Identical tool call + result + change-count observations, among the last
+/// `REPEAT_WINDOW` calls, that trip the repeat guard and end a run early.
 ///
 /// The first trip in a run does not end it. The model is sent
 /// `REPEAT_CORRECTION` once and the streak starts over; a second trip ends
@@ -207,8 +207,8 @@ const REPEAT_STREAK_LIMIT: usize = 3;
 /// What the model is told the first time the repeat guard trips. A user
 /// message, like the verifier's observation, because a system message in the
 /// middle of a transcript breaks some chat templates.
-const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 times in a row \
-     and nothing changed. Repeating it will not help. Try a different approach, or give your \
+const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 times in your \
+     last few calls and nothing changed. Repeating it will not help. Try a different approach, or give your \
      final answer.";
 
 /// How many times one step is asked again after the provider dropped the
@@ -320,24 +320,26 @@ fn call_hash(call: &crate::model::ToolCall) -> String {
         .collect()
 }
 
+/// How many recent calls the repeat guard looks back over. A repeat does not
+/// have to be back to back: Nemotron spent 64 of 206 calls in one
+/// Terminal-Bench run reading the same two files in turn, which reset a
+/// back-to-back count every call.
+const REPEAT_WINDOW: usize = 6;
+
 #[derive(Default)]
 struct RepeatGuard {
-    fingerprint: Option<String>,
-    changes: usize,
-    streak: usize,
+    recent: std::collections::VecDeque<(String, usize)>,
 }
 
 impl RepeatGuard {
     fn observe(&mut self, call: &crate::model::ToolCall, result: &str, changes: usize) -> bool {
-        let fingerprint = format!("{}\n{}", call_identity(call), result);
-        if self.fingerprint.as_deref() == Some(&fingerprint) && self.changes == changes {
-            self.streak += 1;
-        } else {
-            self.fingerprint = Some(fingerprint);
-            self.changes = changes;
-            self.streak = 1;
+        let seen = (format!("{}\n{}", call_identity(call), result), changes);
+        if self.recent.len() == REPEAT_WINDOW {
+            self.recent.pop_front();
         }
-        self.streak >= REPEAT_STREAK_LIMIT
+        self.recent.push_back(seen);
+        let latest = self.recent.back().expect("just pushed");
+        self.recent.iter().filter(|s| *s == latest).count() >= REPEAT_STREAK_LIMIT
     }
 }
 
@@ -5008,6 +5010,28 @@ mod tests {
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "6\n"
         );
+    }
+
+    #[test]
+    fn calls_that_take_turns_still_count_as_repeats() {
+        let mut guard = RepeatGuard::default();
+        let read = |path: &str| ToolCall {
+            id: "1".into(),
+            name: "read_file".into(),
+            arguments: json!({ "path": path }),
+        };
+        assert!(!guard.observe(&read("a"), "same a", 0));
+        assert!(!guard.observe(&read("b"), "same b", 0));
+        assert!(!guard.observe(&read("a"), "same a", 0));
+        assert!(!guard.observe(&read("b"), "same b", 0));
+        assert!(guard.observe(&read("a"), "same a", 0));
+        // Spread wider than the window, it is not a loop.
+        let mut guard = RepeatGuard::default();
+        for path in [
+            "a", "b", "c", "d", "e", "f", "a", "b", "c", "d", "e", "f", "a",
+        ] {
+            assert!(!guard.observe(&read(path), "x", 0), "tripped on {path}");
+        }
     }
 
     #[test]
