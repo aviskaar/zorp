@@ -43,7 +43,15 @@ impl Tool for RunCommand {
             .get("command")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| ToolError::new("run_command requires a non-empty string 'command'"))?;
+            .ok_or_else(|| {
+                let got = args
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                ToolError::new(format!(
+                    "run_command requires a non-empty string 'command' (got: {got}). Call it like run_command({{\"command\": \"ls -la\"}}). To run code, write it to a file with write_file first, then run that file."
+                ))
+            })?;
         let timeout = args
             .get("timeout_secs")
             .and_then(Value::as_u64)
@@ -135,6 +143,23 @@ mod tests {
     use super::*;
     use crate::sandbox::cancel_token;
     use serde_json::json;
+
+    #[test]
+    fn a_call_without_command_shows_how_to_call_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        let err = RunCommand
+            .run(&json!({"content": "print(1)"}), &mut cx)
+            .err()
+            .unwrap();
+        assert!(err.message.contains("got: content"), "{}", err.message);
+        assert!(
+            err.message
+                .contains(r#"run_command({"command": "ls -la"})"#),
+            "{}",
+            err.message
+        );
+    }
 
     #[test]
     fn schema_requires_only_command() {
