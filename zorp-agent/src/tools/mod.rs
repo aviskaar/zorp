@@ -403,7 +403,10 @@ impl Registry {
     pub fn resolve_alias(&self, call: &ToolCall) -> Option<ToolCall> {
         let lower = call.name.to_ascii_lowercase();
         let name = match lower.as_str() {
-            "bash" | "shell" | "sh" => "run_command",
+            // Names other harnesses give their shell tool. Nemotron called
+            // `execute_command` 24 times in one Terminal-Bench run.
+            "bash" | "shell" | "sh" | "execute_command" | "execute" | "exec" | "terminal"
+            | "run_shell" | "shell_command" | "run_terminal_cmd" => "run_command",
             "grep" | "grep_search" => "search_text",
             other => other,
         };
@@ -591,6 +594,10 @@ mod tests {
         r.register(Box::new(shell::RunCommand));
         let resolved = r
             .resolve_alias(&call("Bash", json!({"command": "ls"})))
+            .unwrap();
+        assert_eq!(resolved.name, "run_command");
+        let resolved = r
+            .resolve_alias(&call("execute_command", json!({"command": "ls"})))
             .unwrap();
         assert_eq!(resolved.name, "run_command");
         // `cmd` is renamed before policy, so policy reads `command`.
