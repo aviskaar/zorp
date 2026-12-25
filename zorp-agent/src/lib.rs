@@ -19,6 +19,7 @@ mod context;
 pub mod context_window;
 #[cfg(feature = "research")]
 pub mod critique;
+mod deadline;
 #[cfg(feature = "research")]
 pub mod deliver;
 pub mod doctor;

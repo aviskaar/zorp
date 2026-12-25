@@ -81,7 +81,7 @@ impl Sandbox {
         Self {
             repo_root,
             cancel,
-            timeout: Duration::from_secs(120),
+            timeout: Self::DEFAULT_TIMEOUT,
             output_cap: crate::tools::RUN_COMMAND_OUTPUT_CAP,
             reader_finalize_delay: Duration::ZERO,
             mode: SandboxMode::Off,
@@ -130,6 +130,9 @@ impl Sandbox {
     pub fn run(&self, command: &str) -> Result<CommandOutput, ToolError> {
         self.run_for(command, None)
     }
+
+    /// How long a command runs when the call gives no timeout.
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
     /// The longest a model may ask one command to run for. Cancel still ends
     /// it sooner; this only bounds a forgotten one.

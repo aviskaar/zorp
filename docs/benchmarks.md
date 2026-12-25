@@ -53,6 +53,13 @@ Every other provider gets zorp's default OpenAI wire format.
 straight through with `--ae`, for example `--ae ZORP_MAX_STEPS=40` or
 `--ae ZORP_HTTP_TIMEOUT_SECS=600`.
 
+The adapter also tells the agent its time limit. It reads the task's agent
+timeout the way Harbor computes it (task.toml, then the trial's override,
+cap and multiplier) and sets `ZORP_DEADLINE_SECS` to that less 30 seconds.
+The agent then names the limit in its system prompt, ends each tool result
+with the time left, and cuts a command's timeout to fit. A value passed with
+`--ae ZORP_DEADLINE_SECS=<n>` wins. See `docs/DECISIONS.md` (2026-12-23).
+
 A hosted model:
 
     export ANTHROPIC_API_KEY=...
