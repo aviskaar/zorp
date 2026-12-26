@@ -956,7 +956,10 @@ mod tests {
     /// the worst possible outcome.
     #[test]
     fn an_empty_revision_is_never_an_improvement() {
-        let (mut agent, _) = scripted(&[&no_claims(), "   \n  ", &no_claims()]);
+        // The empty revision three times: once, and once for each time the
+        // loop asks again after an empty reply (THOUGHT_ONLY_RETRIES).
+        let empty = "   \n  ";
+        let (mut agent, _) = scripted(&[&no_claims(), empty, empty, empty, &no_claims()]);
         let dir = tempdir().unwrap();
         let project = Project::open(dir.path()).unwrap();
         track_with_draft(&project, "t1", DIRTY_DRAFT);
