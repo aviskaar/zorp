@@ -148,7 +148,7 @@ and command is refused, which looks like an agent that simply did nothing.
 `--yes` answers the asks an approval preset produces. It does not touch the
 hard denylist in `zorp-agent/src/policy.rs`, and `agent.rs` has a test saying
 so. The denylist still refuses `sudo`, backticks, unbalanced command
-substitution, `eval`, `git push`, `mkfs`, and recursive force `rm` outside
+substitution, `eval`, `mkfs`, and recursive force `rm` outside
 the working directory.
 
 One denylist rule is worth knowing before reading a low score. Shell

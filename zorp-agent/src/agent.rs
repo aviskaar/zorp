@@ -196,20 +196,38 @@ const DENIAL_STREAK_LIMIT: usize = 3;
 /// Identical tool call + result + change-count observations, among the last
 /// `REPEAT_WINDOW` calls, that trip the repeat guard and end a run early.
 ///
-/// The first trip in a run does not end it. The model is sent
-/// `REPEAT_CORRECTION` once and the streak starts over; a second trip ends
-/// the run with `Outcome::RepeatedAction`, so a stuck model makes six
-/// identical calls, not three. A small local model often recovers when told,
-/// and one that does not still stops. `FailureGuard` below shares the one
-/// correction and the stop. See docs/DECISIONS.md (2026-12-22).
+/// The first `REPEAT_CORRECTIONS` trips in a run do not end it. Each sends
+/// the model `repeat_correction` and starts the streak over; the next trip
+/// ends the run with `Outcome::RepeatedAction`. A small local model often
+/// recovers when told, and one that does not still stops. `FailureGuard`
+/// below shares the corrections and the stop. See docs/DECISIONS.md
+/// (2026-12-22, 2026-12-26).
 const REPEAT_STREAK_LIMIT: usize = 3;
 
-/// What the model is told the first time the repeat guard trips. A user
-/// message, like the verifier's observation, because a system message in the
-/// middle of a transcript breaks some chat templates.
-const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 times in your \
-     last few calls and nothing changed. Repeating it will not help. Try a different approach, or give your \
-     final answer.";
+/// Corrections the repeat and failure guards send in one run before the next
+/// trip ends it. Two, because Nemotron ignored a single generic correction in
+/// Terminal-Bench round 3: it said "let me write a script" and sent the same
+/// `read_file` call again, twice, with most of its time left.
+const REPEAT_CORRECTIONS: usize = 2;
+
+/// What the model is told when the repeat guard trips. It names the call,
+/// because a model that is told only "the same call" goes on to make it. A
+/// user message, like the verifier's observation, because a system message
+/// in the middle of a transcript breaks some chat templates.
+fn repeat_correction(call: &crate::model::ToolCall) -> String {
+    let arguments: String = call_identity(call)
+        .split_once('\n')
+        .map_or("", |(_, arguments)| arguments)
+        .chars()
+        .take(200)
+        .collect();
+    format!(
+        "You called {} with {arguments} 3 times in your last few calls and got the same result \
+         each time, and nothing changed. Do not make that call again. Use a different tool or a \
+         different command: for example, one command or script that does the work in one step.",
+        call.name
+    )
+}
 
 /// How many times one step is asked again after the provider dropped the
 /// answer part way through the stream.
@@ -241,6 +259,21 @@ const THOUGHT_ONLY_NUDGE: &str = "Your reasoning reached the output limit before
 const EMPTY_REPLY_NUDGE: &str = "Your reply had no text and no tool call. \
      If there is more to do, make your next tool call now. If the task is done, \
      say what you did.";
+
+/// What the model is told after a final reply that stops inside an open
+/// backtick. In Terminal-Bench round 3 Nemotron's answer ended "Note the eos
+/// token is `": it began to write a tokenizer's end-of-text token, and the
+/// server took that text as the end of the reply. The cut reply is not an
+/// answer, so the model is asked to go on.
+const CUT_REPLY_NUDGE: &str = "Your reply stopped in the middle, inside an open backtick. If you \
+     were writing a special token such as an end-of-text marker, the server took it as the end \
+     of your reply: name it without writing it out. Continue from where you stopped.";
+
+/// A reply that ends inside inline code or a code fence has an odd number of
+/// backticks. A finished reply closes what it opens.
+fn ends_inside_backticks(text: &str) -> bool {
+    text.matches('`').count() % 2 == 1
+}
 
 /// How many summaries one turn may write before it gives up.
 ///
@@ -1493,8 +1526,8 @@ impl Agent {
         let mut step = 0;
         let mut repeats = RepeatGuard::default();
         let mut failures = FailureGuard::default();
-        // The repeat guard corrects once per run and stops the second time.
-        let mut repeat_corrected = false;
+        // The guards correct `REPEAT_CORRECTIONS` times per run, then stop.
+        let mut repeat_corrections = 0usize;
         let mut correction_due: Option<String> = None;
         let mut failed_verify_changes: Option<usize> = None;
         let mut failed_verify_attempts = 0;
@@ -1764,6 +1797,16 @@ impl Agent {
                     step += 1;
                     continue;
                 }
+                if ends_inside_backticks(&msg.content) && thought_only_cuts < THOUGHT_ONLY_RETRIES {
+                    thought_only_cuts += 1;
+                    eprintln!(
+                        "zorp-agent: the reply stopped inside an open backtick; asking the model \
+                         to continue (retry {thought_only_cuts} of {THOUGHT_ONLY_RETRIES})"
+                    );
+                    self.push_message(Message::user(CUT_REPLY_NUDGE), MessageMetadata::default());
+                    step += 1;
+                    continue;
+                }
                 if self
                     .verifier
                     .as_ref()
@@ -1968,7 +2011,7 @@ impl Agent {
                 let identical = repeats.observe(call, &out.content, changes);
                 let failing = failures.observe(call, &out.summary, changes);
                 let correction = if identical {
-                    Some(REPEAT_CORRECTION.to_string())
+                    Some(repeat_correction(call))
                 } else {
                     failing
                 };
@@ -1983,7 +2026,7 @@ impl Agent {
                     MessageMetadata::default(),
                 );
                 if let Some(correction) = correction {
-                    if repeat_corrected {
+                    if repeat_corrections == REPEAT_CORRECTIONS {
                         stop = Some(Outcome::RepeatedAction);
                         break;
                     }
@@ -1992,7 +2035,7 @@ impl Agent {
                     // in this reply has its result, because a message between
                     // a call and its result is a transcript a provider may
                     // refuse.
-                    repeat_corrected = true;
+                    repeat_corrections += 1;
                     correction_due = Some(correction);
                     repeats = RepeatGuard::default();
                     failures = FailureGuard::default();
@@ -4534,9 +4577,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_cut_inside_a_backtick_is_asked_to_continue() {
+        let replies = vec![
+            text("The eos token is `"),
+            text("The eos token is the end-of-text marker."),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive);
+        match a.run("hi") {
+            Outcome::Complete(answer) => {
+                assert_eq!(answer, "The eos token is the end-of-text marker.")
+            }
+            other => panic!("expected Complete, got {}", other.describe()),
+        }
+        assert!(a
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.text() == CUT_REPLY_NUDGE));
+        assert!(ends_inside_backticks("a ```sh\nls"));
+        assert!(!ends_inside_backticks("use `ls` and\n```sh\nls\n```"));
+    }
+
+    #[test]
     fn three_identical_no_change_observations_stop() {
-        // Three trip the guard and earn one correction; three more stop.
-        let model = Scripted::new((0..6).map(|_| wants_tool("read_file")).collect());
+        // Each three trip the guard; two earn a correction, the third stops.
+        let model = Scripted::new((0..9).map(|_| wants_tool("read_file")).collect());
         let left = model.clone();
         let mut a =
             configured_agent(model, ApprovalMode::NonInteractive).register(Box::new(StaticNamed {
@@ -4544,17 +4608,13 @@ mod tests {
                 content: "same",
             }));
         assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
-        assert_eq!(
-            left.remaining(),
-            0,
-            "the run stopped before the second trip"
-        );
+        assert_eq!(left.remaining(), 0, "the run stopped before the third trip");
         let corrections = a
             .messages
             .iter()
-            .filter(|m| m.role == "user" && m.text() == REPEAT_CORRECTION)
+            .filter(|m| m.role == "user" && m.text().starts_with("You called read_file with "))
             .count();
-        assert_eq!(corrections, 1);
+        assert_eq!(corrections, 2);
     }
 
     #[test]
@@ -4573,7 +4633,12 @@ mod tests {
         // The correction comes after the third result, never before it.
         let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
         assert_eq!(roles[roles.len() - 3..], ["tool", "user", "assistant"]);
-        assert_eq!(a.messages[a.messages.len() - 2].text(), REPEAT_CORRECTION);
+        let correction = a.messages[a.messages.len() - 2].text();
+        assert!(
+            correction.starts_with("You called read_file with ")
+                && correction.contains("Do not make that call again"),
+            "{correction}"
+        );
     }
 
     /// Both calls of one reply get their results before the correction, so
@@ -5021,10 +5086,10 @@ mod tests {
     }
 
     #[test]
-    fn a_varied_failing_edit_is_corrected_once_and_then_stops_the_run() {
+    fn a_varied_failing_edit_is_corrected_twice_and_then_stops_the_run() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
-        let replies: Vec<_> = (0..8)
+        let replies: Vec<_> = (0..12)
             .map(|n| {
                 let call = patch_call("a.txt", &format!("not in the file {n}"));
                 wants_tool_with("apply_patch", call.arguments)
@@ -5034,11 +5099,7 @@ mod tests {
         let left = model.clone();
         let mut a = real_tools_agent(model, dir.path());
         assert!(matches!(a.run("edit a.txt"), Outcome::RepeatedAction));
-        assert_eq!(
-            left.remaining(),
-            0,
-            "the run stopped before the second trip"
-        );
+        assert_eq!(left.remaining(), 0, "the run stopped before the third trip");
         let corrections: Vec<String> = a
             .messages
             .iter()
@@ -5046,7 +5107,7 @@ mod tests {
             .filter(|m| m.role == "user")
             .map(|m| m.text().into_owned())
             .collect();
-        assert_eq!(corrections.len(), 1, "{corrections:?}");
+        assert_eq!(corrections.len(), 2, "{corrections:?}");
         assert!(corrections[0].contains("apply_patch"), "{corrections:?}");
         assert!(corrections[0].contains("a.txt"), "{corrections:?}");
         // The correction sits after the fourth result: system, user, four
@@ -5181,7 +5242,7 @@ mod tests {
     fn repeated_denials_are_guarded() {
         // The correction resets the denial streak with the repeat streak, so
         // identical denials still end as a repeat and not as Blocked.
-        let replies = (0..6).map(|_| wants_tool("custom")).collect();
+        let replies = (0..9).map(|_| wants_tool("custom")).collect();
         let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
             Box::new(RecordingNamed {
                 name: "custom",

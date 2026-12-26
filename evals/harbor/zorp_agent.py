@@ -111,7 +111,7 @@ class ZorpAgent(BaseInstalledAgent):
 
     `--yes` answers the asks an approval preset produces. It does not touch
     the hard denylist in zorp-agent/src/policy.rs, which still refuses sudo,
-    backticks, `git push`, recursive force-rm outside the working directory
+    backticks, recursive force-rm outside the working directory
     and shell redirects whose target escapes it.
 
     The agent runs with `/` as its working directory, so that root is the
