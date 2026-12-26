@@ -855,6 +855,16 @@ impl HttpModel {
     /// was set.
     fn openai_body(&self, messages: &[Message], tools: &[Value]) -> Value {
         let mut body = messages_to_body(&self.model, messages);
+        // The model's notes are added here, on the way out, so a conversation
+        // that switches model sends the new model's notes on its next request
+        // and the stored transcript never holds them.
+        if let Some(first) = messages.first().filter(|m| m.role == "system") {
+            if let Some(system) = crate::identity::with_model_notes(&first.text(), &self.model) {
+                if body["messages"][0]["content"].is_string() {
+                    body["messages"][0]["content"] = json!(system);
+                }
+            }
+        }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
         }
@@ -1832,6 +1842,37 @@ mod tests {
         // both produce byte-identical bodies.
         assert_eq!(first, messages_to_body("m", &cached));
         assert_eq!(first, messages_to_body("m", &make()));
+    }
+
+    /// The web app pins a model per conversation and a turn may change it. The
+    /// notes are added per request, so the request after a switch carries the
+    /// new model's notes and the transcript itself never changes.
+    #[test]
+    fn the_request_after_a_model_switch_carries_the_new_models_notes() {
+        let messages = [
+            Message::system(crate::identity::DEFAULT_SYSTEM_PROMPT),
+            Message::user("u"),
+        ];
+        let sent = |model: &str| {
+            let m = HttpModel {
+                url: String::new(),
+                api_key: None,
+                model: model.into(),
+                provider: crate::provider::Provider::OpenAiCompatible,
+                max_tokens: None,
+            };
+            m.openai_body(&messages, &[])["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let qwen = crate::identity::model_notes("qwen4:latest").unwrap();
+        let muse = crate::identity::model_notes("muse-glimmer-1.5:latest").unwrap();
+        assert!(sent("qwen4:latest").ends_with(qwen));
+        let after = sent("muse-glimmer-1.5:latest");
+        assert!(after.ends_with(muse) && !after.contains(qwen));
+        assert_eq!(sent("gpt-4o"), crate::identity::DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(messages[0].text(), crate::identity::DEFAULT_SYSTEM_PROMPT);
     }
 
     #[test]

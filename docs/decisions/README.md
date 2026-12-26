@@ -11,6 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
+| 0173 | 2026-12-26 | [Nemotron, Qwen and Muse each get notes on zorp's prompt](0173-nemotron-qwen-and-muse-each-get-notes-on-zorps-prompt.md) | accepted |
 | 0172 | 2026-12-23 | [The agent is told its time limit, and commands fit inside it](0172-the-agent-is-told-its-time-limit-and-commands-fit-inside-it.md) | accepted |
 | 0171 | 2026-12-23 | [A message can be sent into a running turn](0171-a-message-can-be-sent-into-a-running-turn.md) | accepted |
 | 0170 | 2026-12-23 | [A reply that was all reasoning at the output limit is asked again, and a configured cap reaches an OpenAI-compatible server](0170-a-reply-that-was-all-reasoning-at-the-output-limit-is-asked-again.md) | accepted |

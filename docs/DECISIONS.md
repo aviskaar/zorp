@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-26 | [0173](decisions/0173-nemotron-qwen-and-muse-each-get-notes-on-zorps-prompt.md) Nemotron, Qwen and Muse each get notes on zorp's prompt |
 | 2026-12-23 | [0172](decisions/0172-the-agent-is-told-its-time-limit-and-commands-fit-inside-it.md) The agent is told its time limit, and commands fit inside it |
 | 2026-12-23 | [0171](decisions/0171-a-message-can-be-sent-into-a-running-turn.md) A message can be sent into a running turn |
 | 2026-12-23 | [0170](decisions/0170-a-reply-that-was-all-reasoning-at-the-output-limit-is-asked-again.md) A reply that was all reasoning at the output limit is asked again, and a configured cap reaches an OpenAI-compatible server |

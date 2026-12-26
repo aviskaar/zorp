@@ -44,9 +44,90 @@ all, every and exactly literally. If you say you will do something next, make \
 that tool call in the same reply, because a reply without a tool call ends \
 your turn.";
 
+/// Extra lines for one model family, added after the default prompt.
+///
+/// Each one answers a behaviour seen in that model's Terminal-Bench traces,
+/// never a task: Nemotron spent whole turns of 50k to 240k characters
+/// reasoning and timed out on half its tasks, Qwen did the same on a few,
+/// and Muse thought briefly but lost its time to long installs and said
+/// "done" with a requirement still unmet. See ADR 0173.
+pub fn model_notes(model: &str) -> Option<&'static str> {
+    let model = model.to_lowercase();
+    if model.contains("nemotron") {
+        Some(
+            "Keep your thinking short. Make a brief plan, then make the tool call; \
+you can think again once you see its result. Do not work something out at \
+length in your head when a command can check it, and do not re-derive what a \
+tool result already showed you. Prefer one command that checks several things \
+over many small ones.",
+        )
+    } else if model.contains("qwen4") {
+        Some(
+            "When a command can settle a question, run it instead of reasoning it out \
+at length.",
+        )
+    } else if model.contains("glimmer") {
+        Some(
+            "Prefer what is already installed: check for it before installing a large \
+package, and run anything that may take minutes with a timeout. Before you say \
+a task is done, run a command that shows each requirement is met, and fix \
+anything it shows is still wrong.",
+        )
+    } else {
+        None
+    }
+}
+
+/// The system prompt with `model`'s notes added, or `None` to send it as it is.
+///
+/// Notes go only onto zorp's own prompt. A prompt somebody wrote from scratch
+/// (`ZORP_SYSTEM`, a flavor's `system_prompt`) is theirs and is left alone.
+/// `ZORP_MODEL_NOTES=0` turns the notes off, so a run can be compared with and
+/// without them.
+pub fn with_model_notes(system: &str, model: &str) -> Option<String> {
+    if std::env::var("ZORP_MODEL_NOTES").is_ok_and(|v| v.trim() == "0") {
+        return None;
+    }
+    let notes = model_notes(model)?;
+    if !system.contains(DEFAULT_SYSTEM_PROMPT) || system.contains(notes) {
+        return None;
+    }
+    Some(system.replacen(
+        DEFAULT_SYSTEM_PROMPT,
+        &format!("{DEFAULT_SYSTEM_PROMPT}\n\n{notes}"),
+        1,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_of_the_three_models_gets_its_own_notes() {
+        let nemotron = model_notes("Nemotron-Labs-Cascade-3-30B-A3B-MLX-4bit").unwrap();
+        let qwen = model_notes("qwen4:latest").unwrap();
+        let muse = model_notes("muse-glimmer-1.5:latest").unwrap();
+        assert!(nemotron.contains("thinking short"));
+        assert!(qwen.contains("run it"));
+        assert!(muse.contains("each requirement"));
+        assert_eq!(model_notes("gpt-4o"), None);
+        assert_eq!(model_notes("qwen3-coder:30b"), None);
+    }
+
+    #[test]
+    fn notes_follow_zorps_prompt_and_leave_a_custom_one_alone() {
+        let system =
+            format!("# Persona\nTerse.\n\n{DEFAULT_SYSTEM_PROMPT}\n\n# Repository rules\nx");
+        let with = with_model_notes(&system, "qwen4:latest").unwrap();
+        let at = with.find(DEFAULT_SYSTEM_PROMPT).unwrap() + DEFAULT_SYSTEM_PROMPT.len();
+        assert!(with[at..].starts_with("\n\nWhen a command can settle"));
+        assert!(with.ends_with("# Repository rules\nx"));
+        // Applied once, however often the same transcript is sent.
+        assert_eq!(with_model_notes(&with, "qwen4:latest"), None);
+        assert_eq!(with_model_notes("You are a pirate.", "qwen4:latest"), None);
+        assert_eq!(with_model_notes(&system, "gpt-4o"), None);
+    }
 
     /// Each habit here came from a Terminal-Bench trace: a model that opened a
     /// database it was asked to recover and lost the file, models that stopped
