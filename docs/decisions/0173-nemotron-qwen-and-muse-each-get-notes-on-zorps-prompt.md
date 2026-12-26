@@ -18,7 +18,13 @@ transcript never holds them.
   were a few turns of 50,000 to 240,000 characters of reasoning each;
   polyglot-c-py spent its whole 15 minutes on 2 turns.
 - Qwen4 (NVFP4 on Ollama) did the same on a few tasks, with single turns of
-  50,000 to 93,000 characters.
+  50,000 to 93,000 characters. In the next run five of its tasks timed out
+  the same way: turns of 42,000 to 49,000 characters, and one first turn that
+  never finished in 15 minutes. It also left the answer to the end. One run
+  spent 22 turns inspecting its input and wrote a guessed answer in its last
+  turn, and another installed R through apt and tried to download a
+  reference implementation. Its note asks for short thinking, a first
+  working answer early, and installed tools before downloads.
 - Muse Glimmer reasons briefly, usually under 1,000 characters a turn. It lost
   its time inside long installs and said a task was complete and verified
   while a requirement was still wrong.

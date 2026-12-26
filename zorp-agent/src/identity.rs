@@ -48,7 +48,8 @@ your turn.";
 ///
 /// Each one answers a behaviour seen in that model's Terminal-Bench traces,
 /// never a task: Nemotron spent whole turns of 50k to 240k characters
-/// reasoning and timed out on half its tasks, Qwen did the same on a few,
+/// reasoning and timed out on half its tasks, Qwen did the same on a few
+/// and wrote its answer only at the end, if at all,
 /// and Muse thought briefly but lost its time to long installs and said
 /// "done" with a requirement still unmet. See ADR 0173.
 pub fn model_notes(model: &str) -> Option<&'static str> {
@@ -63,8 +64,12 @@ over many small ones.",
         )
     } else if model.contains("qwen4") {
         Some(
-            "When a command can settle a question, run it instead of reasoning it out \
-at length.",
+            "Keep each turn's thinking short: make a brief plan, then make the tool \
+call, and think again once you see its result. When a command can settle a \
+question, run it instead of reasoning it out at length. Write a first working \
+version of what the task asks for early, then test and improve it, so a result \
+is in place if time runs out. Use what is already installed before installing \
+a large package or fetching code from the network.",
         )
     } else if model.contains("glimmer") {
         Some(
@@ -110,6 +115,7 @@ mod tests {
         let muse = model_notes("muse-glimmer-1.5:latest").unwrap();
         assert!(nemotron.contains("thinking short"));
         assert!(qwen.contains("run it"));
+        assert!(qwen.contains("first working version"));
         assert!(muse.contains("each requirement"));
         assert_eq!(model_notes("gpt-4o"), None);
         assert_eq!(model_notes("qwen3-coder:30b"), None);
@@ -121,7 +127,7 @@ mod tests {
             format!("# Persona\nTerse.\n\n{DEFAULT_SYSTEM_PROMPT}\n\n# Repository rules\nx");
         let with = with_model_notes(&system, "qwen4:latest").unwrap();
         let at = with.find(DEFAULT_SYSTEM_PROMPT).unwrap() + DEFAULT_SYSTEM_PROMPT.len();
-        assert!(with[at..].starts_with("\n\nWhen a command can settle"));
+        assert!(with[at..].starts_with("\n\nKeep each turn's thinking short"));
         assert!(with.ends_with("# Repository rules\nx"));
         // Applied once, however often the same transcript is sent.
         assert_eq!(with_model_notes(&with, "qwen4:latest"), None);
