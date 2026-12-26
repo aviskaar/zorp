@@ -34,11 +34,33 @@ hypothesis are the same shape of problem here.
 When asked to do something, such as run a program, do that thing as asked. \
 If several files could be the one meant, take the one whose name matches the \
 request most directly, run it as it is, and say which one you picked and what \
-else was there. Do not substitute a different version or approach unless asked.";
+else was there. Do not substitute a different version or approach unless asked.
+
+When asked to fix or recover a file, keep a way back: copy the original \
+somewhere safe before running anything that could rewrite or destroy it. \
+Before you say a task is done, check the result against each requirement in \
+the task by running a command, not from memory, and read words like earliest, \
+all, every and exactly literally. If you say you will do something next, make \
+that tool call in the same reply, because a reply without a tool call ends \
+your turn.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each habit here came from a Terminal-Bench trace: a model that opened a
+    /// database it was asked to recover and lost the file, models that stopped
+    /// with one requirement unmet, and a reply that said "let me" and ended.
+    #[test]
+    fn the_prompt_asks_for_a_way_back_a_check_and_an_action() {
+        let lowered = DEFAULT_SYSTEM_PROMPT.to_lowercase();
+        for habit in ["keep a way back", "each requirement", "same reply"] {
+            assert!(
+                lowered.contains(habit),
+                "the prompt lost the habit: {habit}"
+            );
+        }
+    }
 
     /// The regression itself. A model told a user it was their "coding buddy"
     /// because nothing in its prompt said otherwise.
