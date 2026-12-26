@@ -38,3 +38,13 @@ decided. A cut reply that carries a tool call still runs it.
 every assistant turn's is, so each retry sends up to one output budget of
 reasoning back as input. Compaction bounds the transcript as it does any
 other.
+
+## Addendum: an empty reply that ended normally
+
+The same failure came back without the limit. In a later Terminal-Bench round
+Muse thought, then ended its reply normally with no text and no tool call, and
+the empty text was taken as the answer three minutes into a task it had passed
+before. Nemotron ended a task the same way in an earlier round. Such a reply is
+now asked again with its own nudge, under the same per-run bound of two. After
+that the empty answer stands, as it did before, so nothing that used to finish
+now errors.
