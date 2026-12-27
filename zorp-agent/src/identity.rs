@@ -44,6 +44,19 @@ all, every and exactly literally. If you say you will do something next, make \
 that tool call in the same reply, because a reply without a tool call ends \
 your turn.";
 
+/// How many characters a model may reason in one reply before it has written
+/// any text or started a tool call, or `None` for no limit.
+///
+/// Only Qwen 4 has one. In its Terminal-Bench runs every long turn that
+/// finished ended in a tool call, and turns up to 50k characters (p99 of 743)
+/// came from tasks that passed, so the bound sits above those. What it stops
+/// is a turn that never finishes: one first turn ran 155k characters and the
+/// task timed out on it. The agent drops the cut reply's text, says to act,
+/// and asks again. See ADR 0175.
+pub fn reasoning_cap(model: &str) -> Option<usize> {
+    model.to_lowercase().contains("qwen4").then_some(64_000)
+}
+
 /// Extra lines for one model family, added after the default prompt.
 ///
 /// Each one answers a behaviour seen in that model's Terminal-Bench traces,
@@ -119,6 +132,12 @@ mod tests {
         assert!(muse.contains("each requirement"));
         assert_eq!(model_notes("gpt-4o"), None);
         assert_eq!(model_notes("qwen3-coder:30b"), None);
+        assert_eq!(reasoning_cap("qwen4:latest"), Some(64_000));
+        assert_eq!(
+            reasoning_cap("Nemotron-Labs-Cascade-3-30B-A3B-MLX-4bit"),
+            None
+        );
+        assert_eq!(reasoning_cap("qwen3-coder:30b"), None);
     }
 
     #[test]

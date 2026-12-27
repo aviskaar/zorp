@@ -254,6 +254,13 @@ const THOUGHT_ONLY_RETRIES: usize = 2;
 const THOUGHT_ONLY_NUDGE: &str = "Your reasoning reached the output limit before you acted. \
      Stop thinking and make your next tool call now.";
 
+/// What the model is told after zorp stopped reading a reply that reasoned
+/// past its model's cap without acting. Not bounded like the nudges above: a
+/// capped reply is zorp's choice, not the model failing, so it never ends the
+/// run, and each one still costs a step. See ADR 0175.
+const REASONING_CAP_NUDGE: &str = "Your reasoning ran long without an action, so it was stopped. \
+     Make a brief plan and make your next tool call now; you can think again once you see its result.";
+
 /// What the model is told after a reply that ended normally with no text and
 /// no tool call. That is not an answer: a model thought, then sent nothing.
 const EMPTY_REPLY_NUDGE: &str = "Your reply had no text and no tool call. \
@@ -1745,6 +1752,14 @@ impl Agent {
             let metadata = MessageMetadata::from(&telemetry);
             self.push_message(assistant_msg, metadata);
 
+            if msg.finish_reason == crate::streaming::REASONING_CAP {
+                self.push_message(
+                    Message::user(REASONING_CAP_NUDGE),
+                    MessageMetadata::default(),
+                );
+                step += 1;
+                continue;
+            }
             if msg.tool_calls.is_empty() {
                 // The provider stopped the model at its output limit. What
                 // came back is the front half of something, not an answer,
@@ -2936,6 +2951,28 @@ mod tests {
         assert!(reason.contains("finish_reason=length"), "{reason}");
         assert!(reason.contains("after 0 bytes"), "{reason}");
         assert_eq!(model.remaining(), 1, "asked more than three times");
+    }
+
+    #[test]
+    fn a_reply_stopped_at_the_reasoning_cap_is_asked_again_without_ending_the_run() {
+        let capped = || AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: crate::streaming::REASONING_CAP.to_string(),
+            reasoning_content: Some("thinking ".repeat(100)),
+        };
+        // More caps than any bounded nudge allows, then an answer.
+        let model = Scripted::new(vec![capped(), capped(), capped(), capped(), text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(_)));
+        assert_eq!(model.remaining(), 0);
+        let nudges = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == REASONING_CAP_NUDGE)
+            .count();
+        assert_eq!(nudges, 4);
     }
 
     #[test]

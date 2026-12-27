@@ -1023,12 +1023,43 @@ impl Model for HttpModel {
         }
 
         let mut accumulator = crate::streaming::DeltaAccumulator::new();
-        let outcome =
-            crate::streaming::stream_sse(&self.url, &headers, body, cancel, &mut |payload| {
+        // A model with a reasoning cap reads through its own stop token, so
+        // reaching the cap ends the read without raising the caller's, which
+        // would end the run as cancelled. The caller's is copied across on
+        // every payload, one chunk later than it would otherwise be seen.
+        let cap = crate::identity::reasoning_cap(&self.model);
+        let caller_cancelled =
+            || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
+        let stop: crate::sandbox::CancelToken =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(caller_cancelled()));
+        let watched = if cap.is_some() { Some(&stop) } else { cancel };
+        let mut capped = false;
+        let streamed =
+            crate::streaming::stream_sse(&self.url, &headers, body, watched, &mut |payload| {
                 if let Some(visible) = accumulator.apply(payload) {
                     on_delta(&visible);
                 }
-            })?;
+                if let Some(cap) = cap {
+                    capped |= accumulator.reasoning_before_acting() > cap;
+                    if capped || caller_cancelled() {
+                        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+        if capped && !caller_cancelled() {
+            eprintln!(
+                "zorp-agent: {} reasoned past {} characters without acting; \
+                 stopped reading the reply",
+                self.model,
+                cap.unwrap_or_default()
+            );
+            let mut completion = accumulator.finish_capped()?;
+            completion.telemetry.requested_reasoning_mode = options.reasoning_mode;
+            completion.telemetry.provider_reasoning_parameters = provider_reasoning_parameters;
+            completion.telemetry.reasoning_parameters_sent = reasoning_parameters_sent;
+            return Ok(completion);
+        }
+        let outcome = streamed?;
         let mut completion = match outcome {
             crate::streaming::StreamOutcome::Streamed => accumulator.finish()?,
             // The endpoint ignored `stream` and answered with a document.
@@ -2411,6 +2442,124 @@ mod tests {
             deltas,
             vec!["buffered anyway".to_string()],
             "a non-streaming provider reported no text at all"
+        );
+    }
+
+    /// A provider that streams reasoning and never acts, the way Qwen 4's
+    /// runaway first turns did. Returns its address and how many events it
+    /// managed to write before the client went away.
+    fn endless_reasoning() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let written = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = written.clone();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            // Headers, then the body by its length.
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).unwrap();
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let text = String::from_utf8_lossy(&seen).to_lowercase();
+            let head = text.find("\r\n\r\n").unwrap() + 4;
+            let length: usize = text
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map_or(0, |v| v.trim().parse().unwrap());
+            let mut have = seen.len() - head;
+            while have < length {
+                have += socket.read(&mut buf).unwrap();
+            }
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            let piece = "x".repeat(1000);
+            for _ in 0..1000 {
+                let event = format!(
+                    "data: {}\n\n",
+                    json!({"choices": [{"delta": {"reasoning_content": piece}}]})
+                );
+                if socket.write_all(event.as_bytes()).is_err() {
+                    return;
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        (format!("http://{address}/v1/chat/completions"), written)
+    }
+
+    fn streaming_model(url: String, model: &str) -> HttpModel {
+        HttpModel {
+            url,
+            api_key: None,
+            model: model.to_string(),
+            provider: crate::provider::Provider::OpenAiCompatible,
+            max_tokens: None,
+        }
+    }
+
+    #[test]
+    fn qwen4_reasoning_past_its_cap_is_cut_off_and_marked() {
+        let (url, written) = endless_reasoning();
+        let model = streaming_model(url, "qwen4:latest");
+        let completion = model
+            .complete_streaming(
+                &[Message::user("go")],
+                &[],
+                &crate::reasoning::CompletionOptions::default(),
+                None,
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            completion.message.finish_reason,
+            crate::streaming::REASONING_CAP
+        );
+        assert!(completion.message.content.is_empty());
+        assert!(completion.message.tool_calls.is_empty());
+        // Stopped near the cap, nowhere near the 1,000,000 characters on offer.
+        let cap = crate::identity::reasoning_cap("qwen4:latest").unwrap();
+        let reasoning = completion.message.reasoning_content.unwrap_or_default();
+        assert!(
+            reasoning.len() > cap && reasoning.len() < cap + 8_000,
+            "{}",
+            reasoning.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            written.load(std::sync::atomic::Ordering::SeqCst) < 200,
+            "the provider kept writing after the cap: the connection was not dropped"
+        );
+    }
+
+    #[test]
+    fn a_caller_cancel_still_cancels_a_model_with_a_cap() {
+        // Raised well before the cap could be reached (64 events at 1 ms
+        // each), so a capped reply here would mean the cancel was lost.
+        let cancel: crate::sandbox::CancelToken =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (url, _) = endless_reasoning();
+        let model = streaming_model(url, "qwen4:latest");
+        let raised = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            raised.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let result = model.complete_streaming(
+            &[Message::user("go")],
+            &[],
+            &crate::reasoning::CompletionOptions::default(),
+            Some(&cancel),
+            &mut |_| {},
+        );
+        assert!(
+            result.is_err(),
+            "a raised cancel came back as a capped reply"
         );
     }
 }

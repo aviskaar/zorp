@@ -11,6 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
+| 0175 | 2026-12-27 | [Qwen 4's reasoning is capped before it acts](0175-qwen-4-reasoning-is-capped-before-it-acts.md) | accepted |
 | 0174 | 2026-12-26 | [git push is asked about, the repeat guard names the call, and a reply cut inside a backtick goes on](0174-git-push-is-asked-about-and-the-repeat-guard-names-the-call.md) | accepted |
 | 0173 | 2026-12-26 | [Nemotron, Qwen and Muse each get notes on zorp's prompt](0173-nemotron-qwen-and-muse-each-get-notes-on-zorps-prompt.md) | accepted |
 | 0172 | 2026-12-23 | [The agent is told its time limit, and commands fit inside it](0172-the-agent-is-told-its-time-limit-and-commands-fit-inside-it.md) | accepted |

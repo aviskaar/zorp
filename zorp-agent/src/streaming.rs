@@ -41,6 +41,11 @@ fn cancelled(cancel: Option<&CancelToken>) -> bool {
 /// saying so, and the two need different answers from whoever reads the line.
 pub const TRUNCATED: &str = "the stream ended before the provider said it had finished";
 
+/// The finish reason a reply carries when zorp stopped reading it because the
+/// model reasoned past its cap without acting. Zorp's own word, never a
+/// provider's. See [`crate::identity::reasoning_cap`].
+pub const REASONING_CAP: &str = "reasoning_cap";
+
 /// How far short of the read timeout a failed read may measure and still be
 /// counted as that timeout.
 ///
@@ -754,6 +759,23 @@ impl DeltaAccumulator {
         self.reasoning.push_str(&reasoning);
         self.content.push_str(&visible);
         (!visible.is_empty()).then_some(visible)
+    }
+
+    /// Characters of reasoning so far, while nothing else has arrived. Zero
+    /// once the reply has any text or any tool call, because a model that has
+    /// started acting is not the one a reasoning cap is for.
+    pub fn reasoning_before_acting(&self) -> usize {
+        if self.content.is_empty() && self.tool_calls.is_empty() {
+            self.reasoning.len()
+        } else {
+            0
+        }
+    }
+
+    /// The reply as far as it got, marked as stopped at the reasoning cap.
+    pub fn finish_capped(mut self) -> Result<ModelCompletion, BoxErr> {
+        self.finish_reason = REASONING_CAP.to_string();
+        self.finish()
     }
 
     /// The message the stream described, parsed the same way a buffered
