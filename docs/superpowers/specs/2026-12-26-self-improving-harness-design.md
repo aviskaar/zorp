@@ -65,6 +65,30 @@ and that code can count: timeouts, thinking length per turn, turns before
 the first tool call, repeat guard trips, empty or cut replies, tool errors
 by kind. That is what makes it reasonable to do on a person's machine.
 
+### When to stop tuning zorp and fine-tune
+
+After a point, zorp changes stop helping a model and only training will.
+We mark that point per model when both of these hold:
+
+1. **Zorp changes stop moving it.** Two zorp changes in a row, each aimed
+   at that model's largest failure class, each come back within chance on
+   their A/B: a net gain (fixed minus lost) of 2 tasks or fewer.
+2. **What is left is the model, not the harness.** Most remaining failures
+   are runs that ended cleanly: tool calls well formed, no loop, no cut or
+   empty reply, no timeout from runaway thinking, and the answer was still
+   wrong. Failures of the other kinds are harness work and come first.
+
+Training data never comes from the 34 benchmark tasks, and a fine-tune is
+judged on tasks it never saw. Otherwise the score measures memory.
+
+Where each model stands (updated after each A/B):
+
+| Model | Change 1 | Change 2 | Marked |
+|---|---|---|---|
+| Nemotron | notes: net +6 (partial run) | | no, zorp still moves it |
+| Qwen 4 | notes: net +2 (within chance) | thinking cap: A/B queued | if the cap is also within chance |
+| Muse | notes: net +4 (partial run) | | no, zorp still moves it |
+
 ## Levels, by what the machine can do
 
 **Level 0: fit (every machine).** Before a model runs: does it fit, with
