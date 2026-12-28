@@ -31,10 +31,10 @@ xhigh effort, one run each:
 
 | Model | Untuned | Latest full run |
 |---|---|---|
-| Nemotron Cascade 3 30B (MLX 4-bit, oMLX) | 5/34 | 11/34 |
+| Nemotron Cascade 3 30B (MLX 4-bit, oMLX) | 5/34 | 13/34 (with notes) |
 | Qwen 4 (Ollama) | 17/34 | 25/34 |
-| Muse Glimmer 1.5 (Ollama) | 25/34 | 23/34 (round 3 running) |
-| Mistral 5 Nano 95B-A7B (NVFP4, Ollama) | queued | |
+| Muse Glimmer 1.5 (Ollama) | 25/34 | 26/34 (with notes) |
+| Mistral 5 Nano 95B-A7B (MXFP4, Ollama) | running | |
 
 One run moves about 4 of 34 tasks by chance, and these 34 tasks are a dev
 set, so these numbers show direction, not a claim.
@@ -86,8 +86,8 @@ Where each model stands (updated after each A/B):
 | Model | Change 1 | Change 2 | Marked |
 |---|---|---|---|
 | Nemotron | notes: 13/34 vs 11/34 on full runs, net +2 (within chance; the partial run's +6 did not hold) | | no: 18 of 21 failures are timeouts, which is harness work |
-| Qwen 4 | notes: 25/34 vs 25/34 on full runs, net 0 (within chance) | thinking cap: A/B queued | if the cap is also within chance |
-| Muse | notes: net +4 (partial run) | | no, zorp still moves it |
+| Qwen 4 | notes: 25/34 vs 25/34 on full runs, net 0 (within chance) | thinking cap: fixed 5, lost 1 on 14 tasks (all 9 notes-run failures and 5 passes), net +4 | no: the cap moved it more than 2; a full run with the cap is next |
+| Muse | notes: 26/34 vs 24/34 on full runs, fixed 2, lost 0, net +2 | | no: notes cost nothing and lost no task; the next change is untested |
 
 ## Levels, by what the machine can do
 
