@@ -86,7 +86,7 @@ Where each model stands (updated after each A/B):
 | Model | Change 1 | Change 2 | Marked |
 |---|---|---|---|
 | Nemotron | notes: 13/34 vs 11/34 on full runs, net +2 (within chance; the partial run's +6 did not hold) | | no: 18 of 21 failures are timeouts, which is harness work |
-| Qwen 4 | notes: net +2 (within chance) | thinking cap: A/B queued | if the cap is also within chance |
+| Qwen 4 | notes: 25/34 vs 25/34 on full runs, net 0 (within chance) | thinking cap: A/B queued | if the cap is also within chance |
 | Muse | notes: net +4 (partial run) | | no, zorp still moves it |
 
 ## Levels, by what the machine can do
