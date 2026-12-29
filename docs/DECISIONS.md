@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-28 | [0176](decisions/0176-inkling-2-mini-reasoning-is-capped-too.md) Inkling 2 Mini's reasoning is capped too |
 | 2026-12-27 | [0175](decisions/0175-qwen-4-reasoning-is-capped-before-it-acts.md) Qwen 4's reasoning is capped before it acts |
 | 2026-12-26 | [0174](decisions/0174-git-push-is-asked-about-and-the-repeat-guard-names-the-call.md) git push is asked about, the repeat guard names the call, and a reply cut inside a backtick goes on |
 | 2026-12-26 | [0173](decisions/0173-nemotron-qwen-and-muse-each-get-notes-on-zorps-prompt.md) Nemotron, Qwen and Muse each get notes on zorp's prompt |

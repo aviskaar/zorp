@@ -47,14 +47,23 @@ your turn.";
 /// How many characters a model may reason in one reply before it has written
 /// any text or started a tool call, or `None` for no limit.
 ///
-/// Only Qwen 4 has one. In its Terminal-Bench runs every long turn that
-/// finished ended in a tool call, and turns up to 50k characters (p99 of 743)
-/// came from tasks that passed, so the bound sits above those. What it stops
-/// is a turn that never finishes: one first turn ran 155k characters and the
-/// task timed out on it. The agent drops the cut reply's text, says to act,
-/// and asks again. See ADR 0175.
+/// Qwen 4: in its Terminal-Bench runs every long turn that finished ended in
+/// a tool call, and turns up to 50k characters (p99 of 743) came from tasks
+/// that passed, so the bound sits above those. What it stops is a turn that
+/// never finishes: one first turn ran 155k characters and the task timed out
+/// on it. Inkling 2 Mini: 10 of its 15 time-outs ended in one reply that ran
+/// for minutes without acting (one finished at 123k characters); its longest
+/// turn in a passing task was 74k, so its bound is 80k. The agent drops the
+/// cut reply's text, says to act, and asks again. See ADR 0175 and 0176.
 pub fn reasoning_cap(model: &str) -> Option<usize> {
-    model.to_lowercase().contains("qwen4").then_some(64_000)
+    let model = model.to_lowercase();
+    if model.contains("qwen4") {
+        Some(64_000)
+    } else if model.contains("inkling") {
+        Some(80_000)
+    } else {
+        None
+    }
 }
 
 /// Extra lines for one model family, added after the default prompt.
@@ -133,6 +142,7 @@ mod tests {
         assert_eq!(model_notes("gpt-4o"), None);
         assert_eq!(model_notes("qwen3-coder:30b"), None);
         assert_eq!(reasoning_cap("qwen4:latest"), Some(64_000));
+        assert_eq!(reasoning_cap("inkling-2-mini-64k:latest"), Some(80_000));
         assert_eq!(
             reasoning_cap("Nemotron-Labs-Cascade-3-30B-A3B-MLX-4bit"),
             None
