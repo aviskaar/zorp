@@ -29,11 +29,11 @@ evidence-backed research agent underneath.
 [![Downloads](https://img.shields.io/github/downloads/aviskaar/zorp/total?style=flat-square)](docs/RELEASING.md#reading-download-counts)
 [![Part of Aviskaar](https://img.shields.io/badge/part%20of-Aviskaar-6f42c1?style=flat-square)](https://github.com/aviskaar)
 
-**[Download for Mac (.dmg)](https://github.com/aviskaar/zorp/releases/download/v0.9.0/Zorp-v0.9.0-universal.dmg)** · [Windows](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-x86_64-pc-windows-msvc.zip) · [Linux x86_64](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux arm64](https://github.com/aviskaar/zorp/releases/download/v0.9.0/zorp-v0.9.0-aarch64-unknown-linux-gnu.tar.gz)
+**[Download for Mac (.dmg)](https://github.com/aviskaar/zorp/releases/download/v0.12.0/Zorp-v0.12.0-universal.dmg)** · [Windows](https://github.com/aviskaar/zorp/releases/download/v0.12.0/zorp-v0.12.0-x86_64-pc-windows-msvc.zip) · [Linux x86_64](https://github.com/aviskaar/zorp/releases/download/v0.12.0/zorp-v0.12.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux arm64](https://github.com/aviskaar/zorp/releases/download/v0.12.0/zorp-v0.12.0-aarch64-unknown-linux-gnu.tar.gz)
 
 The downloads differ. See [what each download includes](https://docs.zorp.dev/reference/capability-matrix.html).
 
-**[zorp.dev](https://zorp.dev)** · [Docs](https://docs.zorp.dev) · [v0.9.0 release notes](https://github.com/aviskaar/zorp/releases/tag/v0.9.0) · [Q&A](https://github.com/aviskaar/zorp/discussions/categories/q-a) · [Contact](../../issues)
+**[zorp.dev](https://zorp.dev)** · [Docs](https://docs.zorp.dev) · [v0.12.0 release notes](https://github.com/aviskaar/zorp/releases/tag/v0.12.0) · [Q&A](https://github.com/aviskaar/zorp/discussions/categories/q-a) · [Contact](../../issues)
 
 </div>
 
@@ -251,7 +251,7 @@ zorp-agent tryout    # can your model drive the agent? Pass rate, speed, hardwar
 prints one block that is safe to paste. See [docs/tryout.md](docs/tryout.md).
 Five local models we have run it on are listed
 [there](docs/tryout.md#models-we-have-run).
-It is in releases after v0.9.0. Until then it needs a source build of `main`.
+It is in v0.10.0 and later.
 
 On Windows the agent runs commands under Git Bash. Set `ZORP_SH` to use a
 different `sh.exe`. The desktop app is Mac only.
