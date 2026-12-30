@@ -51,3 +51,18 @@ codebase whose one denylist is deliberately code, not a model's opinion.
 Also ruled out: persisting the verdict or skipping the check for a tool
 once it has been cleared once. Every call is judged on its own arguments,
 because two calls to the same tool are not the same call.
+
+**Added 2026-12-29:** the reviewer is told what "the project" is. It used
+to be told to answer UNSAFE for a call that reached outside the project
+directory without being told where that was, so it flagged a command that
+listed an installed skill's folder or ran the script that skill ships, and
+a person who had stood approvals down was asked anyway. The instructions
+now name the workspace and the folders of installed skills outside it,
+both found in code (`tool_safety::Scope`), never taken from the call, and
+placed outside the fence. Reading a skill folder and running a script
+already in it is in scope. Changing anything in one is not. The reviewer
+still sees the command and not the script's contents, so a script is
+cleared on where it lives, not on what it does. The pause notice now says
+which of the two happened, "answered UNSAFE" or "gave no clear answer",
+because a model that cannot answer the reviewer looked the same as a risky
+call. Nothing else changed: anything but a clear SAFE still asks a person.
