@@ -56,5 +56,53 @@ private let body = #"""
         model.isVisible = true
         #expect(model.unseen == 0)
     }
+
+    private static let transcript = #"{"messages":[{"role":"user","content":"check CI"},{"role":"assistant","content":"It is green."}]}"#
+
+    @Test func theTabIsAConversationOnceTheThreadHasARow() async {
+        StubProtocol.reset(["POST /api/sessions/assistant/turn": (202, "")])
+        let model = AssistantModel(client: stubClient())
+        #expect(!model.isConversation)
+        await model.thread.send("check CI")
+        #expect(model.isConversation)
+    }
+
+    @Test func reopeningNeverFallsBackToTheGreetingPage() async throws {
+        StubProtocol.reset(["GET /api/sessions/assistant": (200, Self.transcript)])
+        let model = AssistantModel(client: stubClient())
+        await model.reopen()
+        #expect(model.isConversation, "history already there opens as a chat")
+        let before = model.thread
+        // Sample while the reload is in flight, not only after it.
+        let reload = Task { await model.reopen() }
+        while model.thread === before {
+            #expect(model.isConversation)
+            try await Task.sleep(nanoseconds: 200_000)
+        }
+        await reload.value
+        #expect(model.isConversation)
+        model.thread.close()
+    }
+
+    @Test func aMessageSentDuringAReloadKeepsItsThread() async {
+        StubProtocol.reset(["GET /api/sessions/assistant": (200, Self.transcript),
+                            "POST /api/sessions/assistant/turn": (202, "")])
+        let model = AssistantModel(client: stubClient())
+        await model.reopen()
+        let before = model.thread
+        let reload = Task { await model.reopen() }
+        await Task.yield()
+        await before.send("and the docs build?")
+        await reload.value
+        #expect(model.thread === before)
+        #expect(before.items.count == 3)
+        before.close()
+    }
+
+    @Test func thePaneGoesBesideTheChatOnlyWhereBothFit() {
+        #expect(!AssistantMain.paneFits(360), "the page's own minimum")
+        #expect(!AssistantMain.paneFits(820 - 264), "the smallest window with the usual sidebar")
+        #expect(AssistantMain.paneFits(1100 - 264))
+    }
 }
 #endif
