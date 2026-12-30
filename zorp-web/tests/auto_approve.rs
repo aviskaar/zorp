@@ -134,10 +134,10 @@ fn answers(text: &str) -> String {
     format!(r#"{{"choices":[{{"message":{{"content":"{text}"}},"finish_reason":"stop"}}]}}"#)
 }
 
-/// Off unless the browser says otherwise. A session that has never been asked
-/// about this must not come back saying the gate is down.
+/// On unless a person says otherwise. A new session runs tool calls without
+/// asking, each one reviewed first, and the server says so when asked.
 #[tokio::test]
-async fn a_new_session_is_not_auto_approving() {
+async fn a_new_session_starts_auto_approving() {
     let addr = spawn().await;
     let id = new_session(addr).await;
 
@@ -145,8 +145,8 @@ async fn a_new_session_is_not_auto_approving() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap()["auto_approve"],
-        serde_json::Value::Bool(false),
-        "a fresh session started with its approval gate down: {body}"
+        serde_json::Value::Bool(true),
+        "a fresh session did not start in the default mode: {body}"
     );
 }
 
@@ -189,18 +189,18 @@ async fn the_browser_can_turn_it_on_and_back_off() {
 
 /// The mode belongs to one session and does not leak into the next one.
 #[tokio::test]
-async fn one_session_turning_it_on_leaves_every_other_session_asking() {
+async fn one_session_turning_it_off_leaves_every_other_session_alone() {
     let addr = spawn().await;
-    let loud = new_session(addr).await;
-    let quiet = new_session(addr).await;
+    let asking = new_session(addr).await;
+    let other = new_session(addr).await;
 
-    set_auto_approve(addr, &loud, true).await;
+    set_auto_approve(addr, &asking, false).await;
 
-    let (_, body) = read_auto_approve(addr, &quiet).await;
+    let (_, body) = read_auto_approve(addr, &other).await;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap()["auto_approve"],
-        serde_json::Value::Bool(false),
-        "turning it on in one chat turned it on in another: {body}"
+        serde_json::Value::Bool(true),
+        "turning it off in one chat turned it off in another: {body}"
     );
 }
 

@@ -88,6 +88,16 @@ async fn a_message_sent_into_a_running_turn_reaches_that_turn() {
 
     let addr = spawn().await;
     let id = new_session(addr).await;
+    // A new session runs tools without asking. This test needs the turn
+    // parked on an approval, and the reviewer would otherwise take one of
+    // the scripted replies.
+    let (status, body) = call(
+        addr,
+        format!("/api/sessions/{id}/auto-approve"),
+        r#"{"on":false}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "could not turn asking on: {body}");
     let (status, body) = call(
         addr,
         format!("/api/sessions/{id}/turn"),
