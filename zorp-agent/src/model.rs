@@ -13,6 +13,13 @@ pub enum ContentPart {
         /// MIME type, e.g. "image/png".
         mime_type: String,
     },
+    /// A file the person attached, saved in the workspace. `path` is
+    /// relative to the workspace. The model is told it in one line zorp
+    /// writes; [`Message::text`] leaves it out, because that is what the
+    /// person said, and the recall index, titles and memory all read it.
+    File {
+        path: String,
+    },
 }
 
 /// Lazily-populated serialization caches for one message. Messages are
@@ -126,6 +133,41 @@ impl Message {
         }
     }
 
+    /// Workspace paths of the files attached to this message, in order.
+    pub fn attached_paths(&self) -> impl Iterator<Item = &str> {
+        self.content.iter().filter_map(|p| match p {
+            ContentPart::File { path } => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The text a model is sent: [`Message::text`], then one line per
+    /// attached file.
+    pub(crate) fn model_text(&self) -> Cow<'_, str> {
+        let lines: Vec<String> = self.attached_paths().map(attached_line).collect();
+        if lines.is_empty() {
+            return self.text();
+        }
+        Cow::Owned(format!("{}\n\n{}", self.text(), lines.join("\n")))
+    }
+
+    /// This message with its images taken out and a line saying so, for a
+    /// model that refused them.
+    pub(crate) fn without_images(&self) -> Message {
+        if !self.has_images() {
+            return self.clone();
+        }
+        let mut m = self.clone();
+        m.invalidate_body_cache();
+        m.content
+            .retain(|p| !matches!(p, ContentPart::Image { .. }));
+        m.content.push(ContentPart::Text(
+            "\n\n[An image was sent here. This model does not accept images, so it was left out.]"
+                .into(),
+        ));
+        m
+    }
+
     /// Base64 encodings of this message's image parts, in part order. Encoded
     /// once and shared by every provider body builder.
     pub(crate) fn image_b64(&self) -> &[String] {
@@ -156,6 +198,12 @@ impl Message {
             .iter()
             .any(|p| matches!(p, ContentPart::Image { .. }))
     }
+}
+
+/// What the model is told about one attached file. zorp's words, never the
+/// person's and never stored as theirs.
+pub(crate) fn attached_line(path: &str) -> String {
+    format!("[Attached file, saved in the workspace at {path}]")
 }
 
 /// Additive reasoning metadata associated with a transcript message.
@@ -694,6 +742,9 @@ fn build_message_json(m: &Message) -> Value {
             .iter()
             .map(|part| match part {
                 ContentPart::Text(t) => json!({"type": "text", "text": t}),
+                ContentPart::File { path } => {
+                    json!({"type": "text", "text": attached_line(path)})
+                }
                 ContentPart::Image { mime_type, .. } => {
                     let b64 = &encoded[image_idx];
                     image_idx += 1;
@@ -708,7 +759,7 @@ fn build_message_json(m: &Message) -> Value {
             .collect();
         obj.insert("content".into(), Value::Array(blocks));
     } else {
-        let text = m.text();
+        let text = m.model_text();
         let content = if let Some(reasoning) = &m.reasoning_content {
             format!("<think>\n{}\n</think>\n{}", reasoning, text)
         } else {
@@ -2011,6 +2062,33 @@ mod tests {
         };
         assert_eq!(m.text(), "describe this: ");
         assert!(m.has_images());
+    }
+
+    #[test]
+    fn an_attached_file_is_told_to_the_model_and_is_not_the_persons_words() {
+        let file = ContentPart::File {
+            path: "scratch/attachments/a.pdf".into(),
+        };
+        let line = "[Attached file, saved in the workspace at scratch/attachments/a.pdf]";
+        let m = Message::user_multimodal(vec![ContentPart::Text("read".into()), file.clone()]);
+        assert_eq!(m.text(), "read");
+        // No image, so the content stays the plain string every provider takes.
+        assert_eq!(
+            super::message_to_json(&m)["content"],
+            format!("read\n\n{line}")
+        );
+
+        let m = Message::user_multimodal(vec![
+            ContentPart::Text("look".into()),
+            file,
+            ContentPart::Image {
+                data: vec![1],
+                mime_type: "image/png".into(),
+            },
+        ]);
+        let json = super::message_to_json(&m);
+        assert_eq!(json["content"][1]["text"], line);
+        assert_eq!(json["content"][2]["type"], "image_url");
     }
 
     #[test]

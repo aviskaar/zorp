@@ -1,6 +1,7 @@
 use crate::settings;
 use crate::state::AppState;
 use crate::turn;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event as SseEvent, Sse};
@@ -136,7 +137,12 @@ fn api_router(state: AppState) -> Router {
             "/api/sessions/:id/project",
             axum::routing::put(set_session_project),
         )
-        .route("/api/sessions/:id/turn", post(start_turn))
+        .route(
+            "/api/sessions/:id/turn",
+            post(start_turn).layer(axum::extract::DefaultBodyLimit::max(
+                crate::attachments::MAX_BODY_BYTES,
+            )),
+        )
         .route("/api/sessions/:id/stop", post(stop_turn))
         .route("/api/sessions/:id/steer", post(steer_turn))
         .route("/api/sessions/:id/panel", post(start_panel))
@@ -1427,7 +1433,15 @@ fn transcript_with_seqs(messages: &[zorp_agent::Message]) -> (Vec<serde_json::Va
         let seq = seq as i64;
         let text = m.text();
         if !text.trim().is_empty() {
-            out.push(json!({"role": &m.role, "content": text}));
+            let mut entry = json!({"role": &m.role, "content": text});
+            let files: Vec<_> = m
+                .attached_paths()
+                .map(|path| json!({"name": path.rsplit('/').next(), "path": path}))
+                .collect();
+            if !files.is_empty() {
+                entry["attachments"] = json!(files);
+            }
+            out.push(entry);
             seqs.push(seq);
         }
         for call in &m.tool_calls {
@@ -1753,6 +1767,9 @@ struct TurnBody {
     connection: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    /// Files to go with the message. See [`crate::attachments`].
+    #[serde(default)]
+    attachments: Vec<crate::attachments::Upload>,
 }
 
 #[derive(Deserialize)]
@@ -2096,8 +2113,16 @@ async fn investigate_ledger() -> impl IntoResponse {
 async fn start_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<TurnBody>,
+    body: Result<Json<TurnBody>, JsonRejection>,
 ) -> impl IntoResponse {
+    let body = match body {
+        Ok(Json(body)) => body,
+        // The framework's own words for this are "length limit exceeded".
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return (e.status(), crate::attachments::TOO_LARGE).into_response();
+        }
+        Err(e) => return e.into_response(),
+    };
     let Some(session) = session_or_adopt(&state, &id) else {
         return (StatusCode::NOT_FOUND, "no such session").into_response();
     };
@@ -2162,6 +2187,26 @@ async fn start_turn(
             return (StatusCode::BAD_REQUEST, message).into_response();
         }
     };
+    // Last, so a message refused for any other reason writes nothing.
+    if !body.attachments.is_empty() && body.message.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "write a message to go with the files",
+        )
+            .into_response();
+    }
+    let ws = workspace.clone();
+    let uploads = body.attachments;
+    let saved =
+        match tokio::task::spawn_blocking(move || crate::attachments::save(&ws, uploads)).await {
+            Ok(Ok(saved)) => saved,
+            Ok(Err(refusal)) => return refusal.into_response(),
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+    // Saving takes long enough for another tab to have started a turn.
+    if session.lock().unwrap().running {
+        return (StatusCode::CONFLICT, "a turn is already running").into_response();
+    }
     #[cfg(feature = "recall")]
     let recall_indexer = state.recall_indexer.clone();
     #[cfg(not(feature = "recall"))]
@@ -2170,6 +2215,7 @@ async fn start_turn(
         session,
         id,
         body.message,
+        saved.keep(),
         body.memory,
         chosen_skill,
         connection,

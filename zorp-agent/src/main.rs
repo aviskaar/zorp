@@ -3930,7 +3930,7 @@ fn chat(auto_approve: bool, no_verify: bool, overrides: &Overrides) {
                             // Determine if we have content to send
                             let has_content = parts.iter().any(|p| match p {
                                 ContentPart::Text(t) => !t.trim().is_empty(),
-                                ContentPart::Image { .. } => true,
+                                ContentPart::Image { .. } | ContentPart::File { .. } => true,
                             });
 
                             if has_content {

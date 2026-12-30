@@ -4,8 +4,8 @@ use crate::renderer::WebRenderer;
 use crate::state::{SessionState, SettingsHandle};
 use std::sync::{Arc, Mutex};
 use zorp_agent::{
-    cancel_token, plan_seed, Agent, ApprovalMode, ContextBudget, HttpModel, Outcome, SeedPlan,
-    SqliteRecorder, Store, DEFAULT_SYSTEM_PROMPT,
+    cancel_token, plan_seed, Agent, ApprovalMode, ContentPart, ContextBudget, HttpModel, Outcome,
+    SeedPlan, SqliteRecorder, Store, DEFAULT_SYSTEM_PROMPT,
 };
 
 /// The transcript a turn on this session starts from.
@@ -372,6 +372,9 @@ pub fn spawn_turn(
     session: Arc<Mutex<SessionState>>,
     session_id: String,
     message: String,
+    // The files sent with the message, already saved: what goes after its
+    // text.
+    attachments: Vec<ContentPart>,
     use_memory: UseMemory,
     // An installed skill the person chose for this one message, already
     // checked against the registry by the handler. A name, never a body.
@@ -449,6 +452,7 @@ pub fn spawn_turn(
             Ask {
                 session_id: &session_id,
                 message: &message,
+                attachments,
                 recalled,
                 chosen_skill,
                 connection,
@@ -620,6 +624,10 @@ fn recall_into_turn(
 struct Ask<'a> {
     session_id: &'a str,
     message: &'a str,
+    /// The files that came with it. Kept apart from the text, because the
+    /// title, the recall query and `sessions.task` are all made from what
+    /// the person wrote.
+    attachments: Vec<ContentPart>,
     /// Earlier conversations, framed and fenced, or `None` when this turn
     /// did not ask for any.
     recalled: Option<String>,
@@ -740,6 +748,7 @@ fn run_agent(
     let Ask {
         session_id,
         message,
+        attachments,
         recalled,
         chosen_skill,
         connection,
@@ -1061,7 +1070,9 @@ fn run_agent(
         agent = agent.with_recorder(recorder);
     }
 
-    Ok(agent.run(message))
+    let mut parts = vec![ContentPart::Text(message.to_string())];
+    parts.extend(attachments);
+    Ok(agent.run_multimodal(parts))
 }
 
 #[cfg(test)]

@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS message_images (
     mime_type TEXT NOT NULL,
     data BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS message_attachments (
+    session_id TEXT NOT NULL,
+    message_seq INTEGER NOT NULL,
+    part_index INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (session_id, message_seq, part_index)
+);
 CREATE TABLE IF NOT EXISTS compactions (
     session_id TEXT NOT NULL,
     id INTEGER NOT NULL,
@@ -929,6 +936,13 @@ impl Store {
                     (id, seq, idx as i64, &stored_mime, &compressed),
                 )?;
             }
+            if let ContentPart::File { path } = part {
+                tx.execute(
+                    "INSERT INTO message_attachments (session_id, message_seq, part_index, path) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    (id, seq, idx as i64, path),
+                )?;
+            }
         }
         tx.execute(
             "UPDATE sessions SET updated = ?2 WHERE id = ?1",
@@ -1271,6 +1285,10 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM file_changes WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM message_images WHERE session_id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM message_attachments WHERE session_id = ?1",
+            [id],
+        )?;
         tx.execute("DELETE FROM compactions WHERE session_id = ?1", [id])?;
         let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
         tx.commit()?;
@@ -1305,6 +1323,7 @@ impl Store {
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM file_changes", [])?;
         tx.execute("DELETE FROM message_images", [])?;
+        tx.execute("DELETE FROM message_attachments", [])?;
         tx.execute("DELETE FROM compactions", [])?;
         let sessions = tx.execute("DELETE FROM sessions", [])?;
         tx.execute("DELETE FROM projects", [])?;
@@ -1382,6 +1401,12 @@ impl Store {
              SELECT ?2, message_seq, part_index, mime_type, data \
              FROM message_images WHERE session_id = ?1 AND message_seq <= ?3 \
              ORDER BY message_seq ASC, part_index ASC",
+            (from, to, seq),
+        )?;
+        tx.execute(
+            "INSERT INTO message_attachments (session_id, message_seq, part_index, path) \
+             SELECT ?2, message_seq, part_index, path \
+             FROM message_attachments WHERE session_id = ?1 AND message_seq <= ?3",
             (from, to, seq),
         )?;
         // Compactions whose boundary is inside the copied prefix. One past
@@ -1544,6 +1569,10 @@ impl Store {
             "SELECT part_index, mime_type, data FROM message_images \
              WHERE session_id = ?1 AND message_seq = ?2 ORDER BY part_index ASC",
         )?;
+        let mut file_stmt = self.conn.prepare(
+            "SELECT part_index, path FROM message_attachments \
+             WHERE session_id = ?1 AND message_seq = ?2 ORDER BY part_index ASC",
+        )?;
         for (seq, record) in out.iter_mut() {
             let img_rows = img_stmt.query_map(rusqlite::params![id, *seq], |row| {
                 let part_index: i64 = row.get(0)?;
@@ -1551,22 +1580,29 @@ impl Store {
                 let data: Vec<u8> = row.get(2)?;
                 Ok((part_index as usize, mime_type, data))
             })?;
-            let mut images: Vec<(usize, String, Vec<u8>)> = Vec::new();
+            // Everything beside the text, by its place in the message.
+            let mut others: Vec<(usize, ContentPart)> = Vec::new();
             for img in img_rows {
-                images.push(img?);
+                let (idx, mime_type, data) = img?;
+                others.push((idx, ContentPart::Image { data, mime_type }));
             }
-            if !images.is_empty() {
+            let file_rows = file_stmt.query_map(rusqlite::params![id, *seq], |row| {
+                Ok((row.get::<_, i64>(0)? as usize, row.get::<_, String>(1)?))
+            })?;
+            for file in file_rows {
+                let (idx, path) = file?;
+                others.push((idx, ContentPart::File { path }));
+            }
+            if !others.is_empty() {
                 let text = record.message.text().into_owned();
                 let mut parts: Vec<(usize, ContentPart)> = Vec::new();
-                let image_indices: std::collections::HashSet<usize> =
-                    images.iter().map(|(idx, _, _)| *idx).collect();
-                let text_idx = (0..).find(|i| !image_indices.contains(i)).unwrap_or(0);
+                let taken: std::collections::HashSet<usize> =
+                    others.iter().map(|(idx, _)| *idx).collect();
+                let text_idx = (0..).find(|i| !taken.contains(i)).unwrap_or(0);
                 if !text.is_empty() {
                     parts.push((text_idx, ContentPart::Text(text)));
                 }
-                for (idx, mime_type, data) in images {
-                    parts.push((idx, ContentPart::Image { data, mime_type }));
-                }
+                parts.append(&mut others);
                 parts.sort_by_key(|(idx, _)| *idx);
                 record.message.content = parts.into_iter().map(|(_, part)| part).collect();
             }
@@ -2049,6 +2085,9 @@ CREATE TABLE file_changes (
                         data: vec![0xFF, 0xD8, 0xFF, 0xE0],
                         mime_type: "image/jpeg".into(),
                     },
+                    ContentPart::File {
+                        path: "scratch/attachments/a.jpg".into(),
+                    },
                 ]),
             )
             .unwrap();
@@ -2083,6 +2122,10 @@ CREATE TABLE file_changes (
         let roles: Vec<&str> = copied.iter().map(|r| r.message.role.as_str()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "tool", "assistant"]);
         assert!(copied[1].message.has_images());
+        assert_eq!(
+            copied[1].message.attached_paths().collect::<Vec<_>>(),
+            ["scratch/attachments/a.jpg"]
+        );
         assert_eq!(copied[2].message.tool_calls[0].name, "read_file");
         assert_eq!(copied[4].message.text(), "First answer.");
         let seqs: Vec<i64> = store
@@ -2476,6 +2519,45 @@ CREATE TABLE file_changes (
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].message.text(), "describe this");
         assert!(loaded[0].message.has_images());
+    }
+
+    /// The path is kept beside the message, never in the words the person is
+    /// recorded as having said: recall and memory quote those.
+    #[test]
+    fn an_attached_file_round_trips_and_stays_out_of_the_stored_words() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.create_session("s1", "t", "/r", "m").unwrap();
+        let msg = Message::user_multimodal(vec![
+            ContentPart::Text("read this".into()),
+            ContentPart::File {
+                path: "scratch/attachments/a.pdf".into(),
+            },
+            ContentPart::File {
+                path: "scratch/attachments/b.jpg".into(),
+            },
+            ContentPart::Image {
+                data: vec![0xFF, 0xD8, 0xFF, 0xE0],
+                mime_type: "image/jpeg".into(),
+            },
+        ]);
+        store.record_message("s1", 0, &msg).unwrap();
+
+        let words: String = store
+            .conn
+            .query_row("SELECT content FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(words, "read this");
+        assert_eq!(
+            store.load_message_records("s1").unwrap()[0].message.content,
+            msg.content
+        );
+
+        store.delete_session("s1").unwrap();
+        let left: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM message_attachments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

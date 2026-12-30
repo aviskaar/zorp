@@ -45,6 +45,8 @@ export function renderQueue(
   // Which entries have been sent into the running turn and are waiting for
   // it to take them. Marked, and no longer removable: the server has them.
   sent: readonly boolean[] = [],
+  // How many files go with each entry.
+  files: readonly number[] = [],
 ): void {
   view.list.replaceChildren();
   view.container.hidden = messages.length === 0;
@@ -58,6 +60,12 @@ export function renderQueue(
     span.className = "message-queue-text";
     span.textContent = text;
 
+    const count = files[index] ?? 0;
+    const note = doc.createElement("span");
+    note.className = "message-queue-files";
+    note.textContent = count === 1 ? "1 file" : `${count} files`;
+    note.hidden = count === 0;
+
     const remove = doc.createElement("button");
     remove.type = "button";
     remove.className = "message-queue-remove";
@@ -66,7 +74,7 @@ export function renderQueue(
     remove.disabled = sent[index] === true;
     remove.addEventListener("click", () => onRemove(index));
 
-    item.append(span, remove);
+    item.append(span, note, remove);
     view.list.append(item);
   });
 }

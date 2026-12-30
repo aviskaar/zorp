@@ -11,6 +11,7 @@
 // is a rule about the artifact pane rather than about HTTP. `artifact-view`
 // imports nothing, so this cannot become a cycle.
 import { textUrl } from "./artifact-view.ts";
+import type { UploadFile } from "./attachments.ts";
 import {
   readVoiceWaitStream,
   voiceWaitRequest,
@@ -73,7 +74,12 @@ export interface ProjectSummary {
 
 /** One persisted turn in a session transcript. */
 export type Message =
-  | { role: "user" | "assistant"; content: string }
+  | {
+      role: "user" | "assistant";
+      content: string;
+      /** The files a user message carried. A name is untrusted text. */
+      attachments?: { name: string; path: string }[];
+    }
   /**
    * A stored tool call, drawn as an activity line exactly as the live `tool`
    * event is. `name` is the form the live event carries, `run_command(ls)`,
@@ -1388,6 +1394,8 @@ export async function branchSession(id: string, answer: number): Promise<string>
  * per session, because a recall spends context and puts text from old
  * conversations, tool results and fetched pages included, in front of the
  * model. That is a thing to choose each time, not a mode to leave on.
+ *
+ * `attachments` are saved in the workspace by the server, which picks where.
  */
 export async function sendTurn(
   id: string,
@@ -1395,6 +1403,7 @@ export async function sendTurn(
   memory = false,
   skill?: string,
   connection?: { connection: string; model: string },
+  attachments: UploadFile[] = [],
 ): Promise<void> {
   try {
     // `skill` is a name the server checks against the installed listing; it
@@ -1407,7 +1416,11 @@ export async function sendTurn(
       skill?: string;
       connection?: string;
       model?: string;
+      attachments?: UploadFile[];
     } = { message, memory };
+    if (attachments.length > 0) {
+      body.attachments = attachments;
+    }
     if (skill) {
       body.skill = skill;
     }

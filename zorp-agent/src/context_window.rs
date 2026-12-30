@@ -159,15 +159,24 @@ fn json_len(v: &Value) -> u64 {
 
 /// A crude token estimate for one message. Bytes over four, plus framing.
 pub fn estimate_message_tokens(m: &Message) -> u64 {
-    let mut bytes = m.text().len() as u64;
+    let mut bytes = m.model_text().len() as u64;
     for call in &m.tool_calls {
         bytes += call.name.len() as u64 + json_len(&call.arguments);
     }
     if let Some(id) = &m.tool_call_id {
         bytes += id.len() as u64;
     }
-    bytes / BYTES_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS
+    let images = m
+        .content
+        .iter()
+        .filter(|p| matches!(p, ContentPart::Image { .. }))
+        .count() as u64;
+    bytes / BYTES_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS + images * TOKENS_PER_IMAGE
 }
+
+/// What one image costs, roughly. Providers charge by pixels and each its
+/// own way; about 1,600 is the usual ceiling for one image.
+const TOKENS_PER_IMAGE: u64 = 1_600;
 
 /// A crude token estimate for a transcript. Never shown without saying it is
 /// an estimate.

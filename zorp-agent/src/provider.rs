@@ -135,6 +135,9 @@ fn build_anthropic_message_json(m: &crate::model::Message) -> Value {
                     .iter()
                     .map(|part| match part {
                         ContentPart::Text(t) => json!({"type": "text", "text": t}),
+                        ContentPart::File { path } => {
+                            json!({"type": "text", "text": crate::model::attached_line(path)})
+                        }
                         ContentPart::Image { mime_type, .. } => {
                             let b64 = &encoded[image_idx];
                             image_idx += 1;
@@ -151,7 +154,7 @@ fn build_anthropic_message_json(m: &crate::model::Message) -> Value {
                     .collect();
                 json!({"role": m.role, "content": blocks})
             } else {
-                json!({"role": m.role, "content": m.text()})
+                json!({"role": m.role, "content": m.model_text()})
             }
         }
     }
