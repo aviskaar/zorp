@@ -612,6 +612,11 @@ public final class SessionViewModel {
         return nil
     }
 
+    /// The newest message a person sent here.
+    var lastUserItem: UUID? {
+        items.last { if case .user = $0.kind { true } else { false } }?.id
+    }
+
     public var contextFraction: Double? {
         guard let limit = limitTokens, limit > 0 else { return nil }
         return min(1, Double(usedTokens) / Double(limit))

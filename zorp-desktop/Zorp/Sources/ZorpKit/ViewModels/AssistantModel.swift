@@ -71,12 +71,26 @@ public final class AssistantModel {
         }
     }
 
+    /// Whether the tab reads as a chat, with the tasks and jobs beside it,
+    /// rather than the greeting page: the thread has something to show.
+    public var isConversation: Bool { !thread.items.isEmpty }
+
+    /// Load the thread again and swap it in once it has its rows, so the tab
+    /// never falls back to the greeting page in between.
     func reopen() async {
-        thread.close()
+        let old = thread
+        let asked = old.lastUserItem
         let vm = SessionViewModel(client: client, sessionId: Self.sessionId, title: "Assistant")
         vm.host = host
-        thread = vm
         await vm.open()
+        // A message sent or queued while this loaded belongs to the thread
+        // it was typed into.
+        guard old.lastUserItem == asked, old.queue.isEmpty else {
+            vm.close()
+            return
+        }
+        old.close()
+        thread = vm
     }
 
     func handlePings(_ pings: [AssistantPing]) {

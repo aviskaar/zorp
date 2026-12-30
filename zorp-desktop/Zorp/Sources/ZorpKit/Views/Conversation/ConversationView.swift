@@ -22,52 +22,8 @@ public struct ConversationView: View {
             if session.items.isEmpty {
                 EmptyConversationView(app: app)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        let rows = TimelineItem.rows(session.items)
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                                let user = Self.isUser(row)
-                                // A turn opens at a person's message or at the model's
-                                // first row after one; it carries the avatar.
-                                let opensTurn = index == 0 || user || Self.isUser(rows[index - 1])
-                                Group {
-                                    if user {
-                                        rowView(row)
-                                    } else {
-                                        HStack(alignment: .top, spacing: 12) {
-                                            if opensTurn {
-                                                ZorpAvatar()
-                                            } else {
-                                                Color.clear.frame(width: 28, height: 1)
-                                            }
-                                            rowView(row)
-                                        }
-                                    }
-                                }
-                                .padding(.top, index == 0 ? 0 : opensTurn ? 22 : 10)
-                            }
-                            if session.isThinking {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Thinking…").font(.zorp(13)).foregroundStyle(theme.muted)
-                                }
-                                .padding(.leading, 40)
-                                .padding(.top, 10)
-                                .id("thinking")
-                            }
-                            Color.clear.frame(height: 1).id("bottom")
-                        }
-                        .padding(.horizontal, 32)
-                        .padding(.top, 32)
-                        .padding(.bottom, 16)
-                        .frame(maxWidth: 784)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .onChange(of: session.items) {
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
-                    }
-                    .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+                TranscriptView(session: session) { ordinal in
+                    Task { await app.branch(from: session, at: ordinal) }
                 }
             }
             ComposerView(app: app, session: session)
@@ -83,6 +39,83 @@ public struct ConversationView: View {
             return .systemAction
         })
     }
+}
+
+/// A conversation's rows, newest at the bottom, kept in view as they
+/// arrive. Chat and the Assistant both draw their thread with it.
+struct TranscriptView: View {
+    var session: SessionViewModel
+    /// Draw only this many of the newest rows until the person asks for
+    /// the rest. Nil draws them all.
+    var recent: Int?
+    let onBranch: (Int) -> Void
+    @State private var showsEarlier = false
+    @Environment(\.zorpTheme) private var theme
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                let all = TimelineItem.rows(session.items)
+                let rows = showsEarlier ? all : Array(all.suffix(recent ?? all.count))
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if rows.count < all.count {
+                        Button {
+                            let first = rows.first?.id
+                            showsEarlier = true
+                            // Keep the reader's place: the earlier rows go in above it.
+                            DispatchQueue.main.async { proxy.scrollTo(first, anchor: .top) }
+                        } label: {
+                            Text("Show \(all.count - rows.count) earlier").font(.zorp(12)).underline()
+                                .foregroundStyle(theme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 16)
+                    }
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        let user = Self.isUser(row)
+                        // A turn opens at a person's message or at the model's
+                        // first row after one; it carries the avatar.
+                        let opensTurn = index == 0 || user || Self.isUser(rows[index - 1])
+                        Group {
+                            if user {
+                                rowView(row)
+                            } else {
+                                HStack(alignment: .top, spacing: 12) {
+                                    if opensTurn {
+                                        ZorpAvatar()
+                                    } else {
+                                        Color.clear.frame(width: 28, height: 1)
+                                    }
+                                    rowView(row)
+                                }
+                            }
+                        }
+                        .padding(.top, index == 0 ? 0 : opensTurn ? 22 : 10)
+                    }
+                    if session.isThinking {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Thinking…").font(.zorp(13)).foregroundStyle(theme.muted)
+                        }
+                        .padding(.leading, 40)
+                        .padding(.top, 10)
+                        .id("thinking")
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.horizontal, 32)
+                .padding(.top, 32)
+                .padding(.bottom, 16)
+                .frame(maxWidth: 784)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: session.items) {
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+    }
 
     private static func isUser(_ row: TimelineRowModel) -> Bool {
         if case .single(let item) = row, case .user = item.kind { return true }
@@ -93,10 +126,8 @@ public struct ConversationView: View {
     private func rowView(_ row: TimelineRowModel) -> some View {
         switch row {
         case .single(let item):
-            TimelineRow(item: item, session: session) { ordinal in
-                Task { await app.branch(from: session, at: ordinal) }
-            }
-            .id(item.id)
+            TimelineRow(item: item, session: session, onBranch: onBranch)
+                .id(item.id)
         case .activity(let lines):
             ActivityGroupRow(lines: lines, session: session)
                 .id(row.id)
