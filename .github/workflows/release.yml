@@ -278,6 +278,19 @@ jobs:
             For macOS users, a standalone native desktop app (`Zorp.dmg`) is
             also attached to this release.
 
+            ### New in v0.13.0
+
+            - **A running summary of the Assistant thread**: the side pane
+              in the Mac app's Assistant tab now has a Summary card above
+              Tasks. After a turn, once about 500 tokens of new conversation
+              have built up, one model call folds the summary so far and the
+              new messages into an updated one. It reads only what you and
+              the assistant said, never tool calls or results. It uses the
+              thread's own model, so expect about one extra model call per
+              turn, and there is no switch to turn it off yet. A summary
+              that fails keeps the old one and never delays a reply
+              (ADR 0178).
+
             ### New in v0.12.0
 
             - **Attach files to a message**: the plus button in the composer
