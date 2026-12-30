@@ -278,6 +278,23 @@ jobs:
             For macOS users, a standalone native desktop app (`Zorp.dmg`) is
             also attached to this release.
 
+            ### New in v0.12.0
+
+            - **Attach files to a message**: the plus button in the composer
+              now attaches files, in the browser and the Mac app. Pick them,
+              drop them on the composer, or paste an image. Up to 10 files,
+              20 MB each and 50 MB together. They are saved under
+              `scratch/attachments` in your workspace, the model is told
+              where they are, and an image is also sent to the model as an
+              image. A model that refuses images gets the message once more
+              without them, and the chat says so. A message still needs
+              some text (ADR 0177).
+            - **Investigator and Review panel moved**: the two runs the plus
+              button used to hold are now under "Runs you start", in the
+              Agents pane in the browser and the agent menu in the Mac app.
+              They are still started only by you. In the Mac app the memory
+              switch is a button beside the plus.
+
             ### New in v0.11.0
 
             - **Assistant tab, laid out as a conversation**: in the Mac app
