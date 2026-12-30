@@ -13,7 +13,7 @@ use crate::state::SettingsHandle;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use zorp_agent::title::{enabled, title_session_in};
-use zorp_agent::{HttpModel, Model, Store};
+use zorp_agent::{HttpModel, Message, Model, Store};
 
 pub use zorp_agent::title::{clamp, prompt, scrub, ENABLED_ENV, MAX_CHARS, MAX_WORDS};
 
@@ -22,16 +22,17 @@ pub use zorp_agent::title::{clamp, prompt, scrub, ENABLED_ENV, MAX_CHARS, MAX_WO
 /// a dozen tokens and the clamp catches anything longer.
 const MAX_TOKENS: u32 = 64;
 
-/// Ask the model, once, and hand back exactly what it said.
+/// Ask the conversation's model, once, and hand back exactly what it said.
+/// The Assistant's running summary asks through here too.
 ///
 /// The clamp is deliberately not applied here. It belongs next to the
 /// write, in `title_session_in`, so that nothing can ever reach the column
 /// without going through it.
-fn ask(
+pub(crate) fn ask(
     settings: &SettingsHandle,
     session_id: &str,
-    question: &str,
-    answer: &str,
+    messages: &[Message],
+    max_tokens: u32,
 ) -> Option<String> {
     // The conversation's own connection: a conversation kept on a local
     // model is not sent to the default endpoint just to be named.
@@ -48,10 +49,10 @@ fn ask(
         api_key: resolved.api_key,
         model: resolved.model,
         provider: resolved.provider,
-        max_tokens: resolved.provider.anthropic_cap(MAX_TOKENS),
+        max_tokens: resolved.provider.anthropic_cap(max_tokens),
     }
     .with_default_reasoning_mode(None);
-    let reply = model.complete(&prompt(question, answer), &[]).ok()?;
+    let reply = model.complete(messages, &[]).ok()?;
     Some(reply.content)
 }
 
@@ -65,7 +66,7 @@ fn ask(
 fn title_session(session_id: &str, settings: &SettingsHandle) -> Option<String> {
     let store = Store::open_default().ok()?;
     title_session_in(&store, session_id, |question, answer| {
-        ask(settings, session_id, question, answer)
+        ask(settings, session_id, &prompt(question, answer), MAX_TOKENS)
     })
 }
 

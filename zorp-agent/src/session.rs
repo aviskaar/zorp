@@ -537,6 +537,12 @@ fn migrate_session_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
         // removed there resolves at turn time, not here.
         ("connection", "TEXT"),
         ("connection_model", "TEXT"),
+        // The Assistant thread's running summary and the seq of the last
+        // message it covers. Display only, like `display_title`, and kept
+        // out of `messages` for the same reason. A branch does not copy
+        // them, because a branch stops at an earlier message.
+        ("summary", "TEXT"),
+        ("summary_seq", "INTEGER"),
     ];
 
     for (column, sql_type) in COLUMNS {
@@ -675,6 +681,37 @@ impl Store {
             Some(row) => Ok(row.get(0)?),
             None => Ok(None),
         }
+    }
+
+    /// The running summary and the seq of the last message it covers, or
+    /// `None` when there is no summary or no such session.
+    pub fn session_summary(&self, id: &str) -> Result<Option<(String, i64)>, BoxErr> {
+        let mut stmt = self.conn.prepare(
+            "SELECT summary, summary_seq FROM sessions WHERE id = ?1 AND summary IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some((row.get(0)?, row.get(1)?))),
+            None => Ok(None),
+        }
+    }
+
+    /// Replace the summary that covered up to `replaces`. Returns false, and
+    /// writes nothing, when another refresh got there first. `updated` is
+    /// left alone, as it is for a title.
+    pub fn set_session_summary(
+        &self,
+        id: &str,
+        summary: &str,
+        through: i64,
+        replaces: Option<i64>,
+    ) -> Result<bool, BoxErr> {
+        let changed = self.conn.execute(
+            "UPDATE sessions SET summary = ?2, summary_seq = ?3 \
+             WHERE id = ?1 AND summary_seq IS ?4",
+            (id, summary, through, replaces),
+        )?;
+        Ok(changed == 1)
     }
 
     pub fn set_status(&self, id: &str, status: &str) -> Result<(), BoxErr> {

@@ -261,7 +261,7 @@ fn render(message: &Message) -> String {
 
 /// The older transcript, fenced, oldest first, cut from the oldest end if
 /// it does not fit.
-fn fenced_transcript(older: &[Message], nonce: &str) -> String {
+pub(crate) fn fenced_transcript(older: &[Message], nonce: &str) -> String {
     let mut rendered: Vec<String> = Vec::with_capacity(older.len());
     for message in older {
         let body = render(message);
@@ -348,6 +348,18 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
+/// Control characters go, except the newlines and tabs that make a summary
+/// readable, and the bidirectional overrides go with them: this text is
+/// drawn next to the conversation, and an override in it reorders
+/// everything after it.
+pub(crate) fn clean(raw: &str) -> String {
+    let kept: String = raw
+        .chars()
+        .filter(|&c| !is_invisible(c) && (!c.is_control() || c == '\n' || c == '\t'))
+        .collect();
+    kept.trim().to_string()
+}
+
 /// Turn whatever the model said into a summary, or decide it did not write
 /// one.
 ///
@@ -355,22 +367,10 @@ fn is_invisible(c: char) -> bool {
 /// stage one's drop and says so. Nothing here trusts the prompt to have
 /// been followed.
 ///
-/// Control characters go, except the newlines and tabs that make the
-/// sections readable, and the bidirectional overrides go with them: this
-/// text is drawn in a browser next to the conversation, and an override in
-/// it reorders everything after it.
+/// The text goes through `clean` first.
 pub fn clamp(raw: &str) -> Option<String> {
-    let mut cleaned = String::with_capacity(raw.len());
-    for c in raw.chars() {
-        if is_invisible(c) {
-            continue;
-        }
-        if c.is_control() && c != '\n' && c != '\t' {
-            continue;
-        }
-        cleaned.push(c);
-    }
-    let cleaned = cleaned.trim();
+    let cleaned = clean(raw);
+    let cleaned = cleaned.as_str();
     if cleaned.is_empty() {
         return None;
     }
