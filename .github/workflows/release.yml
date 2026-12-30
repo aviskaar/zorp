@@ -284,16 +284,17 @@ jobs:
               the empty Assistant still opens on its composer. Once you send
               a message the composer moves to the bottom, the one long chat
               fills the left, and Tasks, Scheduled and Recent move to a side
-              pane you can fold away. A long thread shows its most recent
-              messages first, with a control to show earlier ones.
+              pane you can fold away. A long thread shows its latest 60
+              rows, with a link above them to show the earlier ones.
             - **Auto mode, on by default**: a new conversation in the browser
               and the Mac app now runs tool calls without asking, after the
               safety check reads each one. A call the check does not clear
               still asks you, and the denylist still runs first. Switch a
               conversation to asking with the shield pill in the browser or
               the composer menu in the Mac app. The choice is per
-              conversation and is not saved. The terminal is unchanged
-              (ADR 0047).
+              conversation and is not saved. A job the Assistant wants to
+              schedule always asks you, in Auto mode too. The terminal is
+              unchanged (ADR 0047).
 
             ### New in v0.10.0
 
