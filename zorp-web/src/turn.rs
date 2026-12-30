@@ -419,7 +419,8 @@ pub fn spawn_turn(
     }
     let approver = Arc::new(
         WebApprover::new(tx.clone(), Arc::clone(&seq), auto_approve, settings.clone())
-            .for_session(&session_id),
+            .for_session(&session_id)
+            .with_scope(crate::tool_safety::Scope::for_workspace(&workspace)),
     );
     session.lock().unwrap().approver = Some(Arc::clone(&approver));
 

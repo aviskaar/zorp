@@ -156,6 +156,9 @@ pub struct WebApprover {
     /// The conversation this approver gates, so the safety check asks the
     /// model that conversation runs on and sends the call nowhere else.
     session_id: Option<String>,
+    /// Where the turn works, told to the reviewer so "outside the project"
+    /// means something. Found in code, never taken from a call.
+    scope: tool_safety::Scope,
     /// Test-only seam so the safety verdict can be fixed without a socket.
     /// `None` means the real `tool_safety::check`.
     #[cfg(test)]
@@ -177,6 +180,7 @@ impl WebApprover {
             auto_approve,
             settings,
             session_id: None,
+            scope: tool_safety::Scope::default(),
             #[cfg(test)]
             checker: None,
         }
@@ -184,6 +188,11 @@ impl WebApprover {
 
     pub fn for_session(mut self, session_id: &str) -> Self {
         self.session_id = Some(session_id.to_string());
+        self
+    }
+
+    pub fn with_scope(mut self, scope: tool_safety::Scope) -> Self {
+        self.scope = scope;
         self
     }
 
@@ -205,7 +214,13 @@ impl WebApprover {
         if let Some(checker) = &self.checker {
             return checker(tool, arguments);
         }
-        tool_safety::check(&self.settings, self.session_id.as_deref(), tool, arguments)
+        tool_safety::check(
+            &self.settings,
+            self.session_id.as_deref(),
+            tool,
+            arguments,
+            &self.scope,
+        )
     }
 
     /// Resolve whatever the agent is currently waiting on. Returns false when
@@ -245,12 +260,21 @@ impl WebApprover {
     /// the call, because the normal ask flow that follows has its own
     /// dead-stream handling and this is only ever the reason, not the
     /// decision.
-    fn record_flagged(&self, tool: &str) {
+    ///
+    /// The two reasons read differently on purpose. "Answered UNSAFE" is the
+    /// reviewer doing its job. "Gave no clear answer" is a model that could
+    /// not be reached or did not reply with one word, and a person who sees
+    /// it on every call has a model that cannot review, not a risky run.
+    fn record_flagged(&self, tool: &str, verdict: Verdict) {
+        let why = match verdict {
+            Verdict::Unsafe => "the safety check answered UNSAFE",
+            _ => "the safety check gave no clear answer",
+        };
         let event = Event {
             seq: self.next_seq(),
             kind: EventKind::Notice {
                 text: format!(
-                    "auto-approve paused for {}: the safety check did not clear it, asking you",
+                    "auto-approve paused for {}: {why}, asking you",
                     tool_label(tool)
                 ),
             },
@@ -270,7 +294,8 @@ impl Approver for WebApprover {
     fn confirm(&self, call: &ToolCall) -> bool {
         if self.auto_approve.load(Ordering::SeqCst) {
             let arguments = call.arguments.to_string();
-            if self.safety_check(&call.name, &arguments) == Verdict::Safe {
+            let verdict = self.safety_check(&call.name, &arguments);
+            if verdict == Verdict::Safe {
                 return self.record_auto_approval(&call.name);
             }
             // Not a clear SAFE: fall through and ask a human, exactly as if
@@ -278,7 +303,7 @@ impl Approver for WebApprover {
             // already ran in `Policy::decide`; this is the second pair of
             // eyes on what it let through, not a second denylist, so it
             // never refuses on its own.
-            self.record_flagged(&call.name);
+            self.record_flagged(&call.name, verdict);
         }
 
         self.gate.arm();
@@ -535,7 +560,7 @@ mod tests {
         let notice = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         match notice.kind {
             EventKind::Notice { text } => assert!(
-                text.contains("write_file") && text.contains("safety check"),
+                text.contains("write_file") && text.contains("answered UNSAFE"),
                 "{text}"
             ),
             other => panic!("expected the flagged notice first: {other:?}"),
