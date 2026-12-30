@@ -75,11 +75,12 @@ private let body = #"""
         let before = model.thread
         // Sample while the reload is in flight, not only after it.
         let reload = Task { await model.reopen() }
-        while model.thread === before {
+        for _ in 0..<5_000 where model.thread === before {
             #expect(model.isConversation)
             try await Task.sleep(nanoseconds: 200_000)
         }
         await reload.value
+        #expect(model.thread !== before, "the reloaded thread was swapped in")
         #expect(model.isConversation)
         model.thread.close()
     }
