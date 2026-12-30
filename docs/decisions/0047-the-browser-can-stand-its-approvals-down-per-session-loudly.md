@@ -67,3 +67,6 @@ The terminal is unchanged, because it has no reviewer: `--yes` and
 `/approve` stay opt in. A test that scripts a model's replies and wants
 a turn parked on an approval has to turn the mode off first, since the
 reviewer is a model call and would take one of the scripted replies.
+One tool is outside the standing yes whatever the mode: `schedule`. A job
+is a model run later with nobody watching, so a person approves each
+one, and the reviewer's SAFE is not that person.
