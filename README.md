@@ -204,7 +204,7 @@ Pick one. Each takes under two minutes.
 
 | I want | Do this |
 |---|---|
-| The Mac app | Download the [`.dmg`](https://github.com/aviskaar/zorp/releases/latest), drag `Zorp.app` to `/Applications`. |
+| The Mac app | `curl -fsSL https://raw.githubusercontent.com/aviskaar/zorp/main/install-app.sh \| bash`, which opens with no Gatekeeper prompt. Or download the [`.dmg`](https://github.com/aviskaar/zorp/releases/latest) and drag `Zorp.app` to `/Applications`. |
 | The CLI (macOS, Linux) | `curl -fsSL https://raw.githubusercontent.com/aviskaar/zorp/main/install.sh \| bash` |
 | Windows | Unzip the [release](https://github.com/aviskaar/zorp/releases/latest), put the folder on `PATH`. Needs [Git for Windows](https://git-scm.com/download/win). |
 | Docker | `ZORP_WEB_TOKEN=$(openssl rand -hex 16) docker compose up --build` |
