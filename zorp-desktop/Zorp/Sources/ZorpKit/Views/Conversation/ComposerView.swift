@@ -270,14 +270,14 @@ struct ComposerView: View {
                     Task { await session.setAutoApprove(true) }
                 } label: {
                     if session.autoApprove {
-                        Label("Allow tool calls without asking", systemImage: "checkmark")
+                        Label("Auto mode: run tool calls after a safety check", systemImage: "checkmark")
                     } else {
-                        Text("Allow tool calls without asking")
+                        Text("Auto mode: run tool calls after a safety check")
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(session.autoApprove ? "Allow without asking" : "Ask before edits")
+                    Text(session.autoApprove ? "Auto mode" : "Ask before edits")
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
                 .zorpPill()

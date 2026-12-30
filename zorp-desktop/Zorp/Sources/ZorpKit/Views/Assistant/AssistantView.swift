@@ -203,10 +203,10 @@ struct AssistantMain: View {
     private var approvals: some View {
         Toggle(isOn: Binding(get: { thread.autoApprove },
                              set: { on in Task { await thread.setAutoApprove(on) } })) {
-            Text("Tool calls run without asking").foregroundStyle(theme.warning)
+            Text("Auto mode: tool calls run after a safety check").foregroundStyle(theme.warning)
         }
         .toggleStyle(.checkbox)
-        .help("Stands approvals down for the Assistant thread. Untick to be asked again.")
+        .help("Auto mode is on for the Assistant thread. Untick to be asked before each tool call.")
     }
 
     @ViewBuilder private var notices: some View {

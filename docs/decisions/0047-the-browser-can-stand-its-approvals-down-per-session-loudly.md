@@ -52,3 +52,18 @@ this chat" button on a card does both steps in the open, mode first.
 **Superseded by:** 2026-08-31, "auto-approve loses the banner, gains a
 reviewer," for the "what it costs" paragraph only. The banner is gone;
 the pill and the transcript line stay.
+
+**Amended 2026-12-29:** a new session now starts with the standing yes
+on, and the control is called Auto mode. The owner asked for it: with
+the reviewer from 2026-08-31 in front of every call, being asked about
+each tool had become the thing people turned off first. What "off for
+every new session" protected is now carried by the reviewer, the
+denylist that still runs before it, the toolbar pill that still says the
+gate is down, and the transcript line every cleared call still leaves.
+It is still per session and still never written to disk: there is no
+config key, a person who turns it off has turned it off for that
+conversation, and a restart puts every conversation back to the default.
+The terminal is unchanged, because it has no reviewer: `--yes` and
+`/approve` stay opt in. A test that scripts a model's replies and wants
+a turn parked on an approval has to turn the mode off first, since the
+reviewer is a model call and would take one of the scripted replies.
