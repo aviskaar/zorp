@@ -178,9 +178,12 @@ resulting artifact, deliver it in the right form.
   --features ensemble` whenever any of it changes. See
   `docs/superpowers/specs/2026-09-05-ensemble-dag-design.md` and
   `docs/DECISIONS.md` (2026-09-05) before changing any of it.
-- The bolt in the composer (once "Zorp mode") is `investigate` attempts
-  from the browser, the write-up they produce, and a read of what landed
-  in the aryabhatta ledger. It is not a fifth capability and there is no
+- The bolt (once "Zorp mode") is `investigate` attempts from the browser or
+  the Mac app, the write-up they produce, and a read of what landed in the
+  aryabhatta ledger. Its control is "Investigator" in the agents pane, or in
+  the Mac app's agent menu, under "Runs you start", with the review panel
+  beside it. Neither is an agent: a flavor picks what a conversation runs
+  under, and these are runs a person starts (ADR 0177). It is not a fifth capability and there is no
   aryabhatta engine behind it; `investigate` is the only thing that
   writes to the record. One press runs `ZORP_BOLT_ATTEMPTS` attempts,
   three by default and capped at ten, truncating the transcript back to
@@ -767,6 +770,20 @@ resulting artifact, deliver it in the right form.
   and no tool reaches it. The Mac app and the terminal do not send steers
   yet. Run `cargo test -p zorp-web --test steer` and the `web/` commands
   whenever it changes. See `docs/DECISIONS.md` (2026-12-23).
+- Attachments (`zorp-web/src/attachments.rs`, ADR 0177) are files a person
+  sends with a message. The turn body's `attachments` carries `{name, data}`
+  in base64, up to 10 files, 20 MB each and 50 MB together, and the server
+  saves them under `<workspace>/scratch/attachments`. The client never names
+  a path. Each file is a `ContentPart::File` in the message, stored in
+  `message_attachments`; the line that tells the model its path is made when
+  a request is built, so `messages.content` and `sessions.task` stay the
+  person's words and recall never quotes a sentence zorp wrote. An image,
+  sniffed from its bytes, is also an image part
+  (`zorp-agent/src/image_input.rs`). A provider that refuses images is asked
+  once more without them, in the terminal too. An attachment grants no tool
+  and loosens no approval, and no tool attaches one. Run `cargo test -p
+  zorp-web attachments`, the `web/` commands and `swift test` whenever it
+  changes.
 - Branching (`POST /api/sessions/:id/branch`, `Store::branch_session`)
   copies a chat's stored messages up to and including its Nth answer into
   a new session, named by ordinal because the browser counts answers as

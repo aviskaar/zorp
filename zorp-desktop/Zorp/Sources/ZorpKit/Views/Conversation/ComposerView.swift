@@ -17,6 +17,11 @@ struct ComposerView: View {
     @State private var voice = VoiceRecorder()
     @State private var showPanel = false
     @State private var showInvestigate = false
+    @State private var showFiles = false
+    /// Why a file was left out, until the next one is chosen.
+    @State private var refusal: String?
+    @State private var dropping = false
+    @State private var paste = PasteWatcher()
     @FocusState private var focused: Bool
     @Environment(\.zorpTheme) private var theme
 
@@ -25,6 +30,10 @@ struct ComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !session.queue.isEmpty { queueList }
+            if !session.attachments.isEmpty { AttachmentChips(attachments: $session.attachments) }
+            if let refusal {
+                Text(verbatim: refusal).font(.caption).foregroundStyle(theme.danger)
+            }
             voiceStatus
             switch style {
             case .chat: chatBox
@@ -35,7 +44,38 @@ struct ComposerView: View {
         .padding(.bottom, style == .chat ? 24 : 0)
         .frame(maxWidth: style == .chat ? 784 : .infinity)
         .frame(maxWidth: .infinity)
-        .onAppear { focused = true }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(theme.primary, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            attach(urls)
+            return true
+        } isTargeted: { dropping = $0 }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): attach(urls)
+            case .failure(let error): refusal = error.localizedDescription
+            }
+        }
+        .onAppear {
+            focused = true
+            paste.start { board in
+                guard focused else { return false }
+                let files = board.fileURLs
+                if !files.isEmpty {
+                    attach(files)
+                    return true
+                }
+                guard let picture = board.pictureOnly else { return false }
+                refusal = session.attachments.attach(PendingAttachment(name: "Pasted image.png", data: picture))
+                return true
+            }
+        }
+        .onDisappear { paste.stop() }
         .onChange(of: prefill.wrappedValue) {
             guard !prefill.wrappedValue.isEmpty else { return }
             text = prefill.wrappedValue
@@ -144,6 +184,7 @@ struct ComposerView: View {
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: style == .chat ? 42 : 22, maxHeight: 160)
                 .fixedSize(horizontal: false, vertical: true)
+                .overlay(FileDropOverlay(onDrop: attach, onTargeted: { dropping = $0 }))
                 .focused($focused)
                 .onKeyPress(.return, phases: .down) { press in
                     if press.modifiers.contains(.shift) { return .ignored }
@@ -158,7 +199,12 @@ struct ComposerView: View {
             ForEach(Array(session.queue.enumerated()), id: \.offset) { index, queued in
                 HStack {
                     Image(systemName: "clock").foregroundStyle(theme.muted)
-                    Text(queued).lineLimit(1).foregroundStyle(theme.muted)
+                    Text(verbatim: queued.text).lineLimit(1).foregroundStyle(theme.muted)
+                    if !queued.attachments.isEmpty {
+                        Label("\(queued.attachments.count)", systemImage: "paperclip")
+                            .foregroundStyle(theme.muted)
+                            .accessibilityLabel("\(queued.attachments.count) attached")
+                    }
                     Spacer()
                     Button {
                         session.queue.remove(at: index)
@@ -216,31 +262,35 @@ struct ComposerView: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Menu {
-                Button("Investigate…") { showInvestigate = true }
-                    .disabled(session.isRunning || app.investigate?.available != true)
-                Button("Ask a Review Panel…") { showPanel = true }
-                    .disabled(session.isRunning)
-                if app.recall?.memory == true {
-                    Toggle("Quote Earlier Conversations", isOn: $useMemory)
-                }
-            } label: {
-                Image(systemName: useMemory ? "brain" : "plus")
+            Button { showFiles = true } label: {
+                Image(systemName: "plus")
                     .font(.system(size: 13))
-                    .foregroundStyle(useMemory ? theme.primary : theme.text.opacity(0.85))
+                    .foregroundStyle(theme.text.opacity(0.85))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(useMemory ? theme.primary.opacity(0.18) : theme.surface))
-                    .overlay(Circle().strokeBorder(useMemory ? theme.primary.opacity(0.5) : theme.border, lineWidth: 1))
+                    .background(Circle().fill(theme.surface))
+                    .overlay(Circle().strokeBorder(theme.border, lineWidth: 1))
                     .contentShape(Circle())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("More")
-            .help(useMemory
-                ? "Memory is on: earlier conversations are quoted into the next message"
-                : "Investigate, ask a review panel, or quote earlier conversations")
+            .accessibilityLabel("Attach files")
+            .help("Attach files. You can also drop them here, or paste an image.")
+            if app.recall?.memory == true {
+                Button { useMemory.toggle() } label: {
+                    Image(systemName: "brain")
+                        .font(.system(size: 13))
+                        .foregroundStyle(useMemory ? theme.primary : theme.text.opacity(0.85))
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(useMemory ? theme.primary.opacity(0.18) : theme.surface))
+                        .overlay(Circle().strokeBorder(useMemory ? theme.primary.opacity(0.5) : theme.border, lineWidth: 1))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quote earlier conversations")
+                .accessibilityAddTraits(useMemory ? .isSelected : [])
+                .help(useMemory
+                    ? "Memory is on: earlier conversations are quoted into the next message"
+                    : "Quote earlier conversations into the next message")
+            }
             if app.voice != nil {
                 Button {
                     Task { await toggleVoice() }
@@ -254,9 +304,10 @@ struct ComposerView: View {
                 .help(voice.isListening ? "Stop listening" : (app.voice?.available == true || app.voice?.setupAvailable == true
                     ? "Voice input, transcribed on this Mac" : (app.voice?.detail ?? "Voice input is unavailable")))
             }
-            // The agent belongs to the chat conversation; the Assistant's thread has none to pick.
-            if session === app.current {
-                AgentMenu(app: app)
+            AgentMenu(app: app, session: session) {
+                showInvestigate = true
+            } onPanel: {
+                showPanel = true
             }
             Menu {
                 Button {
@@ -321,14 +372,22 @@ struct ComposerView: View {
         }
     }
 
+    private func attach(_ urls: [URL]) {
+        refusal = session.attachments.attach(contentsOf: urls.filter(\.isFileURL))
+        focused = true
+    }
+
     private func submit() {
         let message = trimmed
         guard !message.isEmpty else { return }
         text = ""
         let memory = useMemory
         useMemory = false
+        let files = session.attachments
+        session.attachments = []
+        refusal = nil
         onSend()
-        Task { await session.send(message, memory: memory) }
+        Task { await session.send(message, memory: memory, attachments: files) }
     }
 }
 

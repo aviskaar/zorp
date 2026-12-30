@@ -3,8 +3,19 @@ import SwiftUI
 
 /// The agent the conversation runs under. A flavor with a description,
 /// chosen by a person; locked once the conversation has answered.
+///
+/// Under the agents are the runs a person starts: an investigation and a
+/// review panel. They are not agents. Nothing here selects one for the
+/// conversation or stores one on it, and no model can start one.
 struct AgentMenu: View {
     @Bindable var app: AppState
+    @Bindable var session: SessionViewModel
+    let onInvestigate: () -> Void
+    let onPanel: () -> Void
+
+    /// The Assistant's thread has no agent to pick, so there the menu holds
+    /// only the runs.
+    private var picksAgent: Bool { session === app.current }
 
     private var current: String {
         app.pendingAgent ?? app.current.agent ?? app.agentListing?.defaultName ?? "Default"
@@ -12,21 +23,16 @@ struct AgentMenu: View {
 
     var body: some View {
         Menu {
-            Button("Default agent") { Task { await app.chooseAgent(nil) } }
-            if let agents = app.agentListing?.agents, !agents.isEmpty {
-                Divider()
-                ForEach(agents) { agent in
-                    Button {
-                        Task { await app.chooseAgent(agent.name) }
-                    } label: {
-                        Text(agent.broken.map { "\(agent.name) (broken: \($0))" } ?? agent.name)
-                    }
-                    .disabled(agent.broken != nil)
-                }
+            if picksAgent { agents }
+            Section("Runs You Start") {
+                Button("Investigator…", action: onInvestigate)
+                    .disabled(session.isRunning || app.investigate?.available != true)
+                Button("Review Panel…", action: onPanel)
+                    .disabled(session.isRunning)
             }
         } label: {
             HStack(spacing: 6) {
-                Text(verbatim: "Agent: \(current.prefix(1).uppercased() + current.dropFirst())")
+                Text(verbatim: picksAgent ? "Agent: \(current.prefix(1).uppercased() + current.dropFirst())" : "Runs")
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
             .zorpPill()
@@ -36,7 +42,26 @@ struct AgentMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("The agent this conversation runs under. Fixed once it has answered; branch to change it.")
+        .help(picksAgent
+            ? "The agent this conversation runs under, fixed once it has answered; branch to change it. Also starts an investigation or a review panel."
+            : "Start an investigation or a review panel")
+    }
+
+    @ViewBuilder
+    private var agents: some View {
+        Section("Agents") {
+            Button("Default agent") { Task { await app.chooseAgent(nil) } }
+            if let agents = app.agentListing?.agents, !agents.isEmpty {
+                ForEach(agents) { agent in
+                    Button {
+                        Task { await app.chooseAgent(agent.name) }
+                    } label: {
+                        Text(agent.broken.map { "\(agent.name) (broken: \($0))" } ?? agent.name)
+                    }
+                    .disabled(agent.broken != nil)
+                }
+            }
+        }
     }
 }
 

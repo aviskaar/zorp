@@ -162,10 +162,15 @@ public final class ZorpClient: Sendable {
     /// Start a turn. The answer arrives on the event stream, not here.
     /// `connection` and `model` pick where this message runs. Sent as a
     /// pair whenever a connection is chosen; with neither, the conversation
-    /// keeps what it already runs on.
+    /// keeps what it already runs on. `attachments` are saved in the
+    /// workspace by the server, which picks where.
     public func sendTurn(id: String, message: String, memory: Bool = false,
-                         connection: String? = nil, model: String? = nil) async throws {
+                         connection: String? = nil, model: String? = nil,
+                         attachments: [PendingAttachment] = []) async throws {
         var body: [String: Any] = ["message": message, "memory": memory]
+        if !attachments.isEmpty {
+            body["attachments"] = attachments.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
+        }
         if connection != nil || model != nil {
             body["connection"] = connection ?? ""
             body["model"] = model ?? ""

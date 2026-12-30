@@ -5,7 +5,8 @@ import Foundation
 /// conversation looks the way it did while it ran.
 public struct TimelineItem: Identifiable, Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
-        case user(text: String)
+        /// `files` names what was attached. A name is untrusted text.
+        case user(text: String, files: [String] = [])
         /// An answer. `ordinal` counts answers from 1, the way the server
         /// counts them for branching. Model-authored text.
         case assistant(text: String, streaming: Bool, ordinal: Int?)
@@ -64,7 +65,7 @@ extension TimelineItem {
                     name: entry.name ?? "tool", phrase: entry.phrase, summary: summary,
                     state: ActivityLine.state(for: summary))))
             case "user":
-                items.append(TimelineItem(.user(text: entry.content ?? "")))
+                items.append(TimelineItem(.user(text: entry.content ?? "", files: entry.attachments?.map(\.name) ?? [])))
             default:
                 answers += 1
                 items.append(TimelineItem(.assistant(text: entry.content ?? "", streaming: false, ordinal: answers)))

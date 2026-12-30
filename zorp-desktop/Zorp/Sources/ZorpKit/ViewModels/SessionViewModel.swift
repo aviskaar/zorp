@@ -47,7 +47,9 @@ public final class SessionViewModel {
     /// never carried into the next chat.
     public private(set) var autoApprove = false
     /// Messages typed while a turn was running, sent in order after it.
-    public var queue: [String] = []
+    public var queue: [QueuedMessage] = []
+    /// Files chosen for the next message.
+    public var attachments: [PendingAttachment] = []
     public private(set) var agent: String?
     /// The saved connection this conversation runs on and the model picked
     /// there, nil for the main model. Sent with every message, so switching
@@ -373,7 +375,7 @@ public final class SessionViewModel {
         host?.sessionsChanged()
         if !queue.isEmpty {
             let next = queue.removeFirst()
-            Task { await self.send(next) }
+            Task { await self.send(next.text, attachments: next.attachments) }
         }
     }
 
@@ -426,15 +428,16 @@ public final class SessionViewModel {
     // MARK: actions
 
     /// Send a message. A message typed while a turn runs waits in the
-    /// queue and goes when the turn ends.
-    public func send(_ message: String, memory: Bool = false) async {
+    /// queue and goes when the turn ends. Files of a message that was not
+    /// taken go back to being chosen for the next one.
+    public func send(_ message: String, memory: Bool = false, attachments files: [PendingAttachment] = []) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if isRunning {
-            queue.append(text)
+            queue.append(QueuedMessage(text: text, attachments: files))
             return
         }
-        append(.user(text: text))
+        append(.user(text: text, files: files.map(\.name)))
         isRunning = true
         do {
             if sessionId == nil {
@@ -447,9 +450,11 @@ public final class SessionViewModel {
                 connect(joining: false)
             }
             try await client.sendTurn(id: sessionId!, message: text, memory: memory,
-                                      connection: connection ?? "", model: connectionModel ?? "")
+                                      connection: connection ?? "", model: connectionModel ?? "",
+                                      attachments: files)
         } catch let error as APIError {
             isRunning = false
+            attachments = files + attachments
             if error.isNoWorkspace {
                 append(.error(text: "Choose a workspace folder before sending. Zorp works inside the folder you pick."))
                 host?.needsWorkspace()
@@ -460,6 +465,7 @@ public final class SessionViewModel {
             }
         } catch {
             isRunning = false
+            attachments = files + attachments
             append(.error(text: error.localizedDescription))
         }
     }
@@ -629,7 +635,7 @@ extension SessionViewModel {
     public func prompt(before id: UUID) -> String? {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
         for item in items[..<index].reversed() {
-            if case .user(let text) = item.kind { return text }
+            if case .user(let text, _) = item.kind { return text }
         }
         return nil
     }

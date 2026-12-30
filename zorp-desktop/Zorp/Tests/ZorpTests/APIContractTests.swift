@@ -49,6 +49,37 @@ private func event(_ json: String) -> ServerEvent? {
     #expect(!rows[1].isStored)
 }
 
+@Test func aReopenedMessageNamesItsFiles() throws {
+    let json = #"{"messages":[{"role":"user","content":"look","attachments":[{"name":"a.png","path":"scratch/attachments/a.png"}]}],"compactions":[],"agent":null}"#
+    let transcript = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+    #expect(TimelineItem.replay(transcript).map(\.kind) == [.user(text: "look", files: ["a.png"])])
+}
+
+@Test func aFileOverALimitIsLeftOutAndNamed() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let big = dir.appendingPathComponent("big.bin")
+    let ok = dir.appendingPathComponent("ok.txt")
+    try Data(count: PendingAttachment.maxFileBytes + 1).write(to: big)
+    try Data("x".utf8).write(to: ok)
+
+    var files: [PendingAttachment] = []
+    let refusal = files.attach(contentsOf: [big, dir, ok])
+    #expect(files.map(\.name) == ["ok.txt"])
+    #expect(refusal?.contains("big.bin is over the 20 MB limit") == true)
+    #expect(refusal?.contains("is not a file") == true)
+
+    files = []
+    let full = Data(count: PendingAttachment.maxFileBytes)
+    #expect(files.attach(PendingAttachment(name: "a", data: full)) == nil)
+    #expect(files.attach(PendingAttachment(name: "b", data: full)) == nil)
+    #expect(files.attach(PendingAttachment(name: "c", data: full))?.contains("over 50 MB") == true)
+
+    files = (0..<PendingAttachment.maxFiles).map { PendingAttachment(name: "\($0)", data: Data()) }
+    #expect(files.attach(PendingAttachment(name: "extra", data: Data()))?.contains("up to 10 files") == true)
+}
+
 @Test func aTranscriptReplaysWithToolsAndMarkers() throws {
     let json = #"{"messages":[{"role":"user","content":"hi"},{"role":"tool","name":"run_command(ls)","summary":"exited 1"},{"role":"assistant","content":"done"}],"compactions":[{"id":1,"boundary_seq":0,"after":1,"messages":1,"summary":"earlier","tokens_before":10,"tokens_after":4,"created":0,"manual":false}],"agent":null}"#
     let transcript = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
