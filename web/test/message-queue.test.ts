@@ -41,6 +41,14 @@ test("queued messages render in order and unhide the panel", () => {
   assert.deepEqual(texts, ["first", "second"]);
 });
 
+test("an entry says how many files go with it", () => {
+  const { view, doc } = page();
+  renderQueue(doc, view, ["first", "second"], () => {}, [], [0, 2]);
+  const notes = [...view.list.querySelectorAll<HTMLElement>(".message-queue-files")];
+  assert.deepEqual(notes.map((note) => note.hidden), [true, false]);
+  assert.equal(notes[1].textContent, "2 files");
+});
+
 test("removing an item calls back with its index", () => {
   const { view, doc } = page();
   const removed: number[] = [];

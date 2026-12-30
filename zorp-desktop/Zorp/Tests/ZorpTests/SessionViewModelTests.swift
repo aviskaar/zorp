@@ -245,8 +245,51 @@ func stubClient() -> ZorpClient {
         let vm = SessionViewModel(client: stubClient(), sessionId: "s10")
         vm.apply(ServerEvent(seq: 1, kind: .working))
         await vm.send("later")
-        #expect(vm.queue == ["later"])
+        #expect(vm.queue.map(\.text) == ["later"])
         #expect(vm.items.isEmpty)
+    }
+
+    @Test func attachedFilesGoWithTheTurnAsNameAndBase64() async throws {
+        StubProtocol.reset(["POST /api/sessions/s11/turn": (202, "")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s11")
+        await vm.send("read this", attachments: [PendingAttachment(name: "a.txt", data: Data("hello".utf8))])
+        vm.close()
+        let body = try #require(StubProtocol.bodies(for: "/api/sessions/s11/turn").first)
+        #expect(body["message"] as? String == "read this")
+        #expect(body["attachments"] as? [[String: String]] == [["name": "a.txt", "data": "aGVsbG8="]])
+        #expect(vm.items.first?.kind == .user(text: "read this", files: ["a.txt"]))
+        #expect(vm.attachments.isEmpty)
+    }
+
+    @Test func aMessageWithoutFilesSendsNoAttachmentsField() async throws {
+        StubProtocol.reset(["POST /api/sessions/s12/turn": (202, "")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s12")
+        await vm.send("hi")
+        vm.close()
+        let body = try #require(StubProtocol.bodies(for: "/api/sessions/s12/turn").first)
+        #expect(body["attachments"] == nil)
+    }
+
+    @Test func aRefusedMessageGivesItsFilesBack() async {
+        StubProtocol.reset(["POST /api/sessions/s13/turn": (413, "the attachments are too large")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s13")
+        let file = PendingAttachment(name: "a.txt", data: Data("hello".utf8))
+        await vm.send("read this", attachments: [file])
+        vm.close()
+        #expect(vm.attachments == [file])
+        guard case .error(let text)? = vm.items.last?.kind else {
+            Issue.record("the refusal was not shown")
+            return
+        }
+        #expect(text.contains("too large"))
+    }
+
+    @Test func aQueuedMessageKeepsItsFiles() async {
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s14")
+        vm.apply(ServerEvent(seq: 1, kind: .working))
+        let file = PendingAttachment(name: "a.txt", data: Data("hello".utf8))
+        await vm.send("later", attachments: [file])
+        #expect(vm.queue == [QueuedMessage(text: "later", attachments: [file])])
     }
 }
 

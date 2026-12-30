@@ -30,6 +30,7 @@ pub mod emoji_table;
 pub mod ensemble;
 mod flavor;
 mod identity;
+pub mod image_input;
 mod instructions;
 #[cfg(feature = "research")]
 pub mod investigate;

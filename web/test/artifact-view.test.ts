@@ -387,3 +387,9 @@ test("a newly created file is shown ahead of an edit made later in the same turn
     ["new.md", "existing.md"],
   );
 });
+
+test("a file the person attached is not something the run produced", () => {
+  const path = "scratch/attachments/photo.png";
+  assert.deepEqual(producedSince([], [{ path, modified_ms: 2 }]), []);
+  assert.equal(producedSince([{ path, modified_ms: 1 }], [{ path, modified_ms: 2 }]).length, 1);
+});

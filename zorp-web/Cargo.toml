@@ -59,6 +59,8 @@ code = ["zorp-agent/code", "dep:zorp-code-intel", "dep:zorp-code-search", "dep:z
 
 [dependencies]
 zorp-agent = { path = "../zorp-agent" }
+# Files attached to a message arrive as base64 in its JSON.
+base64 = { workspace = true }
 # Discovery and parsing only. `zorp-web` lists what is installed; loading a
 # skill into a turn is still the agent's `skill` tool and nothing here.
 zorp-skill = { path = "../zorp-skill" }

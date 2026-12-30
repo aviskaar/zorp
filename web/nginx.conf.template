@@ -20,6 +20,10 @@ server {
         # namespace owner answers for it.
         proxy_pass http://ollama:7777;
 
+        # Files attached to a message travel in its request. The server has
+        # its own limit, a little under this one, and says so in words.
+        client_max_body_size 72m;
+
         # The token is attached here rather than written into the page, so the
         # browser never holds it. That is also why the published ports below
         # are bound to the host's loopback: anything that can reach this port

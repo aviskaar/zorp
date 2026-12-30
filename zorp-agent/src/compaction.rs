@@ -237,7 +237,7 @@ fn nonce(seed: &str) -> String {
 /// One transcript message, as the fenced material shows it.
 fn render(message: &Message) -> String {
     let mut out = String::new();
-    let text = message.text();
+    let text = message.model_text();
     let text = text.trim();
     if !text.is_empty() {
         out.push_str(text);

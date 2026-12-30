@@ -17,6 +17,7 @@ import { SpeechPlayer, speakerButton } from "./speech-output";
 import { artifactTree } from "./artifact-tree";
 import { clearMeter, showMeter, type MeterElements } from "./context-meter";
 import { autoApproveView, renderAutoApprove, type AutoApproveView } from "./approval-mode";
+import { attachedNames, PendingAttachments, readUploads } from "./attachments";
 import { queueView, renderQueue, type QueueView } from "./message-queue";
 import {
   renderSearchIndicator,
@@ -308,7 +309,9 @@ interface Elements {
   voiceToast: HTMLElement;
   voiceMeter: HTMLElement;
   reviewPanel: HTMLButtonElement;
-  zorpBolt: HTMLButtonElement;
+  attachBtn: HTMLButtonElement;
+  attachInput: HTMLInputElement;
+  investigateRun: HTMLButtonElement;
   zorpPanel: HTMLElement;
   zorpStatus: HTMLElement;
   zorpForm: HTMLFormElement;
@@ -627,7 +630,10 @@ const queue: QueueView = queueView(document);
 /** Messages typed while a turn was running, oldest first. */
 // `sent` is set once the entry has been posted into the running turn. It
 // stays in the queue until the stream says the turn took it.
-const messageQueue: { text: string; sent: boolean }[] = [];
+// `files` go only with a message that starts a turn. One sent into a running
+// turn is text, so an entry with files waits for the turn to end.
+const messageQueue: { text: string; sent: boolean; files: File[] }[] = [];
+const attachments = new PendingAttachments(document, URL);
 /**
  * Whether this session has stood its approvals down.
  *
@@ -943,8 +949,10 @@ function collectElements(): Elements {
     workingSpinner: byId("working-spinner"),
     workingVerb: byId("working-verb"),
     jump: byId<HTMLButtonElement>("jump"),
+    attachBtn: byId<HTMLButtonElement>("attach-btn"),
+    attachInput: byId<HTMLInputElement>("attach-input"),
     reviewPanel: byId<HTMLButtonElement>("review-panel"),
-    zorpBolt: byId<HTMLButtonElement>("zorp-bolt"),
+    investigateRun: byId<HTMLButtonElement>("investigate-run"),
     zorpPanel: byId<HTMLElement>("zorp-panel"),
     zorpStatus: byId("zorp-status"),
     zorpForm: byId<HTMLFormElement>("zorp-form"),
@@ -1090,13 +1098,18 @@ function wireComposer(): void {
     void stopRunningTurn();
   });
 
+  // Both are in the agents pane, which closes so the run is in view.
   dom.reviewPanel.addEventListener("click", () => {
+    closeAgentsPane();
     void submitPanel();
   });
 
-  dom.zorpBolt.addEventListener("click", () => {
+  dom.investigateRun.addEventListener("click", () => {
+    closeAgentsPane();
     void submitInvestigate(dom.input.value.trim(), null);
   });
+
+  wireAttachments();
 
   // The `/` skill picker (#252). Its element lives in the composer box,
   // positioned above the textarea by the stylesheet. The menu names skills
@@ -1793,12 +1806,58 @@ async function refreshApprovalMode(): Promise<void> {
 /* sending a turn                                                      */
 /* ------------------------------------------------------------------ */
 
+/** The plus button, a drop on the composer, and an image on the clipboard. */
+function wireAttachments(): void {
+  dom.attachBtn.addEventListener("click", () => dom.attachInput.click());
+  dom.attachInput.addEventListener("change", () => {
+    attachments.add(dom.attachInput.files ?? []);
+    // So choosing the same file again is a change.
+    dom.attachInput.value = "";
+    dom.input.focus();
+  });
+
+  const carriesFiles = (event: DragEvent): boolean =>
+    event.dataTransfer?.types.includes("Files") ?? false;
+  dom.composer.addEventListener("dragover", (event) => {
+    if (carriesFiles(event)) {
+      event.preventDefault();
+      dom.composer.classList.add("is-dropping");
+    }
+  });
+  dom.composer.addEventListener("dragleave", (event) => {
+    if (!dom.composer.contains(event.relatedTarget as Node | null)) {
+      dom.composer.classList.remove("is-dropping");
+    }
+  });
+  dom.composer.addEventListener("drop", (event) => {
+    dom.composer.classList.remove("is-dropping");
+    if (carriesFiles(event)) {
+      event.preventDefault();
+      attachments.add(event.dataTransfer?.files ?? []);
+    }
+  });
+
+  dom.input.addEventListener("paste", (event) => {
+    const data = event.clipboardData;
+    // A spreadsheet or a document copies its text and a picture of it. The
+    // text is what was meant.
+    if (!data || data.files.length === 0 || data.types.includes("text/plain")) {
+      return;
+    }
+    event.preventDefault();
+    attachments.add(data.files);
+  });
+}
+
 async function submitMessage(): Promise<void> {
   // Sending ends any open picker: the message is going out as typed.
   slashMenu?.close();
   emojiComplete?.close();
   const raw = dom.input.value.trim();
   if (!raw) {
+    if (attachments.count > 0) {
+      attachments.say("Write a message to go with the files.");
+    }
     return;
   }
 
@@ -1821,14 +1880,15 @@ async function submitMessage(): Promise<void> {
   // custom `:name:` stays for the renderer to draw. This never touches the
   // stored transcript of earlier messages.
   const message = expandShortcodes(raw);
+  const files = attachments.take();
 
   if (turnRunning) {
-    messageQueue.push({ text: message, sent: false });
+    messageQueue.push({ text: message, sent: false, files });
     paintQueue();
     return;
   }
 
-  await sendMessage(message);
+  await sendMessage(message, files);
 }
 
 /**
@@ -1843,7 +1903,7 @@ async function steerQueued(): Promise<void> {
   if (!sessionId || !turnRunning) {
     return;
   }
-  for (const entry of messageQueue.filter((queued) => !queued.sent)) {
+  for (const entry of messageQueue.filter((queued) => !queued.sent && queued.files.length === 0)) {
     entry.sent = true;
     paintQueue();
     try {
@@ -1901,12 +1961,13 @@ function paintQueue(): void {
       paintQueue();
     },
     messageQueue.map((queued) => queued.sent),
+    messageQueue.map((queued) => queued.files.length),
   );
 }
 
-async function sendMessage(message: string): Promise<void> {
+async function sendMessage(message: string, files: File[]): Promise<void> {
   clearEmptyState();
-  appendMessage("user", message);
+  appendMessage("user", message, files.map((file) => file.name));
   scrollToBottomIfFollowing(true);
 
   setTurnRunning(true);
@@ -1915,6 +1976,9 @@ async function sendMessage(message: string): Promise<void> {
   void snapshotArtifacts();
 
   try {
+    // First, so a file that has gone missing stops the message rather than
+    // leaving an empty conversation behind.
+    const uploads = await readUploads(files);
     if (!sessionId) {
       sessionId = await newSession();
       setTitle("New chat");
@@ -1975,6 +2039,7 @@ async function sendMessage(message: string): Promise<void> {
         dom.useMemory.checked,
         chosenSkill ?? undefined,
         turnConnection(),
+        uploads,
       );
     } catch (error) {
       // start_turn returns 400 only for an unknown skill ("no installed
@@ -1990,7 +2055,14 @@ async function sendMessage(message: string): Promise<void> {
         error.status === 400 &&
         error.message.includes("installed skill")
       ) {
-        await sendTurn(sessionId, message, dom.useMemory.checked, undefined, turnConnection());
+        await sendTurn(
+          sessionId,
+          message,
+          dom.useMemory.checked,
+          undefined,
+          turnConnection(),
+          uploads,
+        );
       } else {
         throw error;
       }
@@ -1998,6 +2070,9 @@ async function sendMessage(message: string): Promise<void> {
     dom.useMemory.checked = false;
   } catch (error) {
     setTurnRunning(false);
+    // They were not sent. Choosing ten files again is not a fair price for
+    // a refused message.
+    attachments.add(files);
     if (error instanceof TurnBusyError) {
       appendError("A turn is already running on this session. Wait for it to finish.");
     } else {
@@ -2102,11 +2177,11 @@ async function refreshZorpStatus(): Promise<void> {
       dom.zorpRun.disabled = true;
       return;
     }
-    // The bolt ships hidden and is revealed only once the server says it
+    // The button ships hidden and is revealed only once the server says it
     // has the feature, for the reason the status line gives: a control
     // that 501s is worse than one that is not there.
-    dom.zorpBolt.hidden = false;
-    // Same rule as the bolt: a control that cannot do anything is worse
+    dom.investigateRun.hidden = false;
+    // Same rule: a control that cannot do anything is worse
     // than one that is not there.
     dom.composerCheckpoints.hidden = false;
     dom.zorpStatus.textContent = status.forecasting
@@ -2125,7 +2200,7 @@ async function refreshZorpStatus(): Promise<void> {
  * and to the aryabhatta ledger, so a model that could start one could
  * feed the record it is later read against.
  *
- * `prereg` is null on the normal path: the bolt sends the question with
+ * `prereg` is null on the normal path: the button sends the question with
  * no commitment, the server reads one out of it, and only a model that
  * would not stand behind a proposal sends the person to the form. When
  * it is not null it is all three fields, checked here so a typo does not
@@ -2702,7 +2777,7 @@ function finishTurn(): void {
   const next = messageQueue.shift();
   if (next !== undefined) {
     paintQueue();
-    void sendMessage(next.text);
+    void sendMessage(next.text, next.files);
   }
 }
 
@@ -2739,6 +2814,7 @@ function setTurnRunning(running: boolean): void {
   // A second panel while one is running would be refused by the server
   // anyway; disabling it says so before the click rather than after.
   dom.reviewPanel.disabled = running;
+  dom.investigateRun.disabled = running;
   // Same for an attempt, which occupies the session the same way. The
   // toggle stays live so the form can be read while something runs; only
   // the control that would start a second one goes down.
@@ -2864,7 +2940,11 @@ function finishStream(authoritative: string | null, kept = true): void {
   }
 }
 
-function appendMessage(role: "user" | "assistant", text: string): void {
+function appendMessage(
+  role: "user" | "assistant",
+  text: string,
+  files: readonly string[] = [],
+): void {
   closeActivityGroup();
   const row = el("article", `msg msg-${role}`);
   const label = el("div", "msg-role");
@@ -2887,6 +2967,10 @@ function appendMessage(role: "user" | "assistant", text: string): void {
     linkFiles(body, knownArtifacts, openArtifactFromAnswer);
   }
   row.append(label, body);
+  const attached = attachedNames(document, files);
+  if (attached) {
+    row.append(attached);
+  }
   if (role === "assistant") {
     row.append(answerControls(text, answers.next(text)));
   }
@@ -3640,7 +3724,11 @@ async function openSession(session: SessionSummary): Promise<void> {
         if (message.role === "tool") {
           appendActivity(activityLine(message.name, message.summary, message.phrase));
         } else {
-          appendMessage(message.role, message.content);
+          appendMessage(
+            message.role,
+            message.content,
+            message.attachments?.map((file) => file.name),
+          );
         }
         drawMarkersUpTo(index + 1);
       });
