@@ -24,6 +24,9 @@ upstream provider is retried; a 404 naming none still is not.
 re-sent before a delta and re-asked by the loop after one; a timeout still
 is not.
 
+**Amended by** [0179](0179-a-rate-limited-free-model-is-waited-for.md): a
+rate limited free OpenRouter model is waited for longer, and the wait is shown.
+
 **Why: half a run was being thrown away by a status whose own body said
 it was temporary.** A 250 crate calibration run against OpenRouter's free
 tier, at the 48 attempt mark:

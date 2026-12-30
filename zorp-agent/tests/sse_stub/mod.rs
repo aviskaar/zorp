@@ -42,9 +42,16 @@ pub fn stream_with_patience(address: SocketAddr, what: &str) -> Run {
     std::thread::spawn(move || {
         let started = Instant::now();
         let mut payloads = 0usize;
-        let outcome = stream_sse(&url, &[], json!({"stream": true}), None, &mut |_| {
-            payloads += 1;
-        });
+        let outcome = stream_sse(
+            &url,
+            &[],
+            json!({"stream": true}),
+            None,
+            &mut |_| {},
+            &mut |_| {
+                payloads += 1;
+            },
+        );
         let _ = tx.send(Run {
             streamed: matches!(outcome, Ok(StreamOutcome::Streamed)),
             error: outcome.err().map(|e| e.to_string()),

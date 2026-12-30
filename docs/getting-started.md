@@ -39,7 +39,9 @@ export ZORP_HTTP_TIMEOUT_SECS=900
 # seconds of waiting. A Retry-After is waited out in full, and without one the
 # wait is exponential backoff with jitter. Nothing else is retried, nothing is
 # retried once an answer has started arriving, and every retry says so on
-# stderr. Set either to 1 and 0 respectively to turn retrying off.
+# stderr. Set either to 1 and 0 respectively to turn retrying off. A rate
+# limited free OpenRouter model gets 12 and 300 instead while an agent is
+# answering, unless you set these, and the values below are set.
 export ZORP_RETRY_ATTEMPTS=4
 export ZORP_RETRY_BUDGET_SECS=30
 cargo run -- "Summarize the second law of thermodynamics in one sentence."

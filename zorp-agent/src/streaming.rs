@@ -34,6 +34,33 @@ fn cancelled(cancel: Option<&CancelToken>) -> bool {
     cancel.is_some_and(|c| c.load(Ordering::SeqCst))
 }
 
+/// Sit out one retry's wait, and return false as soon as `cancel` is raised.
+///
+/// A free model's wait can be most of a minute, so it is announced. The quick
+/// retries before it are not: nobody could read the line in time.
+fn wait_out(
+    wait: Duration,
+    free: bool,
+    cancel: Option<&CancelToken>,
+    on_wait: &mut dyn FnMut(&str),
+) -> bool {
+    if free && wait >= Duration::from_secs(5) {
+        on_wait(&format!(
+            "Free model is rate limited, trying again in {}s",
+            wait.as_secs()
+        ));
+    }
+    let until = Instant::now() + wait;
+    while !cancelled(cancel) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+    false
+}
+
 /// What a stream that stopped before the provider had finished reports.
 ///
 /// A separate sentence from [`CANCELLED`] because it is a separate thing. A
@@ -272,11 +299,16 @@ pub enum StreamOutcome {
 /// beginning of a fresh answer over the middle of the abandoned one. The
 /// truncation error above is therefore an error and stays one, and so is an
 /// error event that arrives after a delta.
+///
+/// A free OpenRouter model that is rate limited is waited for, for minutes
+/// rather than seconds. `on_wait` gets a sentence for the person before each
+/// such wait, and `cancel` ends it. See ADR 0179.
 pub fn stream_sse(
     url: &str,
     headers: &[(&str, &str)],
     body: Value,
     cancel: Option<&CancelToken>,
+    on_wait: &mut dyn FnMut(&str),
     on_payload: &mut dyn FnMut(&str),
 ) -> Result<StreamOutcome, BoxErr> {
     // The shared agent, not `ureq::agent()`. ureq's default agent has no
@@ -292,7 +324,18 @@ pub fn stream_sse(
     // of the core's error handling with a comment saying it mirrored it, and
     // the copy is now the thing itself, so a failing stream reads the same as
     // a failing buffered call and a rate limited one is retried the same way.
-    let mut retrying = zorp::Retrying::from_env();
+    let model = body["model"].as_str().unwrap_or_default();
+    let free = zorp::is_free_openrouter(url, model).then(|| {
+        let mut policy = zorp::RetryPolicy::free_from_env();
+        // Waiting past the end of the run helps nobody.
+        if let Some((_, end)) = crate::deadline::run_deadline() {
+            let left = end.saturating_duration_since(Instant::now());
+            policy.budget = policy.budget.min(left);
+        }
+        policy
+    });
+    let mut retrying =
+        zorp::Retrying::watched(free, |wait| wait_out(wait, free.is_some(), cancel, on_wait));
     loop {
         let resp = zorp::send_json_retrying(&req, &body, &mut retrying)?;
         // A 200 does not usually carry a Retry-After. If one does, it is the
@@ -302,16 +345,15 @@ pub fn stream_sse(
             Body::Outcome(outcome) => return Ok(outcome),
             Body::Refused(error) => {
                 let said = format!("{error} inside a 200 stream");
-                let provider = error.provider.as_deref();
                 if error
                     .code
-                    .is_some_and(|code| retrying.again(url, code, provider, asked, &said))
+                    .is_some_and(|code| retrying.again(url, code, Some(&error), asked, &said))
                 {
                     continue;
                 }
                 let tail = error
                     .code
-                    .map_or(String::new(), |c| retrying.exhausted(c, provider));
+                    .map_or(String::new(), |c| retrying.exhausted(c, Some(&error)));
                 return Err(InStreamError::Refused { error, tail }.into());
             }
             // The peer closed the connection before a single payload was
@@ -1101,6 +1143,7 @@ mod tests {
             &[],
             json!({"stream": true}),
             Some(&cancel),
+            &mut |_| {},
             &mut |_payload| {
                 seen += 1;
                 if seen == 3 {
@@ -1127,6 +1170,68 @@ mod tests {
         );
     }
 
+    /// The wait is announced before it starts, and a stop pressed during it
+    /// ends it there. The cancel is raised by the announcement, so nothing
+    /// here waits.
+    #[test]
+    fn a_stop_during_a_free_models_wait_ends_it() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut said = Vec::new();
+        let started = std::time::Instant::now();
+        let finished = wait_out(Duration::from_secs(40), true, Some(&cancel), &mut |text| {
+            said.push(text.to_string());
+            cancel.store(true, Ordering::SeqCst);
+        });
+        assert!(!finished);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(said, ["Free model is rate limited, trying again in 40s"]);
+        // A quick retry, and any wait of a model that is not free, says nothing.
+        let mut quiet = |text: &str| panic!("{text}");
+        assert!(wait_out(Duration::ZERO, true, None, &mut quiet));
+        assert!(!wait_out(
+            Duration::from_secs(9),
+            false,
+            Some(&cancel),
+            &mut quiet
+        ));
+    }
+
+    /// The same, through the real call: a stop reaches a wait inside the
+    /// core's sender rather than being noticed when the wait is over.
+    #[test]
+    fn a_stop_during_a_retry_wait_ends_the_call() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = socket.write_all(
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 20\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let outcome = stream_sse(
+            &format!("http://{address}/v1/chat/completions"),
+            &[],
+            json!({"stream": true}),
+            Some(&cancel),
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(outcome.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the stop waited for the retry: {:?}",
+            started.elapsed()
+        );
+    }
+
     /// The same promise for the endpoint that ignores `stream` and answers
     /// with one document. It is a different branch with its own read, and a
     /// stop that works on one shape of reply and not the other is a stop
@@ -1146,6 +1251,7 @@ mod tests {
             &[],
             json!({"stream": true}),
             Some(&cancel),
+            &mut |_| {},
             &mut |_payload| {},
         );
 
@@ -1176,6 +1282,7 @@ mod tests {
             &[],
             json!({"stream": true}),
             None,
+            &mut |_| {},
             &mut |_payload| seen += 1,
         );
         assert!(outcome.is_ok(), "{:?}", outcome.err());
@@ -1203,6 +1310,7 @@ mod tests {
             &[],
             json!({"stream": true}),
             None,
+            &mut |_| {},
             &mut |_payload| seen += 1,
         );
         let error = outcome
@@ -1228,6 +1336,7 @@ mod tests {
             &[],
             json!({"stream": true}),
             None,
+            &mut |_| {},
             &mut |_payload| {},
         );
         assert!(outcome.is_ok(), "{:?}", outcome.err());

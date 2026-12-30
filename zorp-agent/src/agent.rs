@@ -1568,7 +1568,7 @@ impl Agent {
                 // buffered call and report their answer as one delta, so this
                 // is the same code path for both and there is no second
                 // branch here to keep in step.
-                let renderer = &mut self.renderer;
+                let renderer = std::cell::RefCell::new(&mut self.renderer);
                 // A turn note rides the request and nothing else. Cloning
                 // the transcript is the price, paid only on a turn that has
                 // one.
@@ -1598,14 +1598,17 @@ impl Agent {
                     &schemas,
                     &crate::reasoning::CompletionOptions::default(),
                     Some(&self.cancel),
+                    &mut |text| renderer.borrow_mut().notice(text),
                     &mut |chunk| {
                         if !holding {
-                            return renderer.assistant_delta(chunk);
+                            return renderer.borrow_mut().assistant_delta(chunk);
                         }
                         held.push_str(chunk);
                         if !crate::model::may_open_text_tool_call(&held) {
                             holding = false;
-                            renderer.assistant_delta(&std::mem::take(&mut held));
+                            renderer
+                                .borrow_mut()
+                                .assistant_delta(&std::mem::take(&mut held));
                         }
                     },
                 );
@@ -4783,6 +4786,7 @@ mod tests {
             _tools: &[Value],
             _options: &crate::reasoning::CompletionOptions,
             _cancel: Option<&CancelToken>,
+            _on_wait: &mut dyn FnMut(&str),
             on_delta: &mut dyn FnMut(&str),
         ) -> Result<ModelCompletion, BoxErr> {
             let completion = self.0.pop()?;
@@ -4791,6 +4795,53 @@ mod tests {
             }
             Ok(completion)
         }
+    }
+
+    /// A model that sits out a wait before it answers.
+    #[derive(Clone)]
+    struct Waits(Scripted);
+    impl Model for Waits {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
+        }
+        fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[Value],
+        ) -> Result<AssistantMessage, BoxErr> {
+            self.0.complete(messages, tools)
+        }
+        fn complete_streaming(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _options: &crate::reasoning::CompletionOptions,
+            _cancel: Option<&CancelToken>,
+            on_wait: &mut dyn FnMut(&str),
+            _on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ModelCompletion, BoxErr> {
+            on_wait("trying again in 40s");
+            self.0.pop()
+        }
+    }
+
+    #[test]
+    fn a_models_wait_reaches_the_person_as_a_notice() {
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let mut a = Agent::new(
+            Box::new(Waits(Scripted::new(vec![text("done")]))),
+            "sys",
+            10,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .with_renderer(Box::new(ContextRenderer {
+            notices: notices.clone(),
+            ..Default::default()
+        }));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        assert_eq!(*notices.lock().unwrap(), ["trying again in 40s"]);
     }
 
     /// The gate one character at a time: a call split across deltas is never

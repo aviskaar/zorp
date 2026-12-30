@@ -229,7 +229,7 @@ pub fn ask(endpoint: &Endpoint, bounds: &Bounds, prompt: &str) -> Result<Answere
                 let said = format!("{error} inside a 200 body");
                 if !after_text
                     && error.code.is_some_and(|code| {
-                        retrying.again(&endpoint.url, code, error.provider.as_deref(), None, &said)
+                        retrying.again(&endpoint.url, code, Some(&error), None, &said)
                     })
                 {
                     continue;
@@ -545,6 +545,8 @@ fn read_anthropic(
                 code: None,
                 message: payload.to_string(),
                 provider: None,
+                rate_limited_before: false,
+                daily_limit: false,
             });
             return Err(Stop::ProviderError(error, !reply.text.is_empty()));
         }

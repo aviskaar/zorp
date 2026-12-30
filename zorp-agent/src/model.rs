@@ -809,15 +809,19 @@ pub trait Model: Send + Sync {
     /// buffered call is one blocking request with nothing to check between,
     /// so there is no point in the middle of it to notice anything. See
     /// `streaming::stream_sse`.
+    ///
+    /// `on_wait` receives a sentence for the person when the provider sits out
+    /// a long wait before asking again. The default never does.
     fn complete_streaming(
         &self,
         messages: &[Message],
         tools: &[Value],
         options: &crate::reasoning::CompletionOptions,
         cancel: Option<&crate::sandbox::CancelToken>,
+        on_wait: &mut dyn FnMut(&str),
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCompletion, BoxErr> {
-        let _ = cancel;
+        let _ = (cancel, on_wait);
         let completion = self.complete_with_options(messages, tools, options)?;
         if !completion.message.content.is_empty() {
             on_delta(&completion.message.content);
@@ -1031,6 +1035,7 @@ impl Model for HttpModel {
         tools: &[Value],
         options: &crate::reasoning::CompletionOptions,
         cancel: Option<&crate::sandbox::CancelToken>,
+        on_wait: &mut dyn FnMut(&str),
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCompletion, BoxErr> {
         // Anthropic's streaming protocol is a different set of events and is
@@ -1064,12 +1069,18 @@ impl Model for HttpModel {
         }
 
         let mut accumulator = crate::streaming::DeltaAccumulator::new();
-        let outcome =
-            crate::streaming::stream_sse(&self.url, &headers, body, cancel, &mut |payload| {
+        let outcome = crate::streaming::stream_sse(
+            &self.url,
+            &headers,
+            body,
+            cancel,
+            on_wait,
+            &mut |payload| {
                 if let Some(visible) = accumulator.apply(payload) {
                     on_delta(&visible);
                 }
-            })?;
+            },
+        )?;
         let mut completion = match outcome {
             crate::streaming::StreamOutcome::Streamed => accumulator.finish()?,
             // The endpoint ignored `stream` and answered with a document.
@@ -1240,13 +1251,14 @@ impl Model for ConfiguredHttpModel {
         tools: &[Value],
         options: &crate::reasoning::CompletionOptions,
         cancel: Option<&crate::sandbox::CancelToken>,
+        on_wait: &mut dyn FnMut(&str),
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCompletion, BoxErr> {
         let options = crate::reasoning::CompletionOptions {
             reasoning_mode: effective_reasoning_mode(self.default_reasoning_mode, options),
         };
         self.inner
-            .complete_streaming(messages, tools, &options, cancel, on_delta)
+            .complete_streaming(messages, tools, &options, cancel, on_wait, on_delta)
     }
 
     fn session_reasoning_mode(&self) -> Option<crate::reasoning::ReasoningMode> {
@@ -2225,6 +2237,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2268,6 +2281,7 @@ mod tests {
                 &crate::reasoning::CompletionOptions::default(),
                 None,
                 &mut |_| {},
+                &mut |_| {},
             )
             .unwrap();
 
@@ -2300,6 +2314,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2334,6 +2349,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2371,6 +2387,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2439,6 +2456,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
