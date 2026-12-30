@@ -9,6 +9,7 @@ pub mod api;
 pub mod approval;
 pub mod artifacts;
 pub mod assistant;
+pub mod attachments;
 pub mod auth;
 pub mod code;
 #[cfg(feature = "code")]

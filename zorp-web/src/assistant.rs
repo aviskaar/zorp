@@ -208,6 +208,7 @@ fn tick(state: &AppState, mut running: Option<Running>) -> Option<Running> {
         session,
         SESSION_ID.to_string(),
         assistant::scheduled_message(&job),
+        Vec::new(),
         false,
         None,
         None,
