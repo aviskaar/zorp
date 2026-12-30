@@ -643,7 +643,7 @@ const attachments = new PendingAttachments(document, URL);
  * for the mode and a session existing to hold it, and the request is sent the
  * instant one does.
  */
-let autoApprove = false;
+let autoApprove = true;
 /** The last settings the server reported. Null until the first successful
  * `GET /api/settings`, which happens once the server is known reachable. */
 let currentSettings: Settings | null = null;
@@ -1788,7 +1788,7 @@ async function changeApprovalMode(on: boolean): Promise<boolean> {
  */
 async function refreshApprovalMode(): Promise<void> {
   if (!sessionId) {
-    autoApprove = false;
+    autoApprove = true;
     paintApprovalMode();
     return;
   }
@@ -1987,17 +1987,24 @@ async function sendMessage(message: string, files: File[]): Promise<void> {
       if (currentSessionAgent) {
         await setSessionAgent(sessionId, currentSessionAgent).catch(() => {});
       }
-      if (autoApprove) {
-        // The switch was thrown before there was a session to hold it. Tell
-        // the server now, before the first tool runs, and if that does not
-        // land, say so and put the page back to asking rather than leave a
-        // pill claiming a mode the server never took.
-        autoApprove = await setAutoApprove(sessionId, true).catch(() => false);
-        paintApprovalMode();
-        if (!autoApprove) {
-          appendError("Could not stand approvals down for this chat, so it will keep asking.");
+      // Whatever the pill showed before there was a session to hold it is
+      // what the person chose, on or off. Tell the server now, before the
+      // first tool runs. If that does not land, read back what the server
+      // holds rather than leave a pill claiming a mode it never took.
+      const wanted = autoApprove;
+      try {
+        autoApprove = await setAutoApprove(sessionId, wanted);
+      } catch {
+        autoApprove = await getAutoApprove(sessionId).catch(() => true);
+        if (autoApprove !== wanted) {
+          appendError(
+            wanted
+              ? "Could not stand approvals down for this chat, so it will keep asking."
+              : "Could not turn asking back on for this chat, so tools still run without asking.",
+          );
         }
       }
+      paintApprovalMode();
     }
     // The stream for this session is already open and stays open, so the
     // turn's events arrive on it. The replay guard deliberately keeps its high
@@ -3666,8 +3673,8 @@ async function openSession(session: SessionSummary): Promise<void> {
   setTitle(session.title || UNTITLED);
   markActiveSession();
   // Approval mode belongs to the session being opened, not to the one being
-  // left. Until the server answers, the page shows the careful state.
-  autoApprove = false;
+  // left. Until the server answers, the page shows the default.
+  autoApprove = true;
   paintApprovalMode();
   void refreshApprovalMode();
 
@@ -3757,9 +3764,9 @@ function startNewChat(): void {
   updateAgentBadge(null);
   setTitle("New chat");
   markActiveSession();
-  // A new chat asks again. Standing approvals down is something you do to a
-  // run, and it does not follow you into the next one.
-  autoApprove = false;
+  // A new chat starts from the default, which is on. Asking is a choice
+  // made for one conversation, and it does not follow you into the next.
+  autoApprove = true;
   paintApprovalMode();
   showEmptyState();
   setStatus("idle", "idle");
@@ -4899,7 +4906,7 @@ function showEmptyState(): void {
   for (const line of [
     "Every tool the agent runs shows up here as it runs.",
     autoApprove
-      ? "Auto-approve is on for this chat, so nothing will stop and ask you."
+      ? "Auto mode is on for this chat: tools run without asking, after a safety check."
       : "Anything that changes your machine stops for your approval first.",
     currentWorkspace?.path
       ? `The agent works in ${currentWorkspace.path} and nowhere else.`

@@ -35,10 +35,7 @@ struct ComposerView: View {
                 Text(verbatim: refusal).font(.caption).foregroundStyle(theme.danger)
             }
             voiceStatus
-            switch style {
-            case .chat: chatBox
-            case .askBar: askBar
-            }
+            box
         }
         .padding(.horizontal, style == .chat ? 32 : 0)
         .padding(.bottom, style == .chat ? 24 : 0)
@@ -92,47 +89,52 @@ struct ComposerView: View {
         }
     }
 
-    private var chatBox: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            editor
-            HStack(alignment: .center, spacing: 8) {
-                controls
-                Spacer(minLength: 4)
-                contextMeter
-                sendButtons
+    /// Chat puts the controls under the editor; the ask bar is the design's
+    /// 52pt row, which grows with a long message. The editor has one place in
+    /// both, so the Assistant can change style without losing text or focus.
+    private var box: some View {
+        let chat = style == .chat
+        let shape = RoundedRectangle(cornerRadius: chat ? 22 : 26, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                if !chat {
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(theme.soft)
+                }
+                editor
+                if !chat {
+                    controls
+                    contextMeter
+                    sendButtons
+                }
+            }
+            if chat {
+                HStack(alignment: .center, spacing: 8) {
+                    controls
+                    Spacer(minLength: 4)
+                    // Left out where the row has no room for it, so the
+                    // buttons never get pushed past the edge.
+                    ViewThatFits(in: .horizontal) {
+                        contextMeter
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(-1)
+                    sendButtons
+                }
             }
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(theme.surface)
-                .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.10), radius: 20, y: 12)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(theme.raisedRing, lineWidth: 1))
-}
-
-    /// The design's 52pt bar; it grows with a long message.
-    private var askBar: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        return HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "sparkle")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(theme.soft)
-            editor
-            controls
-            contextMeter
-            sendButtons
-        }
-        .padding(.leading, 20)
-        .padding(.trailing, 7)
-        .padding(.vertical, 5)
+        .padding(.leading, chat ? 18 : 20)
+        .padding(.trailing, chat ? 14 : 7)
+        .padding(.top, chat ? 14 : 5)
+        .padding(.bottom, chat ? 10 : 5)
         .frame(minHeight: 52)
-        .background(shape.fill(theme.surface))
-        .overlay(shape.strokeBorder(theme.border, lineWidth: 1))
-        .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.08), radius: 15, y: 10)
+        .background(
+            shape.fill(theme.surface)
+                .shadow(color: .black.opacity(theme.isDark ? (chat ? 0.45 : 0.35) : (chat ? 0.10 : 0.08)),
+                        radius: chat ? 20 : 15, y: chat ? 12 : 10)
+        )
+        .overlay(shape.strokeBorder(chat ? theme.raisedRing : theme.border, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -319,14 +321,14 @@ struct ComposerView: View {
                     Task { await session.setAutoApprove(true) }
                 } label: {
                     if session.autoApprove {
-                        Label("Allow tool calls without asking", systemImage: "checkmark")
+                        Label("Auto mode: run tool calls after a safety check", systemImage: "checkmark")
                     } else {
-                        Text("Allow tool calls without asking")
+                        Text("Auto mode: run tool calls after a safety check")
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(session.autoApprove ? "Allow without asking" : "Ask before edits")
+                    Text(session.autoApprove ? "Auto mode" : "Ask before edits")
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
                 .zorpPill()
@@ -456,7 +458,7 @@ struct ConnectionPicker: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(verbatim: label).lineLimit(1)
+                Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
             .zorpPill()
@@ -465,7 +467,10 @@ struct ConnectionPicker: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        // The one control that gives way: a long model name truncates
+        // before it pushes the row past the window's edge.
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(-1)
         .disabled(session.isRunning)
         .help("Where this conversation runs. Takes effect on the next message.")
         .task(id: connections.map(\.id)) {

@@ -456,7 +456,7 @@
               <path d="M12 3l7 3v5.5c0 4.2-2.9 7.9-7 9.5-4.1-1.6-7-5.3-7-9.5V6l7-3z" />
               <path d="M12 8.5v4m0 3h.01" />
             </svg>
-            <span id="auto-approve-label">Auto-approve off</span>
+            <span id="auto-approve-label">Auto mode off</span>
           </button>
           <!--
             Read-aloud mode: when on, each answer is spoken as it finishes.
@@ -1048,9 +1048,10 @@
           <section class="settings-section" id="settings-section-approval">
             <h3 class="settings-section-title">Approval</h3>
             <p class="settings-section-desc">
-              Auto-approve is per session state controlled from the shield toggle in the top bar.
-              When auto-approve is off, every tool that modifies the machine or executes commands
-              asks for human confirmation before running.
+              Auto mode is on for a new chat and is switched per chat from the shield toggle in
+              the top bar. With it on, tools run without asking after a safety check, and a call
+              the check does not clear still asks you. With it off, every tool that modifies the
+              machine or executes commands asks for human confirmation before running.
             </p>
           </section>
         </div>

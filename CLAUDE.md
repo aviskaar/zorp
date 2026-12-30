@@ -915,7 +915,8 @@ resulting artifact, deliver it in the right form.
   fixed session id `assistant`, left out of the sidebar, with a task list,
   scheduled jobs and pings kept in `assistant.json` beside the session store.
   Only that thread gets the `tasks` tool (allowed) and the `schedule` tool
-  (Ask under every preset, except `list`), so a person approves every job. A
+  (Ask under every preset, except `list`), so a person approves every job,
+  in Auto mode too: the safety reviewer never clears a `schedule` call. A
   30 second loop in `zorp-web` starts a due job as an ordinary turn through
   `spawn_turn`, under the same policy and approver as a typed message: it
   never interleaves with a running turn, collapses missed slots into one run,

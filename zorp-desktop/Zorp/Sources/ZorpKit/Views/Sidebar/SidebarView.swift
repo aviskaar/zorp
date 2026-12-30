@@ -444,8 +444,7 @@ struct SidebarRowTitle<Trailing: View>: View {
     }
 }
 
-/// The Assistant's sections: Today is the whole page; the others show
-/// their one card with everything in it.
+/// The Assistant's sections. What picking one does is on `AssistantSection`.
 struct AssistantSidebarSections: View {
     @Bindable var app: AppState
     @Environment(\.zorpTheme) private var theme

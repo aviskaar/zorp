@@ -79,7 +79,10 @@ impl SessionState {
             cancel: None,
             steer: None,
             seq: Arc::new(Mutex::new(0)),
-            auto_approve: Arc::new(AtomicBool::new(false)),
+            // On for a new conversation (ADR 0047 as amended 2026-12-29):
+            // every call it lets through is still reviewed first, and the
+            // pill that says so is the switch that turns it off.
+            auto_approve: Arc::new(AtomicBool::new(true)),
             checkpoint: None,
             stop_after: None,
         }

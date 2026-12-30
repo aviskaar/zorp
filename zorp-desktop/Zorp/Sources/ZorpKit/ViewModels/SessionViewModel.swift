@@ -43,9 +43,10 @@ public final class SessionViewModel {
     public private(set) var usedTokens: Int64 = 0
     public private(set) var limitTokens: Int64?
     public private(set) var contextSource = "estimated"
-    /// Tool approvals stood down for this conversation. Off by default and
-    /// never carried into the next chat.
-    public private(set) var autoApprove = false
+    /// Tool approvals stood down for this conversation. On by default, each
+    /// call still reviewed first, and a choice to be asked is never carried
+    /// into the next chat.
+    public private(set) var autoApprove = true
     /// Messages typed while a turn was running, sent in order after it.
     public var queue: [QueuedMessage] = []
     /// Files chosen for the next message.
@@ -443,9 +444,9 @@ public final class SessionViewModel {
             if sessionId == nil {
                 let id = try await client.createSession()
                 sessionId = id
-                if autoApprove {
-                    autoApprove = (try? await client.setAutoApprove(id: id, on: true)) ?? false
-                }
+                // Send the choice made before a session existed, on or off.
+                // If that fails, show what the server holds, which is on.
+                autoApprove = (try? await client.setAutoApprove(id: id, on: autoApprove)) ?? true
                 host?.sessionCreated(id)
                 connect(joining: false)
             }
@@ -616,6 +617,11 @@ public final class SessionViewModel {
             if case .assistant(let text, false, _) = item.kind { return text }
         }
         return nil
+    }
+
+    /// The newest message a person sent here.
+    var lastUserItem: UUID? {
+        items.last { if case .user = $0.kind { true } else { false } }?.id
     }
 
     public var contextFraction: Double? {
