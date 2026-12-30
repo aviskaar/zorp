@@ -292,7 +292,7 @@ impl WebApprover {
 
 impl Approver for WebApprover {
     fn confirm(&self, call: &ToolCall) -> bool {
-        if self.auto_approve.load(Ordering::SeqCst) {
+        if standing_yes_covers(&call.name) && self.auto_approve.load(Ordering::SeqCst) {
             let arguments = call.arguments.to_string();
             let verdict = self.safety_check(&call.name, &arguments);
             if verdict == Verdict::Safe {
@@ -327,6 +327,17 @@ impl Approver for WebApprover {
     }
 }
 
+/// Whether Auto mode may clear a call to this tool on the reviewer's word.
+///
+/// Not `schedule`: a job is a model run later with nobody watching, and the
+/// policy sends every call that changes one here so that a person approves
+/// it. A reviewer's SAFE is a model's opinion and is not that person, and
+/// Auto mode is on for a new session, so without this the Assistant could
+/// give itself a standing job that nobody ever saw.
+fn standing_yes_covers(tool: &str) -> bool {
+    tool != "schedule"
+}
+
 /// A tool name, made safe to put in one line of a transcript: control
 /// characters flattened to spaces and the whole thing cut to a bound, on a
 /// character boundary so the result stays valid UTF-8.
@@ -352,6 +363,13 @@ mod tests {
     /// A gate somebody answered is an answer. A gate that timed out or was
     /// abandoned is not, and the difference decides whether a checkpoint
     /// writes a rejection that kills a track or writes nothing at all.
+    #[test]
+    fn auto_mode_never_clears_a_scheduled_job() {
+        assert!(!standing_yes_covers("schedule"));
+        assert!(standing_yes_covers("run_command"));
+        assert!(standing_yes_covers("write_file"));
+    }
+
     #[test]
     fn only_a_real_answer_counts_as_one() {
         let gate = Arc::new(Gate::new());
