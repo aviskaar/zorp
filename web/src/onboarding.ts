@@ -119,6 +119,20 @@ export const AUTO_ROUTER_ID = "openrouter/auto";
 export const AUTO_ROUTER_NOTE =
   "OpenRouter picks the model for each message, paid models included. It is their router, not a zorp rule, and it can pick a model you pay for.";
 
+/** OpenRouter's router over its free models. Also a real model id. */
+export const FREE_ROUTER_ID = "openrouter/free";
+
+/**
+ * What the free router does, said as plainly as the other one.
+ *
+ * It is offered as free only when the listing priced it at zero, so the
+ * word comes from the provider's number and not from the id. What a free
+ * model costs instead is waiting, and a person who picks this so they can
+ * stop choosing should hear that before the first stalled turn.
+ */
+export const FREE_ROUTER_NOTE =
+  "OpenRouter picks the model for each message, from the models it serves at no charge. It is their router, not a zorp rule. Free models are rate limited, so a turn can be slow or refused.";
+
 function contextOf(detail: ModelDetail): number {
   return detail.context_length ?? 0;
 }
@@ -165,6 +179,11 @@ export function freeAutoPick(details: ModelDetail[]): ModelDetail | null {
     if (priceClass(detail) !== "free" || !answersWithTextOnly(detail)) {
       continue;
     }
+    // A router is priced at zero and states a large window, so it would win
+    // this pick and then be described as one model saved by its id.
+    if (detail.id === FREE_ROUTER_ID) {
+      continue;
+    }
     if (
       best === null ||
       contextOf(detail) > contextOf(best) ||
@@ -203,8 +222,9 @@ function choiceFor(detail: ModelDetail): ModelChoice {
  *
  * Only OpenRouter has any, and only for what its listing actually
  * contained. The router is offered when the listing names it, so a renamed
- * or withdrawn id is never presented as selectable. The free pick is
- * offered when there is at least one free model to pick from.
+ * or withdrawn id is never presented as selectable. The free router is
+ * offered when the listing names it and prices it at zero. The free pick
+ * is offered when there is at least one free model to pick from.
  */
 export function automaticChoices(preset: string, details: ModelDetail[]): ChoiceGroup | null {
   if (preset !== "openrouter") {
@@ -213,6 +233,10 @@ export function automaticChoices(preset: string, details: ModelDetail[]): Choice
   const choices: ModelChoice[] = [];
   if (details.some((detail) => detail.id === AUTO_ROUTER_ID)) {
     choices.push({ id: AUTO_ROUTER_ID, label: "AutoRouter", note: AUTO_ROUTER_NOTE });
+  }
+  const freeRouter = details.find((detail) => detail.id === FREE_ROUTER_ID);
+  if (freeRouter && priceClass(freeRouter) === "free") {
+    choices.push({ id: FREE_ROUTER_ID, label: "Free Models Router", note: FREE_ROUTER_NOTE });
   }
   const free = freeAutoPick(details);
   if (free) {

@@ -54,6 +54,11 @@ from the listing that came back: of the models priced at zero that the
 listing shows answering with text and nothing else, the one with the
 largest context window, ties broken by id. The rule is printed next to
 the choice and the concrete model id is what gets saved, not the rule.
+`openrouter/free`, OpenRouter's router over its free models, was added
+on 2026-12-29 under the same terms: offered only when the listing names
+it and states a price of zero, labelled as their router and not a zorp
+rule, and never chosen as the largest free model, because that choice
+promises one model saved by its id.
 
 **The modality half of that rule is not tidiness.** Run against the real
 listing, the first version handed a first-time user

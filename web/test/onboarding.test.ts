@@ -28,6 +28,7 @@ import { JSDOM } from "jsdom";
 import type { ModelDetail, Settings } from "../src/api.ts";
 import {
   AUTO_ROUTER_ID,
+  FREE_ROUTER_ID,
   automaticChoices,
   freeAutoPick,
   isFirstRun,
@@ -231,6 +232,48 @@ test("the router says it can pick a paid model and never that it picks free ones
   const note = group?.choices[0].note ?? "";
   assert.match(note, /paid models included/);
   assert.doesNotMatch(note, /best free/i);
+});
+
+test("the free router is offered only when the listing names it at a price of zero", () => {
+  const without = automaticChoices("openrouter", [free("a", 1000)]);
+  assert.deepEqual(
+    without?.choices.map((choice) => choice.id),
+    ["a"],
+  );
+
+  const listed = automaticChoices("openrouter", [
+    detail({ id: AUTO_ROUTER_ID, prompt_price: -1, completion_price: -1 }),
+    free(FREE_ROUTER_ID, 200000),
+    free("a", 1000),
+  ]);
+  assert.deepEqual(
+    listed?.choices.map((choice) => choice.id),
+    [AUTO_ROUTER_ID, FREE_ROUTER_ID, "a"],
+  );
+
+  // The id alone is not a price. If the listing stops stating zero for it,
+  // nothing here may go on calling it free.
+  const unpriced = automaticChoices("openrouter", [detail({ id: FREE_ROUTER_ID }), free("a", 1000)]);
+  assert.deepEqual(
+    unpriced?.choices.map((choice) => choice.id),
+    ["a"],
+  );
+});
+
+test("the free router says whose router it is and what free costs", () => {
+  const group = automaticChoices("openrouter", [free(FREE_ROUTER_ID, 200000)]);
+  const note = group?.choices[0].note ?? "";
+  assert.match(note, /OpenRouter picks/);
+  assert.match(note, /not a zorp rule/);
+  assert.match(note, /rate limit/);
+  assert.doesNotMatch(note, /best/i);
+});
+
+test("the free pick is a model and never a router", () => {
+  // The router's stated window is larger than most free models', so without
+  // this it wins the pick and is described as a fixed model saved by id.
+  assert.equal(freeAutoPick([free(FREE_ROUTER_ID, 200000), free("a", 1000)])?.id, "a");
+  assert.equal(freeAutoPick([free(FREE_ROUTER_ID, 200000)]), null);
 });
 
 test("the free pick says what rule picked it and saves a real model id", () => {
