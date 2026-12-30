@@ -7,13 +7,15 @@ public struct AssistantState: Decodable, Equatable, Sendable {
     public let running: Bool
     public let workspace: Bool
     public let now: Int64
+    /// The model's running summary of the thread, or nil before the first one.
+    public let summary: String?
     public let tasks: [AssistantTask]
     public let jobs: [AssistantJob]
     public let pings: [AssistantPing]
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
-        case running, workspace, now, tasks, jobs, pings
+        case running, workspace, now, summary, tasks, jobs, pings
     }
 }
 

@@ -924,9 +924,15 @@ resulting artifact, deliver it in the right form.
   scheduled job because the prompt may be model-written. Reminders ping and
   run no model. `GET /api/assistant`, `DELETE /api/assistant/jobs/:id` and
   `PUT`/`DELETE /api/assistant/tasks/:id` serve the tab, which polls and turns
-  new pings into notifications. Jobs run only while the app is open. Run
-  `cargo test -p zorp-agent` and `cargo test -p zorp-web --test assistant`
-  whenever it changes.
+  new pings into notifications. Jobs run only while the app is open. The
+  same `GET` carries `summary`, a running summary of the thread
+  (`zorp-agent/src/summary.rs`, ADR 0178): after a turn ends, once about 500
+  tokens of new conversation have built up, one model call folds the old
+  summary and the new messages into a new one. It is for the person only. It
+  is kept in columns on `sessions` and never in `messages`, no turn is seeded
+  with it, and a failed call keeps the old one. Run
+  `cargo test -p zorp-agent` and `cargo test -p zorp-web --test assistant
+  --test assistant_summary` whenever it changes.
 - `zorp-model-pkg/`, `zorp-runtime/` and `zorp-core/` are the on-device model
   platform (ADR 0155), consumed by the native apps in
   [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold
@@ -1205,7 +1211,7 @@ resulting artifact, deliver it in the right form.
   endpoints kept beside the main model, one of them the default for a new
   conversation. A conversation pins its connection and model on the session
   row, a turn may change them, a branch copies them, and every model call for
-  that conversation (turn, title, compaction, tool safety, skill offer) uses
+  that conversation (turn, title, summary, compaction, tool safety, skill offer) uses
   them. Bring your own key: a connection uses only its own key, typed and held
   in server memory and the Mac keychain, or read from the variable it names,
   and never falls back to `ZORP_API_KEY`. The settings file has no field for a

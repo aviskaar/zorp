@@ -5,7 +5,7 @@ import Testing
 
 // The JSON is what `zorp-web/src/assistant.rs` sends for `GET /api/assistant`.
 private let body = #"""
-{"session_id":"assistant","running":false,"workspace":true,"now":1800000000,
+{"session_id":"assistant","running":false,"workspace":true,"now":1800000000,"summary":"The build is green.",
  "tasks":[{"id":1,"text":"write the ADR","done":false,"created":1800000000}],
  "jobs":[{"id":2,"prompt":"check CI","schedule":{"kind":"every","minutes":30},"describe":"every 30 min","remind":false,"next_run":1800001800,"last_run":null}],
  "pings":[{"id":3,"at":1800000100,"text":"Reminder: stand up","job_id":4},{"id":5,"at":1800000200,"text":"Job #2 finished: check CI","job_id":null}]}
@@ -20,6 +20,14 @@ private let body = #"""
     #expect(state.jobs.first?.lastRun == nil)
     #expect(state.pings.map(\.id) == [3, 5])
     #expect(state.pings.first?.jobId == 4)
+    #expect(state.summary == "The build is green.")
+}
+
+@Test func aThreadWithNoSummaryYetDecodes() throws {
+    for summary in [#""summary":null,"#, ""] {
+        let json = body.replacingOccurrences(of: #""summary":"The build is green.","#, with: summary)
+        #expect(try JSONDecoder().decode(AssistantState.self, from: Data(json.utf8)).summary == nil)
+    }
 }
 
 @Test func localMeansLoopback() {

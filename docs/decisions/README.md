@@ -11,6 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
+| 0178 | 2026-12-30 | [The Assistant thread keeps a running summary, for the person only](0178-the-assistant-thread-keeps-a-running-summary.md) | accepted |
 | 0177 | 2026-12-29 | [Attachments are workspace files, and an image is also shown to the model](0177-attachments-are-workspace-files.md) | accepted |
 | 0172 | 2026-12-23 | [The agent is told its time limit, and commands fit inside it](0172-the-agent-is-told-its-time-limit-and-commands-fit-inside-it.md) | accepted |
 | 0171 | 2026-12-23 | [A message can be sent into a running turn](0171-a-message-can-be-sent-into-a-running-turn.md) | accepted |

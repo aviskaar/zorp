@@ -514,6 +514,10 @@ pub fn spawn_turn(
             Arc::clone(&seq),
         );
 
+        // The Assistant's running summary, under the same rule as the title:
+        // after the reply, on its own thread, and a failure changes nothing.
+        crate::assistant::spawn_summary(&session_id, settings.clone());
+
         // Queue only after the answer. The send is immediate and the one
         // indexer thread does the blocking work, so a missing local model
         // cannot slow or fail this turn. The periodic sweep is the catch-up

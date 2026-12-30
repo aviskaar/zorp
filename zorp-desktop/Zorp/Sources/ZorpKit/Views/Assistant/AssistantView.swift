@@ -11,7 +11,8 @@ enum AssistantSection: String, CaseIterable {
 
 /// The Assistant tab (ADR 0159). Until the one long thread has a message it
 /// is a greeting, an ask bar and three cards. After that it is a chat, with
-/// the tasks, the scheduled jobs and the recent pings in a side pane.
+/// a summary of it, the tasks, the scheduled jobs and the recent pings in a
+/// side pane.
 public struct AssistantView: View {
     @Bindable var app: AppState
     private var model: AssistantModel { app.assistant }
@@ -57,6 +58,8 @@ struct AssistantMain: View {
     /// The pane in a popover, when the page is too narrow for it beside the chat.
     @State private var showPopover = false
     @State private var width: CGFloat = 0
+    /// The summary card shows its first lines until the person asks for all.
+    @State private var wholeSummary = false
     private var model: AssistantModel { app.assistant }
     private var thread: SessionViewModel { model.thread }
     private var state: AssistantState? { model.state }
@@ -235,7 +238,7 @@ struct AssistantMain: View {
 
     // MARK: Side pane
 
-    /// The three cards stacked, the picked section in full. A new section is
+    /// The summary and the three cards stacked, the picked section in full. A new section is
     /// one more card here.
     private var pane: some View {
         ScrollViewReader { proxy in
@@ -259,6 +262,7 @@ struct AssistantMain: View {
                 .padding(.vertical, 12)
                 ScrollView {
                     VStack(spacing: 12) {
+                        if let summary = state?.summary { summaryCard(summary) }
                         tasksCard(limit: section == .tasks ? nil : 6).id(AssistantSection.tasks)
                         scheduledCard(limit: section == .scheduled ? nil : 4).id(AssistantSection.scheduled)
                         recentCard(limit: section == .recent ? nil : 3).id(AssistantSection.recent)
@@ -325,6 +329,28 @@ struct AssistantMain: View {
             .font(.zorp(13)).foregroundStyle(theme.muted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 4)
+    }
+
+    /// What the thread has covered, written by the model. Plain text: it is a
+    /// model's sentence, so nothing in it becomes a link.
+    private func summaryCard(_ summary: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            cardHeader("Summary", nil)
+            Text(verbatim: summary)
+                .font(.zorp(13)).foregroundStyle(theme.text)
+                .lineLimit(wholeSummary ? nil : 8)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if summary.count > 240 {
+                Button { wholeSummary.toggle() } label: {
+                    Text(wholeSummary ? "Show less" : "Show all")
+                        .font(.zorp(12)).underline().foregroundStyle(theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .zorpPanel()
     }
 
     private func tasksCard(limit: Int?) -> some View {
