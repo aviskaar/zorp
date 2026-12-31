@@ -13,7 +13,7 @@ use crate::model::{parse_assistant_completion, ModelCompletion};
 use crate::sandbox::CancelToken;
 use crate::BoxErr;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -45,6 +45,71 @@ pub const TRUNCATED: &str = "the stream ended before the provider said it had fi
 /// model reasoned past its cap without acting. Zorp's own word, never a
 /// provider's. See [`crate::identity::reasoning_cap`].
 pub const REASONING_CAP: &str = "reasoning_cap";
+
+/// The finish reason a reply carries when zorp stopped reading it because the
+/// model's reasoning was going round in a loop before it acted. Zorp's own
+/// word, never a provider's. See [`LoopWatch`] and ADR 0177.
+pub const REASONING_LOOP: &str = "reasoning_loop";
+
+/// Lines shorter than this are not counted: "Wait." or "Hmm." recur in any
+/// careful thought, and counting them would call ordinary thinking a loop.
+const LOOP_LINE_MIN: usize = 40;
+/// How many of the latest counted lines are looked at together.
+const LOOP_WINDOW: usize = 16;
+/// How many of those must each be at least the third copy of a line already
+/// written in this reply for the reply to count as a loop.
+const LOOP_REPEATS: usize = 13;
+
+/// Watches one reply's reasoning for a loop: the same lines written again and
+/// again, with nothing new between them.
+///
+/// Local models do this. In Terminal-Bench traces Inkling 2 Mini wrote "Let me
+/// check the disassembly at the offset 0x1a8e8." 190 times in one reply
+/// without making the call, and Nemotron did the same; such a reply ran until
+/// the reasoning cap or the time limit, 6 to 12 minutes of a 15 minute task.
+/// A line counts only from its third copy, so thinking that copies something
+/// out a second time (a table, a decoded string) is left alone. Replayed over
+/// 4,100 saved replies from six models, this fired on 35, 31 of them loops,
+/// and never on Muse, DeepSeek or Mistral.
+#[derive(Default)]
+struct LoopWatch {
+    counts: HashMap<String, u32>,
+    recent: VecDeque<bool>,
+    scanned: usize,
+    looping: bool,
+}
+
+impl LoopWatch {
+    /// Read the complete lines of `reasoning` not seen yet and say whether
+    /// the reply is looping. Once it is, it stays so.
+    fn observe(&mut self, reasoning: &str) -> bool {
+        if self.looping {
+            return true;
+        }
+        let Some(last) = reasoning[self.scanned..].rfind('\n') else {
+            return false;
+        };
+        let end = self.scanned + last + 1;
+        for line in reasoning[self.scanned..end].lines() {
+            let line = line.trim();
+            if line.chars().count() < LOOP_LINE_MIN {
+                continue;
+            }
+            let seen = self.counts.entry(line.to_string()).or_insert(0);
+            self.recent.push_back(*seen >= 2);
+            *seen += 1;
+            if self.recent.len() > LOOP_WINDOW {
+                self.recent.pop_front();
+            }
+            if self.recent.iter().filter(|r| **r).count() >= LOOP_REPEATS {
+                self.looping = true;
+                break;
+            }
+        }
+        self.scanned = end;
+        self.looping
+    }
+}
 
 /// How far short of the read timeout a failed read may measure and still be
 /// counted as that timeout.
@@ -694,6 +759,7 @@ pub struct DeltaAccumulator {
     finish_reason: String,
     usage: Option<Value>,
     gate: ThinkGate,
+    loops: LoopWatch,
 }
 
 impl DeltaAccumulator {
@@ -772,9 +838,16 @@ impl DeltaAccumulator {
         }
     }
 
-    /// The reply as far as it got, marked as stopped at the reasoning cap.
-    pub fn finish_capped(mut self) -> Result<ModelCompletion, BoxErr> {
-        self.finish_reason = REASONING_CAP.to_string();
+    /// Whether the reasoning so far is going round in a loop, while nothing
+    /// else has arrived. See [`LoopWatch`].
+    pub fn reasoning_is_looping(&mut self) -> bool {
+        self.content.is_empty() && self.tool_calls.is_empty() && self.loops.observe(&self.reasoning)
+    }
+
+    /// The reply as far as it got, marked with why zorp stopped reading it:
+    /// [`REASONING_CAP`] or [`REASONING_LOOP`].
+    pub fn finish_stopped(mut self, reason: &str) -> Result<ModelCompletion, BoxErr> {
+        self.finish_reason = reason.to_string();
         self.finish()
     }
 
@@ -819,6 +892,68 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    fn looping(text: &str) -> bool {
+        let mut watch = LoopWatch::default();
+        // Fed in uneven pieces, the way a stream arrives.
+        let mut so_far = String::new();
+        for piece in text.as_bytes().chunks(37) {
+            so_far.push_str(std::str::from_utf8(piece).unwrap());
+            if watch.observe(&so_far) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn the_same_lines_over_and_over_are_a_loop() {
+        let cycle = "Let me check the disassembly at the offset 0x1a8e8 first.\n\
+                     Actually, let me simplify and print only the faulting address.\n";
+        assert!(looping(&format!(
+            "Some context first.\n{}",
+            cycle.repeat(12)
+        )));
+    }
+
+    #[test]
+    fn copying_something_out_a_second_time_is_not_a_loop() {
+        let table: String = (0..20)
+            .map(|i| format!("transformer.layers.{i}.self_attn.out_proj.weight (128, 128)\n"))
+            .collect();
+        assert!(!looping(&format!(
+            "{table}Now compare with the saved file:\n{table}"
+        )));
+    }
+
+    #[test]
+    fn short_lines_never_count() {
+        assert!(!looping(&"Wait.\nHmm, no.\nOK.\n".repeat(200)));
+    }
+
+    #[test]
+    fn long_thinking_that_moves_on_is_not_a_loop() {
+        let text: String = (0..400)
+            .map(|i| {
+                format!(
+                    "Step {i}: the value at this point is {} and the next check follows.\n",
+                    i * 7
+                )
+            })
+            .collect();
+        assert!(!looping(&text));
+    }
+
+    #[test]
+    fn a_reply_that_has_started_acting_is_not_watched() {
+        let mut acc = DeltaAccumulator::new();
+        let line = "Let me check the disassembly at the offset 0x1a8e8 first.\n";
+        acc.apply(&json!({"choices": [{"delta": {"content": "Running it."}}]}).to_string());
+        for _ in 0..40 {
+            acc.apply(&json!({"choices": [{"delta": {"reasoning_content": line}}]}).to_string());
+        }
+        assert!(!acc.reasoning_is_looping());
+    }
 
     fn decode(chunks: &[&str]) -> Vec<String> {
         let mut d = SseDecoder::new();

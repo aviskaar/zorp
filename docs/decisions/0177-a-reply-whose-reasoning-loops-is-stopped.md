@@ -1,0 +1,41 @@
+---
+status: accepted
+date: 2026-12-30
+---
+
+# A reply whose reasoning loops is stopped
+
+**Decision:** while a reply streams, zorp watches its reasoning for a loop,
+for every model. It counts only lines of 40 characters or more, and a line
+counts as a repeat from its third copy in the same reply. When 13 of the
+latest 16 counted lines are such repeats and the reply has no text and no
+tool call yet, zorp stops reading it, marks it `reasoning_loop`, and tells
+the model to make the call it kept coming back to. Like a capped reply
+(ADR 0175), it never ends the run. A cancel from the person always wins:
+if theirs is raised, the read ends as a cancel, not as a loop.
+
+**Why.** In Terminal-Bench traces, Inkling 2 Mini and Nemotron wrote the same
+lines again and again without acting. One Inkling reply wrote "Let me check
+the disassembly at the offset 0x1a8e8." 190 times instead of running
+objdump once. Such a reply ran until the reasoning cap or the time limit:
+6 to 12 minutes of a 15 minute task. In 6 of Inkling's 9 replies that
+reached its cap, 74 to 94% of the lines were repeats, and the first repeat
+came within the first 2,000 to 15,000 characters. The cap (ADR 0176) stops
+such a reply only at 80,000 characters; this stops it near where the loop
+begins. Any long session can loop like this, so the guard is not tied to
+a model or a task.
+
+**Checked before shipping.** Replayed offline over the reasoning of 4,100
+saved replies from six models: it fired 35 times, and 31 of those were
+loops. The other 4 were thinking that copied something out a third time,
+such as a list of model layers. It fired 7 times on Inkling, 20 on Nemotron
+and 8 on Qwen. It never fired on Muse, or on DeepSeek V4.1 Flash or Mistral
+5 Nano over OpenRouter.
+
+**What it does not do.** Long thinking that moves on is left alone, and the
+caps stay for that. A loop whose wording changes a little each time is not
+caught, because only exact lines are compared.
+
+**How it is judged.** By how often it fires and what the model does next,
+not by a score on the 34 tasks. First on Inkling's time-outs plus some of
+its passes, then on full runs.

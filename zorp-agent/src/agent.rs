@@ -261,6 +261,14 @@ const THOUGHT_ONLY_NUDGE: &str = "Your reasoning reached the output limit before
 const REASONING_CAP_NUDGE: &str = "Your reasoning ran long without an action, so it was stopped. \
      Make a brief plan and make your next tool call now; you can think again once you see its result.";
 
+/// What the model is told after zorp stopped reading a reply whose reasoning
+/// was repeating the same lines. Like a capped reply it never ends the run,
+/// and each one costs a step. See ADR 0177.
+const REASONING_LOOP_NUDGE: &str =
+    "Your reasoning was repeating the same lines without an action, \
+     so it was stopped. Do the step you kept coming back to: make that tool call now, and think \
+     again once you see its result.";
+
 /// What the model is told after a reply that ended normally with no text and
 /// no tool call. That is not an answer: a model thought, then sent nothing.
 const EMPTY_REPLY_NUDGE: &str = "Your reply had no text and no tool call. \
@@ -1752,11 +1760,13 @@ impl Agent {
             let metadata = MessageMetadata::from(&telemetry);
             self.push_message(assistant_msg, metadata);
 
-            if msg.finish_reason == crate::streaming::REASONING_CAP {
-                self.push_message(
-                    Message::user(REASONING_CAP_NUDGE),
-                    MessageMetadata::default(),
-                );
+            let stopped_nudge = match msg.finish_reason.as_str() {
+                crate::streaming::REASONING_CAP => Some(REASONING_CAP_NUDGE),
+                crate::streaming::REASONING_LOOP => Some(REASONING_LOOP_NUDGE),
+                _ => None,
+            };
+            if let Some(nudge) = stopped_nudge {
+                self.push_message(Message::user(nudge), MessageMetadata::default());
                 step += 1;
                 continue;
             }
@@ -2973,6 +2983,27 @@ mod tests {
             .filter(|m| m.role == "user" && m.text() == REASONING_CAP_NUDGE)
             .count();
         assert_eq!(nudges, 4);
+    }
+
+    #[test]
+    fn a_reply_stopped_for_looping_gets_its_own_nudge_and_the_run_goes_on() {
+        let looped = AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: crate::streaming::REASONING_LOOP.to_string(),
+            reasoning_content: Some("Let me check it.\n".repeat(20)),
+        };
+        let model = Scripted::new(vec![looped.clone(), looped, text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(ref t) if t == "done"));
+        assert_eq!(model.remaining(), 0);
+        let nudges = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == REASONING_LOOP_NUDGE)
+            .count();
+        assert_eq!(nudges, 2);
     }
 
     #[test]
