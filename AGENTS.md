@@ -1156,7 +1156,13 @@ resulting artifact, deliver it in the right form.
   is a gateway relaying an
   upstream that failed rather than our wrong URL or model id, and it is
   retried on the status line or inside a 200 stream alike, while no delta
-  has reached the caller. And
+  has reached the caller. A free OpenRouter model (`openrouter/free` or a
+  `:free` one) that is rate limited, by a 429 or by an upstream error whose
+  `previous_errors` hold one, is waited for on the streaming path for up to
+  `FREE_RETRY_BUDGET_SECS` (300) per model call. Each wait is a `notice` the
+  person sees and Stop ends it, both variables still override it, and a
+  buffered call never does it, because nobody could see or stop it. See
+  ADR 0179. And
   every retry says so on stderr, for the same reason the bound above is
   loud. It came from a 250 crate calibration run losing 25 of its first
   48 attempts to one 429 whose own body said "Please retry shortly", and

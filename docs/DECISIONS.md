@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-30 | [0179](decisions/0179-a-rate-limited-free-model-is-waited-for.md) A rate limited free model is waited for, in view, for up to five minutes |
 | 2026-12-30 | [0178](decisions/0178-the-assistant-thread-keeps-a-running-summary.md) The Assistant thread keeps a running summary, for the person only |
 | 2026-12-29 | [0177](decisions/0177-attachments-are-workspace-files.md) Attachments are workspace files, and an image is also shown to the model |
 | 2026-12-23 | [0172](decisions/0172-the-agent-is-told-its-time-limit-and-commands-fit-inside-it.md) The agent is told its time limit, and commands fit inside it |
