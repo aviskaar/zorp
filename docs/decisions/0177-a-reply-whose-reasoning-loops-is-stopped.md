@@ -72,3 +72,10 @@ script that pulls out what it needs. A line that says "let me" (or "I'll",
 "I need to") followed by an action verb is a step: it is told to take it.
 Anything else is an idea it kept weighing: it is told to write its current
 best version to a file, run it, and let the result decide.
+
+**Third run (the 3 tasks that loop on ideas, 2026-12-31).** With the three
+messages, 3 of 19 stops were followed by a tool call (16%), against 6 of 21
+(29%) with the plain quote on the same tasks. All 3 still timed out. On
+samples this small that is no change either way, and the split is not yet
+earning its code: loops of an idea resisted every message we tried. Formula
+lines were also sorted as tool output, since they are mostly symbols.
