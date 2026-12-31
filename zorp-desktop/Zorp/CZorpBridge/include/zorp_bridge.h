@@ -15,7 +15,7 @@ int32_t zorp_bridge_repair_path(void);
 /// Attempts to bind requested_port (typically 7777). If occupied, binds ephemeral port 0.
 /// Delivers the successfully bound port into out_port.
 /// Returns 0 on success, or -1 on fatal failure.
-int32_t zorp_bridge_start_server(uint16_t requested_port, const char *resource_dir, uint16_t *out_port);
+int32_t zorp_bridge_start_server(uint16_t requested_port, uint16_t *out_port);
 
 /// Gracefully signals server cancellation and stops the Tokio runtime.
 void zorp_bridge_stop_server(void);

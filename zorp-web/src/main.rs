@@ -49,7 +49,6 @@ async fn main() {
         ui_dir: cli.ui_dir,
         workspace: cli.workspace,
         allow_origin: cli.allow_origin,
-        additional_ui_candidates: Vec::new(),
     };
 
     let running = match serve(options).await {

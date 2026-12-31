@@ -10,7 +10,6 @@ async fn serve_binds_ephemeral_port() {
         ui_dir: None,
         workspace: None,
         allow_origin: Vec::new(),
-        additional_ui_candidates: Vec::new(),
     };
 
     let running = serve(options).await.expect("serve should bind port 0");
@@ -20,12 +19,10 @@ async fn serve_binds_ephemeral_port() {
 }
 
 #[test]
-fn find_ui_checks_additional_candidates_first() {
+fn find_ui_uses_the_directory_it_was_given() {
     let dir = tempdir().unwrap();
-    let custom_ui = dir.path().join("bundle/web");
-    std::fs::create_dir_all(&custom_ui).unwrap();
-    std::fs::write(custom_ui.join("index.html"), "<html></html>").unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
 
-    let found = find_ui(None, std::slice::from_ref(&custom_ui));
-    assert_eq!(found, Some(custom_ui));
+    let found = find_ui(Some(dir.path().to_path_buf()));
+    assert_eq!(found.as_deref(), Some(dir.path()));
 }

@@ -1,5 +1,4 @@
 use std::net::{SocketAddr, TcpListener};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -11,7 +10,6 @@ use std::sync::Mutex;
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP_TX: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
 
-
 pub fn choose_port(preferred: u16) -> u16 {
     let bind_addr = format!("127.0.0.1:{preferred}");
     if TcpListener::bind(&bind_addr).is_ok() {
@@ -21,10 +19,7 @@ pub fn choose_port(preferred: u16) -> u16 {
     }
 }
 
-pub fn start_background_server(
-    preferred_port: u16,
-    bundle_resource_dir: Option<PathBuf>,
-) -> Result<SocketAddr, String> {
+pub fn start_background_server(preferred_port: u16) -> Result<SocketAddr, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("server is already running".to_string());
     }
@@ -36,7 +31,6 @@ pub fn start_background_server(
     if let Ok(mut guard) = STOP_TX.lock() {
         *guard = Some(stop_tx);
     }
-
 
     thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -52,15 +46,6 @@ pub fn start_background_server(
         };
 
         rt.block_on(async move {
-            let mut additional_candidates = Vec::new();
-            if let Some(ref res) = bundle_resource_dir {
-                additional_candidates.push(res.join("_up_").join("web"));
-                additional_candidates.push(res.join("web"));
-                additional_candidates.push(res.clone());
-            }
-            additional_candidates.push(PathBuf::from("../web"));
-            additional_candidates.push(PathBuf::from("web"));
-
             let options = ServeOptions {
                 bind: "127.0.0.1".to_string(),
                 port,
@@ -68,7 +53,6 @@ pub fn start_background_server(
                 ui_dir: None,
                 workspace: None,
                 allow_origin: Vec::new(),
-                additional_ui_candidates: additional_candidates,
             };
 
             match serve(options).await {
@@ -108,7 +92,6 @@ pub fn stop_server() {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
