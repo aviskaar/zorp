@@ -278,6 +278,23 @@ jobs:
             For macOS users, a standalone native desktop app (`Zorp.dmg`) is
             also attached to this release.
 
+            ### New in v0.14.0
+
+            - **Free OpenRouter models wait out a rate limit**: when
+              `openrouter/free` or any `:free` model is rate limited, Zorp
+              now waits and tries again instead of failing the turn. After
+              the usual quick retries it waits 20 to 30 seconds, then 40 to
+              60 seconds each time, for up to 5 minutes per model call, and
+              shows a line like "Free model is rate limited, trying again
+              in 40s" before each wait. Stop ends the wait at once. Paid
+              models and real errors such as a bad key still fail fast
+              (ADR 0179).
+            - **One command installs the Mac app**: run
+              `curl -fsSL https://zorp.dev/mac-install | bash` in Terminal.
+              It downloads the latest DMG, checks its checksum, copies
+              Zorp into Applications and opens it with no security prompt.
+              Quit Zorp first if it is running.
+
             ### New in v0.13.0
 
             - **A running summary of the Assistant thread**: the side pane
