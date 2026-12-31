@@ -55,3 +55,12 @@ step the model means to take, such as checking a directory again, so the
 quote names that step. If the line is a doubt rather than a step, the nudge
 asks the model to settle it with one command. This is judged the same way:
 the share of nudges followed by a tool call.
+
+**Second run (the 8 tasks where it fired, 2026-12-31).** With the quote,
+the guard fired 35 times instead of 75, and 14 of the next replies made a
+tool call (40%, up from 12%). One task went from 36 stops in a row to 9.
+Passes were the same, 2 of 8: getting out of a loop does not make the next
+attempt right. Where it still failed, the loop was the model restating its
+design ("sample from tails with probability ..."), so the quoted line named
+no step to take. That kind of loop may need a different nudge, such as
+writing the design down in a file and testing it.
