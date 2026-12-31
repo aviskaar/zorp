@@ -31,6 +31,10 @@ public final class SessionViewModel {
     public private(set) var sessionId: String?
     public var title: String
     public private(set) var items: [TimelineItem] = []
+    /// The answer being streamed, while `items` holds an empty streaming row
+    /// for it. Kept apart so a delta redraws that one row: a change to
+    /// `items` redraws the whole transcript.
+    public private(set) var streamingText = ""
     /// Feedback given on answers, by timeline item id: the work-log id once
     /// recorded, and the thumbs. Kept here, not in the row, because rows are
     /// recreated as the conversation scrolls.
@@ -207,18 +211,19 @@ public final class SessionViewModel {
         case .notice(let text):
             append(.notice(text: text))
         case .assistantDelta(let text):
-            if let id = streamingItem, let index = items.firstIndex(where: { $0.id == id }),
-               case .assistant(let sofar, _, _) = items[index].kind {
-                items[index].kind = .assistant(text: sofar + text, streaming: true, ordinal: nil)
+            if streamingItem != nil {
+                streamingText += text
             } else {
-                let item = TimelineItem(.assistant(text: text, streaming: true, ordinal: nil))
+                let item = TimelineItem(.assistant(text: "", streaming: true, ordinal: nil))
                 streamingItem = item.id
+                streamingText = text
                 items.append(item)
             }
         case .assistantWithdrawn:
             if let id = streamingItem {
                 items.removeAll { $0.id == id }
                 streamingItem = nil
+                streamingText = ""
             }
         case .assistant(let text):
             answers += 1
@@ -231,6 +236,7 @@ public final class SessionViewModel {
                 answers -= 1
             }
             streamingItem = nil
+            streamingText = ""
         case .approvalRequest(_, let tool, let arguments):
             append(.approval(tool: tool, arguments: arguments, decision: nil))
         case .checkpointRequest(_, let kind, let prompt):
@@ -361,7 +367,8 @@ public final class SessionViewModel {
         investigateItem = nil
         isRunning = false
         isThinking = false
-        streamingItem = nil
+        // `stop` can land here with no `done` behind it.
+        closeStream()
         // A pending card nobody answered is settled by the turn ending.
         settlePendingApprovals(allowed: false)
         for index in items.indices {
@@ -412,9 +419,10 @@ public final class SessionViewModel {
     /// answer the server counted, so it gets no ordinal and no Branch.
     private func closeStream() {
         guard let id = streamingItem else { return }
+        let text = streamingText
         streamingItem = nil
-        guard let index = items.firstIndex(where: { $0.id == id }),
-              case .assistant(let text, _, _) = items[index].kind else { return }
+        streamingText = ""
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             items.remove(at: index)
         } else {

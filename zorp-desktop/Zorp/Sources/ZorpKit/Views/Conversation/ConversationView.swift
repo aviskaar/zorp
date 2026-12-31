@@ -110,11 +110,14 @@ struct TranscriptView: View {
                 .frame(maxWidth: 784)
                 .frame(maxWidth: .infinity)
             }
-            .onChange(of: session.items) {
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
+            .onChange(of: session.items) { follow(proxy) }
+            .background(StreamFollower(session: session) { follow(proxy) })
             .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
         }
+    }
+
+    private func follow(_ proxy: ScrollViewProxy) {
+        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
     }
 
     private static func isUser(_ row: TimelineRowModel) -> Bool {
@@ -132,6 +135,17 @@ struct TranscriptView: View {
             ActivityGroupRow(lines: lines, session: session)
                 .id(row.id)
         }
+    }
+}
+
+/// Calls `onGrow` as the streaming answer grows. A view of its own, so that
+/// watching the text does not redraw the transcript it sits behind.
+private struct StreamFollower: View {
+    let session: SessionViewModel
+    let onGrow: () -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: session.streamingText.utf8.count) { onGrow() }
     }
 }
 

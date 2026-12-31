@@ -6,10 +6,10 @@ import SwiftUI
 /// the server's, so it shows only what is inside the workspace.
 public struct FilesPane: View {
     @Bindable var app: AppState
-    @State private var listing: [Artifact] = []
-    @State private var truncated = false
     @State private var selected: String?
     @State private var preview: Data?
+    /// The listing's entry for the file when the preview was read.
+    @State private var shown: Artifact?
     @State private var previewError: String?
     /// Folders folded shut in the list.
     @State private var collapsed: Set<String> = []
@@ -35,7 +35,7 @@ public struct FilesPane: View {
     }
 
     private var groups: [FileGroup] {
-        let byFolder = Dictionary(grouping: listing) { artifact -> String in
+        let byFolder = Dictionary(grouping: app.listing.files) { artifact -> String in
             let parts = artifact.path.split(separator: "/")
             return parts.count > 1 ? parts.dropLast().joined(separator: "/") : ""
         }
@@ -57,13 +57,15 @@ public struct FilesPane: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 16)
         .background(theme.chrome)
-        .task(id: app.filesGeneration) {
-            await load()
+        .onChange(of: app.fileToOpen, initial: true) {
             if let path = app.fileToOpen {
                 app.fileToOpen = nil
                 page = nil
                 selected = path
             }
+        }
+        .onChange(of: app.listing) {
+            if Self.isStale(shown, listed: entry) { Task { await open() } }
         }
         .onChange(of: selected) {
             allowsNetwork = false
@@ -73,6 +75,14 @@ public struct FilesPane: View {
         // New bytes are a new page: a rewrite never inherits the network
         // the person allowed for what was there before.
         .onChange(of: preview) { allowsNetwork = false }
+    }
+
+    private var entry: Artifact? { app.listing.files.first { $0.path == selected } }
+
+    /// Whether the file changed since its preview was read. A file the
+    /// listing no longer has keeps the preview it had.
+    static func isStale(_ shown: Artifact?, listed: Artifact?) -> Bool {
+        listed != nil && listed != shown
     }
 
     static func isPage(_ path: String) -> Bool {
@@ -203,7 +213,7 @@ public struct FilesPane: View {
                 }
                 .accessibilityLabel("Open a web page")
                 .help("Open a web page in this pane, such as localhost:3000")
-                Button { Task { await load() } } label: {
+                Button { Task { await app.refreshListing(); await open() } } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 22, height: 22).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Refresh")
@@ -225,7 +235,7 @@ public struct FilesPane: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    if listing.isEmpty {
+                    if app.listing.files.isEmpty {
                         Text(app.workspace?.configured == true ? "No files yet" : "No workspace chosen")
                             .font(.zorp(12)).foregroundStyle(theme.dim).padding(.horizontal, 8)
                     }
@@ -252,7 +262,7 @@ public struct FilesPane: View {
                             }
                         }
                     }
-                    if truncated {
+                    if app.listing.truncated {
                         Text("The list was capped by the server.").font(.zorp(11)).foregroundStyle(theme.dim).padding(8)
                     }
                 }
@@ -305,25 +315,19 @@ public struct FilesPane: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func load() async {
-        do {
-            let result = try await app.client.listArtifacts()
-            listing = result.files
-            truncated = result.truncated
-        } catch {
-            listing = []
-        }
-        if let selected, listing.contains(where: { $0.path == selected }) {
-            await open()
-        }
-    }
-
     private func open() async {
-        guard let selected else { preview = nil; return }
+        guard let path = selected else { preview = nil; return }
+        let entry = entry
+        shown = entry
         do {
-            preview = try await app.client.readArtifact(path: selected)
+            let data = try await app.client.readArtifact(path: path)
+            // Another file was picked, or a newer version is being read.
+            guard path == selected, entry == shown else { return }
+            preview = data
             previewError = nil
         } catch {
+            guard path == selected, entry == shown else { return }
+            shown = nil
             preview = nil
             previewError = error.localizedDescription
         }
