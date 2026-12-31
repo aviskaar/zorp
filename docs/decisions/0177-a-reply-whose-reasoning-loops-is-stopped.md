@@ -39,3 +39,19 @@ caught, because only exact lines are compared.
 **How it is judged.** By how often it fires and what the model does next,
 not by a score on the 34 tasks. First on Inkling's time-outs plus some of
 its passes, then on full runs.
+
+**First run (Inkling 2 Mini, 22 tasks, 2026-12-31).** The guard fired 75
+times in 8 tasks. It cut each loop early (about 4,000 characters of
+reasoning instead of 80,000), and time-outs on these tasks fell from 16 to
+11. Passes went from 9 to 11, which is within what one run moves by chance.
+But only 9 of the 75 replies after a nudge made a tool call. The rest looped
+again on the same lines: one task was stopped 36 times in a row. The
+looping reasoning is not sent back to the model, so it rebuilt the same
+thoughts from the same context, and the bare nudge did not change that.
+
+**Change.** The nudge now quotes the line the model repeated most (at least
+three times, at least 40 characters, cut to 200). Loops usually circle a
+step the model means to take, such as checking a directory again, so the
+quote names that step. If the line is a doubt rather than a step, the nudge
+asks the model to settle it with one command. This is judged the same way:
+the share of nudges followed by a tool call.

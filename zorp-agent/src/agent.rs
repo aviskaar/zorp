@@ -1766,6 +1766,22 @@ impl Agent {
                 _ => None,
             };
             if let Some(nudge) = stopped_nudge {
+                // A bare nudge rarely broke a loop: the looping reasoning is
+                // not sent back, so the model rebuilt the same thoughts from
+                // the same context. Quoting the line it kept repeating names
+                // the step it was circling. See ADR 0177.
+                let nudge = match msg
+                    .reasoning_content
+                    .as_deref()
+                    .filter(|_| msg.finish_reason == crate::streaming::REASONING_LOOP)
+                    .and_then(crate::streaming::most_repeated_line)
+                {
+                    Some(line) => format!(
+                        "{nudge} The line you kept repeating was: \"{line}\". If it names a \
+                         step, take that step now; if it is a doubt, settle it with one command."
+                    ),
+                    None => nudge.to_string(),
+                };
                 self.push_message(Message::user(nudge), MessageMetadata::default());
                 step += 1;
                 continue;
@@ -3004,6 +3020,28 @@ mod tests {
             .filter(|m| m.role == "user" && m.text() == REASONING_LOOP_NUDGE)
             .count();
         assert_eq!(nudges, 2);
+    }
+
+    #[test]
+    fn a_loop_nudge_quotes_the_line_the_model_kept_repeating() {
+        let line = "Let me check the /app directory again to see if the file is gone.";
+        let looped = AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: crate::streaming::REASONING_LOOP.to_string(),
+            reasoning_content: Some(format!("{line}\n").repeat(6)),
+        };
+        let model = Scripted::new(vec![looped, text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(ref t) if t == "done"));
+        let nudge = a
+            .messages
+            .iter()
+            .find(|m| m.role == "user" && m.text().starts_with(REASONING_LOOP_NUDGE))
+            .expect("nudged")
+            .text();
+        assert!(nudge.contains(line), "{nudge}");
     }
 
     #[test]

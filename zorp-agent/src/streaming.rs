@@ -54,6 +54,23 @@ pub const REASONING_LOOP: &str = "reasoning_loop";
 /// Lines shorter than this are not counted: "Wait." or "Hmm." recur in any
 /// careful thought, and counting them would call ordinary thinking a loop.
 const LOOP_LINE_MIN: usize = 40;
+/// The line a looping reply repeated most often, if one was repeated at least
+/// three times, cut to 200 characters. Loops usually circle a step the model
+/// means to take ("Let me check the /app directory again"), so quoting it back
+/// names that step. See ADR 0177.
+pub fn most_repeated_line(reasoning: &str) -> Option<String> {
+    let mut counts: HashMap<&str, u32> = HashMap::new();
+    for line in reasoning.lines().map(str::trim) {
+        if line.chars().count() >= LOOP_LINE_MIN {
+            *counts.entry(line).or_insert(0) += 1;
+        }
+    }
+    let (line, n) = counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))?;
+    (n >= 3).then(|| line.chars().take(200).collect())
+}
+
 /// How many of the latest counted lines are looked at together.
 const LOOP_WINDOW: usize = 16;
 /// How many of those must each be at least the third copy of a line already
@@ -904,6 +921,22 @@ mod tests {
             }
         }
         false
+    }
+
+    #[test]
+    fn the_most_repeated_long_line_is_found() {
+        let text = "Let me check the /app directory to see if the WAL file is gone.\n".repeat(4)
+            + &"Actually, maybe the WAL file was never written by SQLite at all.\n".repeat(3)
+            + "Hmm.\nHmm.\nHmm.\nHmm.\nHmm.\n";
+        assert_eq!(
+            most_repeated_line(&text).as_deref(),
+            Some("Let me check the /app directory to see if the WAL file is gone.")
+        );
+        assert_eq!(most_repeated_line("Hmm.\n".repeat(50).as_str()), None);
+        assert_eq!(
+            most_repeated_line(&"A line long enough to count, said only twice.\n".repeat(2)),
+            None
+        );
     }
 
     #[test]
