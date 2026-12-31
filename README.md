@@ -29,11 +29,11 @@ evidence-backed research agent underneath.
 [![Downloads](https://img.shields.io/github/downloads/aviskaar/zorp/total?style=flat-square)](docs/RELEASING.md#reading-download-counts)
 [![Part of Aviskaar](https://img.shields.io/badge/part%20of-Aviskaar-6f42c1?style=flat-square)](https://github.com/aviskaar)
 
-**[Download for Mac (.dmg)](https://github.com/aviskaar/zorp/releases/download/v0.13.0/Zorp-v0.13.0-universal.dmg)** · [Windows](https://github.com/aviskaar/zorp/releases/download/v0.13.0/zorp-v0.13.0-x86_64-pc-windows-msvc.zip) · [Linux x86_64](https://github.com/aviskaar/zorp/releases/download/v0.13.0/zorp-v0.13.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux arm64](https://github.com/aviskaar/zorp/releases/download/v0.13.0/zorp-v0.13.0-aarch64-unknown-linux-gnu.tar.gz)
+**[Download for Mac (.dmg)](https://github.com/aviskaar/zorp/releases/download/v0.14.0/Zorp-v0.14.0-universal.dmg)** · [Windows](https://github.com/aviskaar/zorp/releases/download/v0.14.0/zorp-v0.14.0-x86_64-pc-windows-msvc.zip) · [Linux x86_64](https://github.com/aviskaar/zorp/releases/download/v0.14.0/zorp-v0.14.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux arm64](https://github.com/aviskaar/zorp/releases/download/v0.14.0/zorp-v0.14.0-aarch64-unknown-linux-gnu.tar.gz)
 
 The downloads differ. See [what each download includes](https://docs.zorp.dev/reference/capability-matrix.html).
 
-**[zorp.dev](https://zorp.dev)** · [Docs](https://docs.zorp.dev) · [v0.13.0 release notes](https://github.com/aviskaar/zorp/releases/tag/v0.13.0) · [Q&A](https://github.com/aviskaar/zorp/discussions/categories/q-a) · [Contact](../../issues)
+**[zorp.dev](https://zorp.dev)** · [Docs](https://docs.zorp.dev) · [v0.14.0 release notes](https://github.com/aviskaar/zorp/releases/tag/v0.14.0) · [Q&A](https://github.com/aviskaar/zorp/discussions/categories/q-a) · [Contact](../../issues)
 
 </div>
 
