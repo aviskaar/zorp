@@ -97,7 +97,7 @@ public final class SessionViewModel {
         guard let id = sessionId else { return }
         do {
             let transcript = try await client.getSession(id: id)
-            items = TimelineItem.replay(transcript)
+            replace(with: TimelineItem.replay(transcript))
             answers = items.reduce(0) { count, item in
                 if case .assistant = item.kind { return count + 1 }
                 return count
@@ -108,7 +108,7 @@ public final class SessionViewModel {
             connectionSet = true
         } catch let error as APIError where error.status == 404 {
             // An in-memory session with nothing stored yet.
-            items = []
+            replace(with: [])
         } catch {
             loadError = error.localizedDescription
             append(.error(text: "Could not load this conversation: \(error.localizedDescription)"))
@@ -117,6 +117,14 @@ public final class SessionViewModel {
             autoApprove = on
         }
         connect(joining: true)
+    }
+
+    /// The streaming row goes with the old items, so the next delta has to
+    /// start a new one.
+    private func replace(with new: [TimelineItem]) {
+        items = new
+        streamingItem = nil
+        streamingText = ""
     }
 
     func connect(joining: Bool) {

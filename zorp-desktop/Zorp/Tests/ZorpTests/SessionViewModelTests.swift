@@ -190,6 +190,18 @@ func stubClient() -> ZorpClient {
         #expect(vm.streamingText == "ab")
     }
 
+    /// Opening again replaces the items, and the streaming row with them.
+    @Test func aDeltaAfterReopeningStartsARowOfItsOwn() async {
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4e")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "before")))
+        await vm.open()
+        #expect(vm.items.isEmpty)
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "after")))
+        #expect(vm.items.count == 1)
+        #expect(vm.streamingText == "after")
+        vm.close()
+    }
+
     /// `stop` answered with "nothing is running" ends the turn with no
     /// `done` frame, and what had streamed has to survive that.
     @Test func aStopWithNothingRunningKeepsWhatStreamed() async {
