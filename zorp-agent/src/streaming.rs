@@ -71,48 +71,6 @@ pub fn most_repeated_line(reasoning: &str) -> Option<String> {
     (n >= 3).then(|| line.chars().take(200).collect())
 }
 
-/// What the model is told to do about the line it kept repeating. Loops
-/// come in three kinds, and each needs a different way out: a step it kept
-/// meaning to take, tool output it kept re-reading in its head, or an idea it
-/// kept weighing. See ADR 0177.
-pub fn loop_way_out(line: &str) -> String {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let words = tokens
-        .iter()
-        .filter(|t| {
-            let t = t.trim_matches(|c: char| !c.is_alphanumeric());
-            t.len() >= 3 && t.chars().all(char::is_alphabetic)
-        })
-        .count();
-    if words * 2 < tokens.len() {
-        return format!(
-            "You kept re-reading tool output in your head, such as: \"{line}\". Do not decode \
-             it by eye: write a short script that pulls out what you need, and run it."
-        );
-    }
-    let lower = line.to_lowercase();
-    let names_a_step = ["let me ", "i'll ", "i will ", "i need to ", "next, "]
-        .iter()
-        .filter_map(|lead| lower.find(lead).map(|i| &lower[i + lead.len()..]))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .any(|verb| STEP_VERBS.contains(&verb.trim_matches(|c: char| !c.is_alphabetic())));
-    if names_a_step {
-        return format!("The line you kept repeating was: \"{line}\". Take that step now.");
-    }
-    format!(
-        "You kept going back over the same idea, such as: \"{line}\". Stop weighing it in your \
-         head: write your current best version to a file, run it, and let the result decide."
-    )
-}
-
-/// Verbs that make "let me ..." a step rather than more thinking.
-const STEP_VERBS: &[&str] = &[
-    "check", "run", "look", "read", "list", "test", "try", "open", "inspect", "write", "create",
-    "compile", "build", "verify", "grep", "search", "cat", "print", "dump", "install", "edit",
-    "fix", "make", "see", "find", "examine", "use", "call", "execute", "save", "add", "remove",
-    "delete", "update", "change", "copy", "move", "download", "start", "restart", "stop", "kill",
-];
-
 /// How many of the latest counted lines are looked at together.
 const LOOP_WINDOW: usize = 16;
 /// How many of those must each be at least the third copy of a line already
@@ -963,24 +921,6 @@ mod tests {
             }
         }
         false
-    }
-
-    #[test]
-    fn each_kind_of_repeated_line_gets_its_own_way_out() {
-        let step = loop_way_out("Let me check the config directory again to see what changed.");
-        assert!(step.contains("Take that step now"), "{step}");
-        let output = loop_way_out("0002e0 52 e5 74 64 04 00 00 00 b8 2d 00 00 00 00 00 00");
-        assert!(output.contains("short script"), "{output}");
-        let listing = loop_way_out("drwxr-xr-x 1 root root    22 Oct 31  2025 .");
-        assert!(listing.contains("short script"), "{listing}");
-        for idea in [
-            "Actually, let me reconsider the whole approach to the parser.",
-            "- With probability 1 - p: take the slow path instead.",
-            "Alternatively, maybe we can share one buffer between both readers:",
-        ] {
-            let out = loop_way_out(idea);
-            assert!(out.contains("write your current best version"), "{out}");
-        }
     }
 
     #[test]

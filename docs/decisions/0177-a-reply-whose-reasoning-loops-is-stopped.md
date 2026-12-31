@@ -79,3 +79,7 @@ messages, 3 of 19 stops were followed by a tool call (16%), against 6 of 21
 samples this small that is no change either way, and the split is not yet
 earning its code: loops of an idea resisted every message we tried. Formula
 lines were also sorted as tool output, since they are mostly symbols.
+
+So the split was taken out again. The nudge is back to the plain quoted
+line. The split can return if a full run shows loops on tool output or on a
+named step, which this rerun did not test.
