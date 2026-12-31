@@ -469,7 +469,7 @@ public struct Artifact: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-public struct ArtifactListing: Codable, Sendable {
+public struct ArtifactListing: Codable, Equatable, Sendable {
     public let files: [Artifact]
     public let truncated: Bool
 }

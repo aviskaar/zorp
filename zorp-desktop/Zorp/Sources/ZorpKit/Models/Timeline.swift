@@ -8,7 +8,8 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         /// `files` names what was attached. A name is untrusted text.
         case user(text: String, files: [String] = [])
         /// An answer. `ordinal` counts answers from 1, the way the server
-        /// counts them for branching. Model-authored text.
+        /// counts them for branching. Model-authored text. While it streams,
+        /// `text` is empty and `SessionViewModel.streamingText` holds it.
         case assistant(text: String, streaming: Bool, ordinal: Int?)
         case tool(name: String, phrase: String?, summary: String?, state: ActivityLine.State)
         case verify(command: String, passed: Bool)

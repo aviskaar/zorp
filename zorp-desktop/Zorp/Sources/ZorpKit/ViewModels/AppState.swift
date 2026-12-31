@@ -35,8 +35,10 @@ public final class AppState: SessionHost {
     /// The guided first run, over the whole window: a fresh install with
     /// nothing set up, and right after Reset Settings.
     public var showOnboarding = false
-    /// Bumped whenever the Files pane should list again.
-    public private(set) var filesGeneration = 0
+    /// The workspace's files as last listed. One copy, for the Files pane,
+    /// the links in answers and the check that opens the pane.
+    public private(set) var listing = ArtifactListing(files: [], truncated: false)
+    private var listingRequest = 0
     /// Whether the Files pane is open, and the file it should show.
     public var showFiles = false
     public var fileToOpen: String?
@@ -69,8 +71,12 @@ public final class AppState: SessionHost {
     /// RL Studio's state, shared with chat for feedback and the round banner.
     public let studio: DevModeModel
 
-    public init(baseURL: URL) {
-        client = ZorpClient(baseURL: baseURL)
+    public convenience init(baseURL: URL) {
+        self.init(client: ZorpClient(baseURL: baseURL))
+    }
+
+    init(client: ZorpClient) {
+        self.client = client
         studio = DevModeModel(client: client)
         assistant = AssistantModel(client: client)
         current = SessionViewModel(client: client)
@@ -109,7 +115,7 @@ public final class AppState: SessionHost {
             await loadModels(baseURL: settings.baseURL)
         }
         await refreshCapabilities()
-        await refreshKnownFiles()
+        await refreshListing()
         await studio.refreshAvailability()
         await assistant.start()
     }
@@ -314,8 +320,7 @@ public final class AppState: SessionHost {
         do {
             workspace = try await client.setWorkspace(path: path)
             banner = nil
-            filesGeneration += 1
-            await refreshKnownFiles()
+            await reloadFiles()
             if settings?.configured != true, !showOnboarding { wantsSettings = true }
             return true
         } catch {
@@ -418,7 +423,7 @@ public final class AppState: SessionHost {
     public func openFile(_ path: String) {
         fileToOpen = path
         showFiles = true
-        filesGeneration += 1
+        filesChanged()
     }
 
     public func sessionsChanged() {
@@ -430,14 +435,31 @@ public final class AppState: SessionHost {
     }
 
     public func filesChanged() {
-        filesGeneration += 1
-        Task { await refreshKnownFiles() }
+        Task { await reloadFiles() }
     }
 
-    public func refreshKnownFiles() async {
-        if let listing = try? await client.listArtifacts() {
-            knownFiles = Set(listing.files.map(\.path))
+    func reloadFiles() async {
+        await refreshListing()
+        // A turn that wrote files is worth a look, so open the pane on them.
+        if mode == .chat, !showFiles, !listing.files.isEmpty, current.items.contains(where: \.isTool) {
+            showFiles = true
         }
+    }
+
+    /// List the workspace again. Assigns only what changed, because every
+    /// answer on screen redraws when `knownFiles` is set.
+    public func refreshListing() async {
+        listingRequest += 1
+        let request = listingRequest
+        let fresh = try? await client.listArtifacts()
+        // Tool calls come in bursts. Only the newest answer counts, whatever
+        // order they arrive in.
+        guard request == listingRequest else { return }
+        let next = fresh ?? ArtifactListing(files: [], truncated: false)
+        if next != listing { listing = next }
+        guard fresh != nil else { return }
+        let paths = Set(next.files.map(\.path))
+        if paths != knownFiles { knownFiles = paths }
     }
 }
 

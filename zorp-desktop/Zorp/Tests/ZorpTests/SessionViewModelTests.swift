@@ -166,11 +166,51 @@ func stubClient() -> ZorpClient {
         vm.apply(ServerEvent(seq: 1, kind: .working))
         vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "Hel")))
         vm.apply(ServerEvent(seq: 3, kind: .assistantDelta(text: "lo")))
-        #expect(vm.items.last?.kind == .assistant(text: "Hello", streaming: true, ordinal: nil))
+        #expect(vm.items.last?.kind == .assistant(text: "", streaming: true, ordinal: nil))
+        #expect(vm.streamingText == "Hello")
         vm.apply(ServerEvent(seq: 4, kind: .assistant(text: "Hello")))
         #expect(vm.items.last?.kind == .assistant(text: "Hello", streaming: false, ordinal: 1))
+        #expect(vm.streamingText.isEmpty)
         vm.apply(ServerEvent(seq: 5, kind: .done))
         #expect(!vm.isRunning)
+    }
+
+    /// The transcript redraws when `items` changes, so a delta that touched
+    /// it would redraw every earlier message once per token.
+    @Test func aDeltaChangesTheStreamingTextAndNotTheItems() {
+        final class Flag: @unchecked Sendable { var raised = false }
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4c")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "a")))
+        let items = Flag(), text = Flag()
+        withObservationTracking { _ = vm.items } onChange: { items.raised = true }
+        withObservationTracking { _ = vm.streamingText } onChange: { text.raised = true }
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "b")))
+        #expect(text.raised)
+        #expect(!items.raised)
+        #expect(vm.streamingText == "ab")
+    }
+
+    /// Opening again replaces the items, and the streaming row with them.
+    @Test func aDeltaAfterReopeningStartsARowOfItsOwn() async {
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4e")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "before")))
+        await vm.open()
+        #expect(vm.items.isEmpty)
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "after")))
+        #expect(vm.items.count == 1)
+        #expect(vm.streamingText == "after")
+        vm.close()
+    }
+
+    /// `stop` answered with "nothing is running" ends the turn with no
+    /// `done` frame, and what had streamed has to survive that.
+    @Test func aStopWithNothingRunningKeepsWhatStreamed() async {
+        StubProtocol.reset(["POST /api/sessions/s4d/stop": (409, "nothing is running")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4d")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "half an ")))
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "answer")))
+        await vm.stop()
+        #expect(vm.items.map(\.kind) == [.assistant(text: "half an answer", streaming: false, ordinal: nil)])
     }
 
     @Test func theAnswerLandsAfterTheToolsItFollows() {
@@ -203,6 +243,8 @@ func stubClient() -> ZorpClient {
         vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "partial")))
         vm.apply(ServerEvent(seq: 2, kind: .assistantWithdrawn(events: 1, reask: 1, bound: 2)))
         #expect(vm.items.isEmpty)
+        vm.apply(ServerEvent(seq: 3, kind: .assistantDelta(text: "again")))
+        #expect(vm.streamingText == "again")
     }
 
     @Test func aToolLineStartsRunningAndSettlesInPlace() {

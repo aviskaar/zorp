@@ -224,25 +224,31 @@ extension EnvironmentValues {
 
 public struct MarkdownView: View {
     public let text: String
-    private let blocks: [MarkdownBlock]
-    @Environment(\.workspaceFiles) private var files
-    @Environment(\.zorpTheme) private var theme
 
     public init(_ text: String) {
         self.text = text
-        self.blocks = MarkdownBlock.parse(text)
     }
 
+    /// Parsed here and not in `init`: a row redrawn with the text it had
+    /// skips this, and each block that did not change skips its own body.
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                view(for: block)
+            ForEach(Array(MarkdownBlock.parse(text).enumerated()), id: \.offset) { _, block in
+                MarkdownBlockView(block: block)
             }
         }
         .font(.zorp(14))
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+/// One block. Its inline Markdown is parsed when the block changes, so a
+/// streaming answer parses its last block and not all of them.
+private struct MarkdownBlockView: View {
+    let block: MarkdownBlock
+    @Environment(\.workspaceFiles) private var files
+    @Environment(\.zorpTheme) private var theme
 
     /// Code spans in mono, accent on an accent-tinted ground.
     private func styled(_ text: AttributedString) -> AttributedString {
@@ -255,8 +261,7 @@ public struct MarkdownView: View {
         return text
     }
 
-    @ViewBuilder
-    private func view(for block: MarkdownBlock) -> some View {
+    var body: some View {
         switch block {
         case .heading(let level, let text):
             Text(inline(text, files: files))
