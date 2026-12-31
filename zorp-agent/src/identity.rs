@@ -73,7 +73,10 @@ pub fn reasoning_cap(model: &str) -> Option<usize> {
 /// reasoning and timed out on half its tasks, Qwen did the same on a few
 /// and wrote its answer only at the end, if at all,
 /// and Muse thought briefly but lost its time to long installs and said
-/// "done" with a requirement still unmet. See ADR 0173.
+/// "done" with a requirement still unmet. Mistral 5 Nano thought briefly too
+/// (no reply over 9k characters in its time-outs), and 6 of its 9 misses were
+/// a confident "done" on a wrong result, four of them with half the time
+/// still unused. See ADR 0173.
 pub fn model_notes(model: &str) -> Option<&'static str> {
     let model = model.to_lowercase();
     if model.contains("nemotron") {
@@ -99,6 +102,13 @@ a large package or fetching code from the network.",
 package, and run anything that may take minutes with a timeout. Before you say \
 a task is done, run a command that shows each requirement is met, and fix \
 anything it shows is still wrong.",
+        )
+    } else if model.contains("mistral") {
+        Some(
+            "Before you say a task is done, check the result against each requirement \
+the task states, by running it the way the task describes, and fix anything \
+that does not match. If time is left, spend it on that check rather than \
+finishing early.",
         )
     } else {
         None
@@ -139,6 +149,8 @@ mod tests {
         assert!(qwen.contains("run it"));
         assert!(qwen.contains("first working version"));
         assert!(muse.contains("each requirement"));
+        let mistral = model_notes("mistral-5-nano-64k:latest").unwrap();
+        assert!(mistral.contains("each requirement"));
         assert_eq!(model_notes("gpt-4o"), None);
         assert_eq!(model_notes("qwen3-coder:30b"), None);
         assert_eq!(reasoning_cap("qwen4:latest"), Some(64_000));

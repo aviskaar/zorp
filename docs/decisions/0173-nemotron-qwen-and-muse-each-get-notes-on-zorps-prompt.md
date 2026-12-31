@@ -57,3 +57,14 @@ behaviour, and a note can only cut the trials.
 **How it is judged.** By whether the pattern each note targets disappears
 from that model's traces, run on its failing tasks plus a passing sample,
 not by the total score, which moves by about four tasks a run by chance.
+
+## Mistral 5 Nano (2026-12-31)
+
+Its local baseline scored 25 of 34. Its reasoning stayed short: no reply in
+its three time-outs went past 9k characters, so a cap has nothing to stop.
+Six of its nine misses ended in a confident "done" on a wrong result, and
+four of those finished with about half the task's time unused. That is the
+pattern Muse's note answers, so Mistral gets the same kind of note: check
+the result against each stated requirement before finishing, and spend any
+time left on that check. It is judged the same way as the others, by
+whether early wrong finishes drop on a full run.
