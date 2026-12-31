@@ -5192,6 +5192,29 @@ mod tests {
     }
 
     #[test]
+    fn writing_the_same_content_over_and_over_stops_the_run() {
+        // Nemotron wrote the same 13 lines to one file 130 times in a
+        // Terminal-Bench run. Each write used to count as a change, which
+        // reset the repeat guard every time.
+        let dir = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({"path": "run.py", "content": "print(1)\n"});
+        let replies: Vec<_> = (0..12)
+            .map(|_| wants_tool_with("write_file", args.clone()))
+            .collect();
+        let model = Scripted::new(replies);
+        let mut a = Agent::new(
+            Box::new(model),
+            "sys",
+            20,
+            dir.path().to_path_buf(),
+            cancel_token(),
+            ApprovalMode::AutoApprove,
+        )
+        .register(Box::new(crate::tools::fs::WriteFile));
+        assert!(matches!(a.run("write run.py"), Outcome::RepeatedAction));
+    }
+
+    #[test]
     fn a_varied_failing_edit_is_corrected_twice_and_then_stops_the_run() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
