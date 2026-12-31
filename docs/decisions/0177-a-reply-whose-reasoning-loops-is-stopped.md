@@ -64,3 +64,11 @@ attempt right. Where it still failed, the loop was the model restating its
 design ("sample from tails with probability ..."), so the quoted line named
 no step to take. That kind of loop may need a different nudge, such as
 writing the design down in a file and testing it.
+
+**Change.** The quoted line now comes with a way out that fits its kind.
+A line that is mostly not words (a hex dump, a directory listing) is tool
+output the model kept re-reading in its head: it is told to write a short
+script that pulls out what it needs. A line that says "let me" (or "I'll",
+"I need to") followed by an action verb is a step: it is told to take it.
+Anything else is an idea it kept weighing: it is told to write its current
+best version to a file, run it, and let the result decide.

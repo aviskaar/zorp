@@ -1768,18 +1768,15 @@ impl Agent {
             if let Some(nudge) = stopped_nudge {
                 // A bare nudge rarely broke a loop: the looping reasoning is
                 // not sent back, so the model rebuilt the same thoughts from
-                // the same context. Quoting the line it kept repeating names
-                // the step it was circling. See ADR 0177.
+                // the same context. Quoting the line it kept repeating, with
+                // a way out that fits its kind, names what to do. See ADR 0177.
                 let nudge = match msg
                     .reasoning_content
                     .as_deref()
                     .filter(|_| msg.finish_reason == crate::streaming::REASONING_LOOP)
                     .and_then(crate::streaming::most_repeated_line)
                 {
-                    Some(line) => format!(
-                        "{nudge} The line you kept repeating was: \"{line}\". If it names a \
-                         step, take that step now; if it is a doubt, settle it with one command."
-                    ),
+                    Some(line) => format!("{nudge} {}", crate::streaming::loop_way_out(&line)),
                     None => nudge.to_string(),
                 };
                 self.push_message(Message::user(nudge), MessageMetadata::default());
