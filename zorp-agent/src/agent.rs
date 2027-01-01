@@ -196,20 +196,38 @@ const DENIAL_STREAK_LIMIT: usize = 3;
 /// Identical tool call + result + change-count observations, among the last
 /// `REPEAT_WINDOW` calls, that trip the repeat guard and end a run early.
 ///
-/// The first trip in a run does not end it. The model is sent
-/// `REPEAT_CORRECTION` once and the streak starts over; a second trip ends
-/// the run with `Outcome::RepeatedAction`, so a stuck model makes six
-/// identical calls, not three. A small local model often recovers when told,
-/// and one that does not still stops. `FailureGuard` below shares the one
-/// correction and the stop. See docs/DECISIONS.md (2026-12-22).
+/// The first `REPEAT_CORRECTIONS` trips in a run do not end it. Each sends
+/// the model `repeat_correction` and starts the streak over; the next trip
+/// ends the run with `Outcome::RepeatedAction`. A small local model often
+/// recovers when told, and one that does not still stops. `FailureGuard`
+/// below shares the corrections and the stop. See docs/DECISIONS.md
+/// (2026-12-22, 2026-12-26).
 const REPEAT_STREAK_LIMIT: usize = 3;
 
-/// What the model is told the first time the repeat guard trips. A user
-/// message, like the verifier's observation, because a system message in the
-/// middle of a transcript breaks some chat templates.
-const REPEAT_CORRECTION: &str = "The same tool call returned the same result 3 times in your \
-     last few calls and nothing changed. Repeating it will not help. Try a different approach, or give your \
-     final answer.";
+/// Corrections the repeat and failure guards send in one run before the next
+/// trip ends it. Two, because Nemotron ignored a single generic correction in
+/// Terminal-Bench round 3: it said "let me write a script" and sent the same
+/// `read_file` call again, twice, with most of its time left.
+const REPEAT_CORRECTIONS: usize = 2;
+
+/// What the model is told when the repeat guard trips. It names the call,
+/// because a model that is told only "the same call" goes on to make it. A
+/// user message, like the verifier's observation, because a system message
+/// in the middle of a transcript breaks some chat templates.
+fn repeat_correction(call: &crate::model::ToolCall) -> String {
+    let arguments: String = call_identity(call)
+        .split_once('\n')
+        .map_or("", |(_, arguments)| arguments)
+        .chars()
+        .take(200)
+        .collect();
+    format!(
+        "You called {} with {arguments} 3 times in your last few calls and got the same result \
+         each time, and nothing changed. Do not make that call again. Use a different tool or a \
+         different command: for example, one command or script that does the work in one step.",
+        call.name
+    )
+}
 
 /// How many times one step is asked again after the provider dropped the
 /// answer part way through the stream.
@@ -236,11 +254,41 @@ const THOUGHT_ONLY_RETRIES: usize = 2;
 const THOUGHT_ONLY_NUDGE: &str = "Your reasoning reached the output limit before you acted. \
      Stop thinking and make your next tool call now.";
 
+/// What the model is told after zorp stopped reading a reply that reasoned
+/// past its model's cap without acting. Not bounded like the nudges above: a
+/// capped reply is zorp's choice, not the model failing, so it never ends the
+/// run, and each one still costs a step. See ADR 0175.
+const REASONING_CAP_NUDGE: &str = "Your reasoning ran long without an action, so it was stopped. \
+     Make a brief plan and make your next tool call now; you can think again once you see its result.";
+
+/// What the model is told after zorp stopped reading a reply whose reasoning
+/// was repeating the same lines. Like a capped reply it never ends the run,
+/// and each one costs a step. See ADR 0180.
+const REASONING_LOOP_NUDGE: &str =
+    "Your reasoning was repeating the same lines without an action, \
+     so it was stopped. Do the step you kept coming back to: make that tool call now, and think \
+     again once you see its result.";
+
 /// What the model is told after a reply that ended normally with no text and
 /// no tool call. That is not an answer: a model thought, then sent nothing.
 const EMPTY_REPLY_NUDGE: &str = "Your reply had no text and no tool call. \
      If there is more to do, make your next tool call now. If the task is done, \
      say what you did.";
+
+/// What the model is told after a final reply that stops inside an open
+/// backtick. In Terminal-Bench round 3 Nemotron's answer ended "Note the eos
+/// token is `": it began to write a tokenizer's end-of-text token, and the
+/// server took that text as the end of the reply. The cut reply is not an
+/// answer, so the model is asked to go on.
+const CUT_REPLY_NUDGE: &str = "Your reply stopped in the middle, inside an open backtick. If you \
+     were writing a special token such as an end-of-text marker, the server took it as the end \
+     of your reply: name it without writing it out. Continue from where you stopped.";
+
+/// A reply that ends inside inline code or a code fence has an odd number of
+/// backticks. A finished reply closes what it opens.
+fn ends_inside_backticks(text: &str) -> bool {
+    text.matches('`').count() % 2 == 1
+}
 
 /// How many summaries one turn may write before it gives up.
 ///
@@ -1493,8 +1541,8 @@ impl Agent {
         let mut step = 0;
         let mut repeats = RepeatGuard::default();
         let mut failures = FailureGuard::default();
-        // The repeat guard corrects once per run and stops the second time.
-        let mut repeat_corrected = false;
+        // The guards correct `REPEAT_CORRECTIONS` times per run, then stop.
+        let mut repeat_corrections = 0usize;
         let mut correction_due: Option<String> = None;
         let mut failed_verify_changes: Option<usize> = None;
         let mut failed_verify_attempts = 0;
@@ -1740,6 +1788,32 @@ impl Agent {
             let metadata = MessageMetadata::from(&telemetry);
             self.push_message(assistant_msg, metadata);
 
+            let stopped_nudge = match msg.finish_reason.as_str() {
+                crate::streaming::REASONING_CAP => Some(REASONING_CAP_NUDGE),
+                crate::streaming::REASONING_LOOP => Some(REASONING_LOOP_NUDGE),
+                _ => None,
+            };
+            if let Some(nudge) = stopped_nudge {
+                // A bare nudge rarely broke a loop: the looping reasoning is
+                // not sent back, so the model rebuilt the same thoughts from
+                // the same context. Quoting the line it kept repeating names
+                // the step it was circling. See ADR 0180.
+                let nudge = match msg
+                    .reasoning_content
+                    .as_deref()
+                    .filter(|_| msg.finish_reason == crate::streaming::REASONING_LOOP)
+                    .and_then(crate::streaming::most_repeated_line)
+                {
+                    Some(line) => format!(
+                        "{nudge} The line you kept repeating was: \"{line}\". If it names a \
+                         step, take that step now; if it is a doubt, settle it with one command."
+                    ),
+                    None => nudge.to_string(),
+                };
+                self.push_message(Message::user(nudge), MessageMetadata::default());
+                step += 1;
+                continue;
+            }
             if msg.tool_calls.is_empty() {
                 // The provider stopped the model at its output limit. What
                 // came back is the front half of something, not an answer,
@@ -1789,6 +1863,16 @@ impl Agent {
                          (retry {thought_only_cuts} of {THOUGHT_ONLY_RETRIES})"
                     );
                     self.push_message(Message::user(EMPTY_REPLY_NUDGE), MessageMetadata::default());
+                    step += 1;
+                    continue;
+                }
+                if ends_inside_backticks(&msg.content) && thought_only_cuts < THOUGHT_ONLY_RETRIES {
+                    thought_only_cuts += 1;
+                    eprintln!(
+                        "zorp-agent: the reply stopped inside an open backtick; asking the model \
+                         to continue (retry {thought_only_cuts} of {THOUGHT_ONLY_RETRIES})"
+                    );
+                    self.push_message(Message::user(CUT_REPLY_NUDGE), MessageMetadata::default());
                     step += 1;
                     continue;
                 }
@@ -1996,7 +2080,7 @@ impl Agent {
                 let identical = repeats.observe(call, &out.content, changes);
                 let failing = failures.observe(call, &out.summary, changes);
                 let correction = if identical {
-                    Some(REPEAT_CORRECTION.to_string())
+                    Some(repeat_correction(call))
                 } else {
                     failing
                 };
@@ -2011,7 +2095,7 @@ impl Agent {
                     MessageMetadata::default(),
                 );
                 if let Some(correction) = correction {
-                    if repeat_corrected {
+                    if repeat_corrections == REPEAT_CORRECTIONS {
                         stop = Some(Outcome::RepeatedAction);
                         break;
                     }
@@ -2020,7 +2104,7 @@ impl Agent {
                     // in this reply has its result, because a message between
                     // a call and its result is a transcript a provider may
                     // refuse.
-                    repeat_corrected = true;
+                    repeat_corrections += 1;
                     correction_due = Some(correction);
                     repeats = RepeatGuard::default();
                     failures = FailureGuard::default();
@@ -2921,6 +3005,71 @@ mod tests {
         assert!(reason.contains("finish_reason=length"), "{reason}");
         assert!(reason.contains("after 0 bytes"), "{reason}");
         assert_eq!(model.remaining(), 1, "asked more than three times");
+    }
+
+    #[test]
+    fn a_reply_stopped_at_the_reasoning_cap_is_asked_again_without_ending_the_run() {
+        let capped = || AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: crate::streaming::REASONING_CAP.to_string(),
+            reasoning_content: Some("thinking ".repeat(100)),
+        };
+        // More caps than any bounded nudge allows, then an answer.
+        let model = Scripted::new(vec![capped(), capped(), capped(), capped(), text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(_)));
+        assert_eq!(model.remaining(), 0);
+        let nudges = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == REASONING_CAP_NUDGE)
+            .count();
+        assert_eq!(nudges, 4);
+    }
+
+    #[test]
+    fn a_reply_stopped_for_looping_gets_its_own_nudge_and_the_run_goes_on() {
+        let looped = AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: crate::streaming::REASONING_LOOP.to_string(),
+            reasoning_content: Some("Let me check it.\n".repeat(20)),
+        };
+        let model = Scripted::new(vec![looped.clone(), looped, text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(ref t) if t == "done"));
+        assert_eq!(model.remaining(), 0);
+        let nudges = a
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.text() == REASONING_LOOP_NUDGE)
+            .count();
+        assert_eq!(nudges, 2);
+    }
+
+    #[test]
+    fn a_loop_nudge_quotes_the_line_the_model_kept_repeating() {
+        let line = "Let me check the /app directory again to see if the file is gone.";
+        let looped = AssistantMessage {
+            content: String::new(),
+            tool_calls: vec![],
+            finish_reason: crate::streaming::REASONING_LOOP.to_string(),
+            reasoning_content: Some(format!("{line}\n").repeat(6)),
+        };
+        let model = Scripted::new(vec![looped, text("done")]);
+        let mut a = agent(model.clone());
+
+        assert!(matches!(a.run("fix it"), Outcome::Complete(ref t) if t == "done"));
+        let nudge = a
+            .messages
+            .iter()
+            .find(|m| m.role == "user" && m.text().starts_with(REASONING_LOOP_NUDGE))
+            .expect("nudged")
+            .text();
+        assert!(nudge.contains(line), "{nudge}");
     }
 
     #[test]
@@ -4626,9 +4775,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_cut_inside_a_backtick_is_asked_to_continue() {
+        let replies = vec![
+            text("The eos token is `"),
+            text("The eos token is the end-of-text marker."),
+        ];
+        let mut a = configured_agent(Scripted::new(replies), ApprovalMode::NonInteractive);
+        match a.run("hi") {
+            Outcome::Complete(answer) => {
+                assert_eq!(answer, "The eos token is the end-of-text marker.")
+            }
+            other => panic!("expected Complete, got {}", other.describe()),
+        }
+        assert!(a
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.text() == CUT_REPLY_NUDGE));
+        assert!(ends_inside_backticks("a ```sh\nls"));
+        assert!(!ends_inside_backticks("use `ls` and\n```sh\nls\n```"));
+    }
+
+    #[test]
     fn three_identical_no_change_observations_stop() {
-        // Three trip the guard and earn one correction; three more stop.
-        let model = Scripted::new((0..6).map(|_| wants_tool("read_file")).collect());
+        // Each three trip the guard; two earn a correction, the third stops.
+        let model = Scripted::new((0..9).map(|_| wants_tool("read_file")).collect());
         let left = model.clone();
         let mut a =
             configured_agent(model, ApprovalMode::NonInteractive).register(Box::new(StaticNamed {
@@ -4636,17 +4806,13 @@ mod tests {
                 content: "same",
             }));
         assert!(matches!(a.run("hi"), Outcome::RepeatedAction));
-        assert_eq!(
-            left.remaining(),
-            0,
-            "the run stopped before the second trip"
-        );
+        assert_eq!(left.remaining(), 0, "the run stopped before the third trip");
         let corrections = a
             .messages
             .iter()
-            .filter(|m| m.role == "user" && m.text() == REPEAT_CORRECTION)
+            .filter(|m| m.role == "user" && m.text().starts_with("You called read_file with "))
             .count();
-        assert_eq!(corrections, 1);
+        assert_eq!(corrections, 2);
     }
 
     #[test]
@@ -4665,7 +4831,12 @@ mod tests {
         // The correction comes after the third result, never before it.
         let roles: Vec<&str> = a.messages.iter().map(|m| m.role.as_str()).collect();
         assert_eq!(roles[roles.len() - 3..], ["tool", "user", "assistant"]);
-        assert_eq!(a.messages[a.messages.len() - 2].text(), REPEAT_CORRECTION);
+        let correction = a.messages[a.messages.len() - 2].text();
+        assert!(
+            correction.starts_with("You called read_file with ")
+                && correction.contains("Do not make that call again"),
+            "{correction}"
+        );
     }
 
     /// Both calls of one reply get their results before the correction, so
@@ -5161,10 +5332,33 @@ mod tests {
     }
 
     #[test]
-    fn a_varied_failing_edit_is_corrected_once_and_then_stops_the_run() {
+    fn writing_the_same_content_over_and_over_stops_the_run() {
+        // Nemotron wrote the same 13 lines to one file 130 times in a
+        // Terminal-Bench run. Each write used to count as a change, which
+        // reset the repeat guard every time.
+        let dir = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({"path": "run.py", "content": "print(1)\n"});
+        let replies: Vec<_> = (0..12)
+            .map(|_| wants_tool_with("write_file", args.clone()))
+            .collect();
+        let model = Scripted::new(replies);
+        let mut a = Agent::new(
+            Box::new(model),
+            "sys",
+            20,
+            dir.path().to_path_buf(),
+            cancel_token(),
+            ApprovalMode::AutoApprove,
+        )
+        .register(Box::new(crate::tools::fs::WriteFile));
+        assert!(matches!(a.run("write run.py"), Outcome::RepeatedAction));
+    }
+
+    #[test]
+    fn a_varied_failing_edit_is_corrected_twice_and_then_stops_the_run() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
-        let replies: Vec<_> = (0..8)
+        let replies: Vec<_> = (0..12)
             .map(|n| {
                 let call = patch_call("a.txt", &format!("not in the file {n}"));
                 wants_tool_with("apply_patch", call.arguments)
@@ -5174,11 +5368,7 @@ mod tests {
         let left = model.clone();
         let mut a = real_tools_agent(model, dir.path());
         assert!(matches!(a.run("edit a.txt"), Outcome::RepeatedAction));
-        assert_eq!(
-            left.remaining(),
-            0,
-            "the run stopped before the second trip"
-        );
+        assert_eq!(left.remaining(), 0, "the run stopped before the third trip");
         let corrections: Vec<String> = a
             .messages
             .iter()
@@ -5186,7 +5376,7 @@ mod tests {
             .filter(|m| m.role == "user")
             .map(|m| m.text().into_owned())
             .collect();
-        assert_eq!(corrections.len(), 1, "{corrections:?}");
+        assert_eq!(corrections.len(), 2, "{corrections:?}");
         assert!(corrections[0].contains("apply_patch"), "{corrections:?}");
         assert!(corrections[0].contains("a.txt"), "{corrections:?}");
         // The correction sits after the fourth result: system, user, four
@@ -5321,7 +5511,7 @@ mod tests {
     fn repeated_denials_are_guarded() {
         // The correction resets the denial streak with the repeat streak, so
         // identical denials still end as a repeat and not as Blocked.
-        let replies = (0..6).map(|_| wants_tool("custom")).collect();
+        let replies = (0..9).map(|_| wants_tool("custom")).collect();
         let mut a = configured_agent(Scripted::new(replies), ApprovalMode::AutoApprove).register(
             Box::new(RecordingNamed {
                 name: "custom",

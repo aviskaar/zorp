@@ -266,7 +266,9 @@ impl Tool for WriteFile {
         std::fs::write(&abs, content).map_err(|e| ToolError::new(format!("{path}: {e}")))?;
         cx.record_change(path, before.clone(), content.to_string());
         let lines = content.lines().count();
-        let verb = if before.is_some() {
+        let verb = if before.as_deref() == Some(content) {
+            "left unchanged"
+        } else if before.is_some() {
             "overwrote"
         } else {
             "created"

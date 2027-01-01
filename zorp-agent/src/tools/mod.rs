@@ -274,13 +274,19 @@ impl Context {
         Ok(parent_canon.join(file_name))
     }
 
-    /// Record a file mutation in order of application.
+    /// Record a file mutation in order of application. A write that left
+    /// the file as it was is not a change: the repeat guard counts changes
+    /// as progress, and Nemotron once wrote the same 13 lines to one file
+    /// 130 times without tripping it.
     pub fn record_change(
         &mut self,
         path: impl Into<String>,
         before: Option<String>,
         after: String,
     ) {
+        if before.as_deref() == Some(after.as_str()) {
+            return;
+        }
         self.changes.push(FileChange {
             path: path.into(),
             before,
@@ -717,6 +723,14 @@ mod tests {
         assert_eq!(cx.changes()[0].path, "a.txt");
         assert_eq!(cx.changes()[0].before, None);
         assert_eq!(cx.changes()[0].after, "hi");
+    }
+
+    #[test]
+    fn a_write_that_changes_nothing_is_not_recorded() {
+        let dir = tempdir().unwrap();
+        let mut cx = Context::new(dir.path().to_path_buf(), cancel_token());
+        cx.record_change("a.txt", Some("hi".into()), "hi".to_string());
+        assert!(cx.changes().is_empty());
     }
 
     #[test]

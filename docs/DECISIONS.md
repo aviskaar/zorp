@@ -9,9 +9,14 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2026-12-30 | [0180](decisions/0180-a-reply-whose-reasoning-loops-is-stopped.md) A reply whose reasoning loops is stopped |
 | 2026-12-30 | [0179](decisions/0179-a-rate-limited-free-model-is-waited-for.md) A rate limited free model is waited for, in view, for up to five minutes |
 | 2026-12-30 | [0178](decisions/0178-the-assistant-thread-keeps-a-running-summary.md) The Assistant thread keeps a running summary, for the person only |
 | 2026-12-29 | [0177](decisions/0177-attachments-are-workspace-files.md) Attachments are workspace files, and an image is also shown to the model |
+| 2026-12-28 | [0176](decisions/0176-inkling-2-mini-reasoning-is-capped-too.md) Inkling 2 Mini's reasoning is capped too |
+| 2026-12-27 | [0175](decisions/0175-qwen-4-reasoning-is-capped-before-it-acts.md) Qwen 4's reasoning is capped before it acts |
+| 2026-12-26 | [0174](decisions/0174-git-push-is-asked-about-and-the-repeat-guard-names-the-call.md) git push is asked about, the repeat guard names the call, and a reply cut inside a backtick goes on |
+| 2026-12-26 | [0173](decisions/0173-nemotron-qwen-and-muse-each-get-notes-on-zorps-prompt.md) Nemotron, Qwen and Muse each get notes on zorp's prompt |
 | 2026-12-23 | [0172](decisions/0172-the-agent-is-told-its-time-limit-and-commands-fit-inside-it.md) The agent is told its time limit, and commands fit inside it |
 | 2026-12-23 | [0171](decisions/0171-a-message-can-be-sent-into-a-running-turn.md) A message can be sent into a running turn |
 | 2026-12-23 | [0170](decisions/0170-a-reply-that-was-all-reasoning-at-the-output-limit-is-asked-again.md) A reply that was all reasoning at the output limit is asked again, and a configured cap reaches an OpenAI-compatible server |

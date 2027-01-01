@@ -910,6 +910,16 @@ impl HttpModel {
     /// was set.
     fn openai_body(&self, messages: &[Message], tools: &[Value]) -> Value {
         let mut body = messages_to_body(&self.model, messages);
+        // The model's notes are added here, on the way out, so a conversation
+        // that switches model sends the new model's notes on its next request
+        // and the stored transcript never holds them.
+        if let Some(first) = messages.first().filter(|m| m.role == "system") {
+            if let Some(system) = crate::identity::with_model_notes(&first.text(), &self.model) {
+                if body["messages"][0]["content"].is_string() {
+                    body["messages"][0]["content"] = json!(system);
+                }
+            }
+        }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
         }
@@ -1069,18 +1079,78 @@ impl Model for HttpModel {
         }
 
         let mut accumulator = crate::streaming::DeltaAccumulator::new();
-        let outcome = crate::streaming::stream_sse(
-            &self.url,
-            &headers,
-            body,
-            cancel,
-            on_wait,
-            &mut |payload| {
-                if let Some(visible) = accumulator.apply(payload) {
-                    on_delta(&visible);
-                }
-            },
-        )?;
+        // The read runs on zorp's own stop token, so zorp can end it (a reply
+        // past the reasoning cap, or one whose reasoning is looping) without
+        // raising the caller's, which would end the run as cancelled. A
+        // helper copies the caller's cancel across while the read lasts, so
+        // a stop is still seen when no payload is arriving.
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let cap = crate::identity::reasoning_cap(&self.model);
+        let caller_cancelled = || cancel.is_some_and(|c| c.load(SeqCst));
+        let stop: crate::sandbox::CancelToken =
+            std::sync::Arc::new(AtomicBool::new(caller_cancelled()));
+        let read_done = AtomicBool::new(false);
+        let mut stopped: Option<&'static str> = None;
+        let streamed = std::thread::scope(|scope| {
+            if let Some(cancel) = cancel {
+                let (stop, read_done) = (&stop, &read_done);
+                scope.spawn(move || {
+                    while !read_done.load(SeqCst) {
+                        if cancel.load(SeqCst) {
+                            stop.store(true, SeqCst);
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                });
+            }
+            let streamed = crate::streaming::stream_sse(
+                &self.url,
+                &headers,
+                body,
+                Some(&stop),
+                on_wait,
+                &mut |payload| {
+                    if let Some(visible) = accumulator.apply(payload) {
+                        on_delta(&visible);
+                    }
+                    if stopped.is_none() {
+                        if cap.is_some_and(|cap| accumulator.reasoning_before_acting() > cap) {
+                            stopped = Some(crate::streaming::REASONING_CAP);
+                        } else if accumulator.reasoning_is_looping() {
+                            stopped = Some(crate::streaming::REASONING_LOOP);
+                        }
+                    }
+                    if stopped.is_some() || caller_cancelled() {
+                        stop.store(true, SeqCst);
+                    }
+                },
+            );
+            read_done.store(true, SeqCst);
+            streamed
+        });
+        if let Some(reason) = stopped.filter(|_| !caller_cancelled()) {
+            if reason == crate::streaming::REASONING_CAP {
+                eprintln!(
+                    "zorp-agent: {} reasoned past {} characters without acting; \
+                     stopped reading the reply",
+                    self.model,
+                    cap.unwrap_or_default()
+                );
+            } else {
+                eprintln!(
+                    "zorp-agent: {}'s reasoning was repeating the same lines without acting; \
+                     stopped reading the reply",
+                    self.model
+                );
+            }
+            let mut completion = accumulator.finish_stopped(reason)?;
+            completion.telemetry.requested_reasoning_mode = options.reasoning_mode;
+            completion.telemetry.provider_reasoning_parameters = provider_reasoning_parameters;
+            completion.telemetry.reasoning_parameters_sent = reasoning_parameters_sent;
+            return Ok(completion);
+        }
+        let outcome = streamed?;
         let mut completion = match outcome {
             crate::streaming::StreamOutcome::Streamed => accumulator.finish()?,
             // The endpoint ignored `stream` and answered with a document.
@@ -1897,6 +1967,37 @@ mod tests {
         assert_eq!(first, messages_to_body("m", &make()));
     }
 
+    /// The web app pins a model per conversation and a turn may change it. The
+    /// notes are added per request, so the request after a switch carries the
+    /// new model's notes and the transcript itself never changes.
+    #[test]
+    fn the_request_after_a_model_switch_carries_the_new_models_notes() {
+        let messages = [
+            Message::system(crate::identity::DEFAULT_SYSTEM_PROMPT),
+            Message::user("u"),
+        ];
+        let sent = |model: &str| {
+            let m = HttpModel {
+                url: String::new(),
+                api_key: None,
+                model: model.into(),
+                provider: crate::provider::Provider::OpenAiCompatible,
+                max_tokens: None,
+            };
+            m.openai_body(&messages, &[])["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let qwen = crate::identity::model_notes("qwen4:latest").unwrap();
+        let muse = crate::identity::model_notes("muse-glimmer-1.5:latest").unwrap();
+        assert!(sent("qwen4:latest").ends_with(qwen));
+        let after = sent("muse-glimmer-1.5:latest");
+        assert!(after.ends_with(muse) && !after.contains(qwen));
+        assert_eq!(sent("gpt-4o"), crate::identity::DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(messages[0].text(), crate::identity::DEFAULT_SYSTEM_PROMPT);
+    }
+
     #[test]
     fn messages_to_body_shape() {
         let body = messages_to_body("m", &[Message::system("s"), Message::user("u")]);
@@ -2466,6 +2567,202 @@ mod tests {
             deltas,
             vec!["buffered anyway".to_string()],
             "a non-streaming provider reported no text at all"
+        );
+    }
+
+    /// A provider that streams reasoning and never acts, the way Qwen 4's
+    /// runaway first turns did. Returns its address and how many events it
+    /// managed to write before the client went away.
+    fn endless_reasoning() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        endless_reasoning_of("x".repeat(1000))
+    }
+
+    /// The same provider, streaming `piece` over and over.
+    fn endless_reasoning_of(
+        piece: String,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let written = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = written.clone();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            // Headers, then the body by its length.
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).unwrap();
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let text = String::from_utf8_lossy(&seen).to_lowercase();
+            let head = text.find("\r\n\r\n").unwrap() + 4;
+            let length: usize = text
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map_or(0, |v| v.trim().parse().unwrap());
+            let mut have = seen.len() - head;
+            while have < length {
+                have += socket.read(&mut buf).unwrap();
+            }
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            for _ in 0..1000 {
+                let event = format!(
+                    "data: {}\n\n",
+                    json!({"choices": [{"delta": {"reasoning_content": piece}}]})
+                );
+                if socket.write_all(event.as_bytes()).is_err() {
+                    return;
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        (format!("http://{address}/v1/chat/completions"), written)
+    }
+
+    fn streaming_model(url: String, model: &str) -> HttpModel {
+        HttpModel {
+            url,
+            api_key: None,
+            model: model.to_string(),
+            provider: crate::provider::Provider::OpenAiCompatible,
+            max_tokens: None,
+        }
+    }
+
+    #[test]
+    fn qwen4_reasoning_past_its_cap_is_cut_off_and_marked() {
+        let (url, written) = endless_reasoning();
+        let model = streaming_model(url, "qwen4:latest");
+        let completion = model
+            .complete_streaming(
+                &[Message::user("go")],
+                &[],
+                &crate::reasoning::CompletionOptions::default(),
+                None,
+                &mut |_| {},
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            completion.message.finish_reason,
+            crate::streaming::REASONING_CAP
+        );
+        assert!(completion.message.content.is_empty());
+        assert!(completion.message.tool_calls.is_empty());
+        // Stopped near the cap, nowhere near the 1,000,000 characters on offer.
+        let cap = crate::identity::reasoning_cap("qwen4:latest").unwrap();
+        let reasoning = completion.message.reasoning_content.unwrap_or_default();
+        assert!(
+            reasoning.len() > cap && reasoning.len() < cap + 8_000,
+            "{}",
+            reasoning.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            written.load(std::sync::atomic::Ordering::SeqCst) < 200,
+            "the provider kept writing after the cap: the connection was not dropped"
+        );
+    }
+
+    #[test]
+    fn reasoning_that_loops_is_cut_off_for_a_model_without_a_cap() {
+        let (url, written) = endless_reasoning_of(
+            "Let me check the disassembly at that offset with objdump.\n".into(),
+        );
+        let model = streaming_model(url, "muse:latest");
+        assert_eq!(crate::identity::reasoning_cap("muse:latest"), None);
+        let completion = model
+            .complete_streaming(
+                &[Message::user("go")],
+                &[],
+                &crate::reasoning::CompletionOptions::default(),
+                None,
+                &mut |_| {},
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            completion.message.finish_reason,
+            crate::streaming::REASONING_LOOP
+        );
+        assert!(completion.message.tool_calls.is_empty());
+        let reasoning = completion.message.reasoning_content.unwrap_or_default();
+        assert!(reasoning.len() < 2_000, "{}", reasoning.len());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(written.load(std::sync::atomic::Ordering::SeqCst) < 200);
+    }
+
+    #[test]
+    fn a_caller_cancel_ends_a_quiet_read_without_waiting_for_a_payload() {
+        // A provider that accepts and then says nothing. The cancel must
+        // still be seen: zorp's helper copies it to the token the read uses.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: hi\n\n",
+            );
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if socket.write_all(b": still here\n\n").is_err() {
+                    return;
+                }
+            }
+        });
+        let cancel: crate::sandbox::CancelToken =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let raise = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            raise.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let result = streaming_model(url, "muse:latest").complete_streaming(
+            &[Message::user("go")],
+            &[],
+            &crate::reasoning::CompletionOptions::default(),
+            Some(&cancel),
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(result.is_err(), "a cancelled read must not return a reply");
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn a_caller_cancel_still_cancels_a_model_with_a_cap() {
+        // Raised well before the cap could be reached (64 events at 1 ms
+        // each), so a capped reply here would mean the cancel was lost.
+        let cancel: crate::sandbox::CancelToken =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (url, _) = endless_reasoning();
+        let model = streaming_model(url, "qwen4:latest");
+        let raised = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            raised.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let result = model.complete_streaming(
+            &[Message::user("go")],
+            &[],
+            &crate::reasoning::CompletionOptions::default(),
+            Some(&cancel),
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(
+            result.is_err(),
+            "a raised cancel came back as a capped reply"
         );
     }
 }

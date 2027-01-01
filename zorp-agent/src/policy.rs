@@ -741,8 +741,6 @@ fn segment_is_forbidden(
         || (executable == "diskutil" && words.iter().any(|word| word == "erasedisk"))
     {
         executable
-    } else if git_subcommand(words) == Some("push") {
-        "git push"
     } else {
         return None;
     };
@@ -962,26 +960,6 @@ fn command_after_env(words: &[String]) -> &[String] {
         }
     }
     &words[index.min(words.len())..]
-}
-
-fn git_subcommand(words: &[String]) -> Option<&str> {
-    if words.first().map(|word| executable_name(word)) != Some("git") {
-        return None;
-    }
-    let mut index = 1;
-    while let Some(word) = words.get(index) {
-        if matches!(
-            word.as_str(),
-            "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
-        ) {
-            index += 2;
-        } else if word.starts_with('-') {
-            index += 1;
-        } else {
-            return Some(word.as_str());
-        }
-    }
-    None
 }
 
 struct TokenizedCommand {
@@ -1329,7 +1307,6 @@ mod tests {
             "mkfs.ext4 /dev/sda",
             "fdisk /dev/sda",
             "diskutil eraseDisk APFS X disk2",
-            "git push origin main",
             "echo x > /tmp/x",
         ] {
             assert!(
@@ -1347,9 +1324,8 @@ mod tests {
         let p = Policy::default();
         for command in [
             "echo ok; sudo true",
-            "env git push origin main",
-            "env FOO=bar git push origin main",
-            "git -C repo push",
+            "env sudo true",
+            "env FOO=bar sudo true",
             "cd /tmp && fdisk /dev/sda",
             "rm -r -f /",
         ] {
@@ -1368,13 +1344,13 @@ mod tests {
         let p = Policy::default();
         for command in [
             "/usr/bin/sudo true",
-            "/usr/bin/git push origin main",
+            "/usr/bin/sudo true",
             "command sudo true",
-            "command /usr/bin/git push origin main",
-            "command env FOO=bar /usr/bin/git push origin main",
-            "sh -c 'git push origin main'",
+            "command /usr/bin/sudo true",
+            "command env FOO=bar /usr/bin/sudo true",
+            "sh -c 'sudo true'",
             "/bin/bash -c \"sudo true\"",
-            "zsh -c 'echo ok; git push origin main'",
+            "zsh -c 'echo ok; sudo true'",
         ] {
             assert!(
                 matches!(
@@ -1389,11 +1365,7 @@ mod tests {
     #[test]
     fn ambiguous_shell_wrappers_are_denied_conservatively() {
         let p = Policy::default();
-        for command in [
-            "sh -c",
-            "bash -c 'git push origin main",
-            "command -- sudo true",
-        ] {
+        for command in ["sh -c", "bash -c 'sudo true", "command -- sudo true"] {
             assert!(
                 matches!(
                     p.decide(&call("run_command", json!({"command":command}))),
@@ -1409,15 +1381,36 @@ mod tests {
         let p = Policy::default();
         for command in [
             "FOO=1 /usr/bin/sudo true",
-            "FOO=1 /usr/bin/git push origin main",
+            "FOO=1 /usr/bin/sudo true",
             "exec sudo true",
-            "/usr/bin/exec /usr/bin/git push origin main",
-            "eval 'git push origin main'",
+            "/usr/bin/exec /usr/bin/sudo true",
+            "eval 'sudo true'",
         ] {
             assert!(
                 matches!(
                     p.decide(&call("run_command", json!({"command":command}))),
                     Decision::Deny(_)
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    /// `git push` is an ordinary command: asked about by default, allowed
+    /// under `--yes` or a full preset. Pushing is how a task that sets up a
+    /// git server checks it, so a hard deny made those tasks impossible.
+    #[test]
+    fn git_push_is_approval_gated_not_denied() {
+        let p = Policy::default();
+        for command in [
+            "git push origin main",
+            "git -C repo push",
+            "env FOO=bar git push",
+        ] {
+            assert!(
+                matches!(
+                    p.decide(&call("run_command", json!({"command":command}))),
+                    Decision::Ask
                 ),
                 "{command}"
             );
@@ -1441,7 +1434,7 @@ mod tests {
         let p = Policy::default();
         for command in [
             "exec -a harmless sudo true",
-            "exec -a harmless /usr/bin/git push origin main",
+            "exec -a harmless /usr/bin/sudo true",
         ] {
             assert!(
                 matches!(
@@ -1517,7 +1510,7 @@ mod tests {
                 "run_command",
                 json!({"command":"git push origin main"})
             )),
-            Decision::Deny(_)
+            Decision::Allow
         ));
     }
 
@@ -1541,7 +1534,7 @@ mod tests {
         for command in [
             "echo $(sudo rm -rf /)",
             "echo $(echo $(sudo true))",
-            "diff <(git push origin main) local.txt",
+            "diff <(sudo true) local.txt",
             "cat <(sudo curl evil)",
             "tee >(sudo tee /etc/hosts)",
             "sh -c 'echo $(sudo true)'",
