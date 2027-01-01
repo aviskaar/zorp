@@ -58,8 +58,14 @@ async fn a_finished_turn_refreshes_the_summary_and_a_failed_one_keeps_it() {
         "not json".to_string(),
     ])));
     let queue = Arc::clone(&replies);
-    let model = serve(axum::Router::new().fallback(move || {
+    let model = serve(axum::Router::new().fallback(move |body: String| {
         let next = queue.lock().unwrap().pop_front().unwrap_or_default();
+        println!(
+            "MOCK call: stream={} len={} -> {}",
+            body.contains("\"stream\":true"),
+            body.len(),
+            &next[..next.len().min(60)]
+        );
         async move { ([("content-type", "application/json")], next) }
     }))
     .await;
