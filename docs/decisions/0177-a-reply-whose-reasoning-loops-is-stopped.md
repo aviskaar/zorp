@@ -83,3 +83,13 @@ lines were also sorted as tool output, since they are mostly symbols.
 So the split was taken out again. The nudge is back to the plain quoted
 line. The split can return if a full run shows loops on tool output or on a
 named step, which this rerun did not test.
+
+## Inkling full run (2026-12-31)
+
+All 34 tasks with the cap and the guard (0a08668): 17/34 with 16 time-outs,
+against 18/34 with the cap alone and 17/34 untuned. That is within chance.
+The guard stopped 34 loops in 5 tasks and none of those tasks passed. After
+a stop Inkling went back into the same loop, up to 15 times in one task.
+The guard stays, since it costs nothing when no loop runs and it frees time
+on other models. For Inkling the limit is how the model reasons, so the next
+step is a fine-tune, not more harness work.
