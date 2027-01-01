@@ -25,6 +25,31 @@ pub fn ensure_session(state: &AppState) {
     }
 }
 
+/// Anthropic's `max_tokens` for a summary call. The summary is asked for in
+/// 120 words and `summary::MAX_CHARS` is the real bound.
+const SUMMARY_MAX_TOKENS: u32 = 1024;
+
+/// Bring the thread's running summary up to date, on its own thread, after a
+/// turn has ended (ADR 0178). Does nothing for any other conversation, and
+/// nothing until enough is new. Every failure keeps the old summary.
+pub fn spawn_summary(session_id: &str, settings: crate::state::SettingsHandle) {
+    // One at a time: with a slow model, a few quick turns would otherwise
+    // each ask about the same messages.
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if session_id != SESSION_ID {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(_busy) = BUSY.try_lock() else {
+            return None;
+        };
+        let store = zorp_agent::Store::open_default().ok()?;
+        zorp_agent::summary::refresh_in(&store, SESSION_ID, |messages| {
+            crate::title::ask(&settings, SESSION_ID, messages, SUMMARY_MAX_TOKENS)
+        })
+    });
+}
+
 /// Everything the tab draws besides the thread itself.
 pub async fn get(State(state): State<AppState>) -> impl IntoResponse {
     ensure_session(&state);
@@ -32,14 +57,22 @@ pub async fn get(State(state): State<AppState>) -> impl IntoResponse {
         .get(SESSION_ID)
         .map(|s| s.lock().unwrap().running)
         .unwrap_or(false);
-    let book = tokio::task::spawn_blocking(assistant::load)
-        .await
-        .unwrap_or_default();
+    let (book, summary) = tokio::task::spawn_blocking(|| {
+        let summary = zorp_agent::Store::open_default()
+            .and_then(|s| s.session_summary(SESSION_ID))
+            .ok()
+            .flatten()
+            .map(|(text, _)| text);
+        (assistant::load(), summary)
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({
         "session_id": SESSION_ID,
         "running": running,
         "workspace": state.workspace_root().is_some(),
         "now": assistant::now(),
+        "summary": summary,
         "tasks": book.tasks,
         "jobs": book.jobs.iter().map(|j| json!({
             "id": j.id,
@@ -208,6 +241,7 @@ fn tick(state: &AppState, mut running: Option<Running>) -> Option<Running> {
         session,
         SESSION_ID.to_string(),
         assistant::scheduled_message(&job),
+        Vec::new(),
         false,
         None,
         None,

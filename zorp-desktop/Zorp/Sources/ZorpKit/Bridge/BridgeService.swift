@@ -13,7 +13,7 @@ public final class BridgeService: @unchecked Sendable {
         _ = zorp_bridge_repair_path()
     }
 
-    public func start(preferredPort: UInt16 = 7777, resourceDir: String? = nil) throws -> UInt16 {
+    public func start(preferredPort: UInt16 = 7777) throws -> UInt16 {
         lock.lock()
         defer { lock.unlock() }
 
@@ -24,15 +24,7 @@ public final class BridgeService: @unchecked Sendable {
         repairPath()
 
         var outPort: UInt16 = 0
-        let resPathCString = resourceDir?.cString(using: .utf8)
-        let status: Int32
-        if let resPathCString = resPathCString {
-            status = resPathCString.withUnsafeBufferPointer { ptr in
-                zorp_bridge_start_server(preferredPort, ptr.baseAddress, &outPort)
-            }
-        } else {
-            status = zorp_bridge_start_server(preferredPort, nil, &outPort)
-        }
+        let status = zorp_bridge_start_server(preferredPort, &outPort)
 
         guard status == 0, outPort > 0 else {
             throw NSError(domain: "ZorpBridgeError", code: 1, userInfo: [

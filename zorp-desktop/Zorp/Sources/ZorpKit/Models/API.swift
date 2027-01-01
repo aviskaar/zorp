@@ -66,14 +66,24 @@ public struct TranscriptEntry: Codable, Hashable, Sendable {
     public let name: String?
     public let summary: String?
     public let phrase: String?
+    /// The files a user message carried.
+    public let attachments: [SentAttachment]?
 
-    public init(role: String, content: String? = nil, name: String? = nil, summary: String? = nil, phrase: String? = nil) {
+    public init(role: String, content: String? = nil, name: String? = nil, summary: String? = nil, phrase: String? = nil,
+                attachments: [SentAttachment]? = nil) {
         self.role = role
         self.content = content
         self.name = name
         self.summary = summary
         self.phrase = phrase
+        self.attachments = attachments
     }
+}
+
+/// A file a stored message carried, and where it is in the workspace.
+public struct SentAttachment: Codable, Hashable, Sendable {
+    public let name: String
+    public let path: String
 }
 
 /// A compaction marker on a replayed transcript. `after` is how many
@@ -459,7 +469,7 @@ public struct Artifact: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-public struct ArtifactListing: Codable, Sendable {
+public struct ArtifactListing: Codable, Equatable, Sendable {
     public let files: [Artifact]
     public let truncated: Bool
 }

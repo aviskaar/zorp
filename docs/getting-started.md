@@ -39,7 +39,9 @@ export ZORP_HTTP_TIMEOUT_SECS=900
 # seconds of waiting. A Retry-After is waited out in full, and without one the
 # wait is exponential backoff with jitter. Nothing else is retried, nothing is
 # retried once an answer has started arriving, and every retry says so on
-# stderr. Set either to 1 and 0 respectively to turn retrying off.
+# stderr. Set either to 1 and 0 respectively to turn retrying off. A rate
+# limited free OpenRouter model gets 12 and 300 instead while an agent is
+# answering, unless you set these, and the values below are set.
 export ZORP_RETRY_ATTEMPTS=4
 export ZORP_RETRY_BUDGET_SECS=30
 cargo run -- "Summarize the second law of thermodynamics in one sentence."
@@ -75,9 +77,15 @@ build, because `zorp-track` bundles DuckDB.
 
 A native SwiftUI macOS application packaged as a universal `.dmg` on GitHub releases. It runs the local `zorp-web` server in-process through a small Rust bridge and talks to it over the same HTTP API the browser uses. It repairs `PATH` from your login shell at launch and keeps the API key in the login keychain.
 
-Download `Zorp_<version>_universal.dmg` from the GitHub Release, open it, and drag `Zorp.app` to `/Applications`.
+The quickest install is one command. It downloads the latest disk image, checks it against the published checksum, copies `Zorp.app` to `/Applications` and opens it, with no Gatekeeper prompt:
 
-Because release binaries are ad-hoc signed, macOS Gatekeeper requires one approval on first launch:
+```bash
+curl -fsSL https://raw.githubusercontent.com/aviskaar/zorp/main/install-app.sh | bash
+```
+
+Quit Zorp first if it is open. Run it again to move to a newer release. `ZORP_APP_DIR` installs somewhere else, and `ZORP_VERSION=v0.13.0` picks a release.
+
+Or download `Zorp-<version>-universal.dmg` from the GitHub Release, open it, and drag `Zorp.app` to `/Applications`. A copy downloaded in a browser is ad-hoc signed and not notarized, so macOS Gatekeeper requires one approval on first launch:
 - Right-click (or Control-click) `Zorp.app` in `/Applications` and choose **Open**, then click **Open** in the confirmation dialog.
 - Or clear the quarantine attribute from your terminal:
   ```bash

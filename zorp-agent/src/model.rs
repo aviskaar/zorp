@@ -13,6 +13,13 @@ pub enum ContentPart {
         /// MIME type, e.g. "image/png".
         mime_type: String,
     },
+    /// A file the person attached, saved in the workspace. `path` is
+    /// relative to the workspace. The model is told it in one line zorp
+    /// writes; [`Message::text`] leaves it out, because that is what the
+    /// person said, and the recall index, titles and memory all read it.
+    File {
+        path: String,
+    },
 }
 
 /// Lazily-populated serialization caches for one message. Messages are
@@ -126,6 +133,41 @@ impl Message {
         }
     }
 
+    /// Workspace paths of the files attached to this message, in order.
+    pub fn attached_paths(&self) -> impl Iterator<Item = &str> {
+        self.content.iter().filter_map(|p| match p {
+            ContentPart::File { path } => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The text a model is sent: [`Message::text`], then one line per
+    /// attached file.
+    pub(crate) fn model_text(&self) -> Cow<'_, str> {
+        let lines: Vec<String> = self.attached_paths().map(attached_line).collect();
+        if lines.is_empty() {
+            return self.text();
+        }
+        Cow::Owned(format!("{}\n\n{}", self.text(), lines.join("\n")))
+    }
+
+    /// This message with its images taken out and a line saying so, for a
+    /// model that refused them.
+    pub(crate) fn without_images(&self) -> Message {
+        if !self.has_images() {
+            return self.clone();
+        }
+        let mut m = self.clone();
+        m.invalidate_body_cache();
+        m.content
+            .retain(|p| !matches!(p, ContentPart::Image { .. }));
+        m.content.push(ContentPart::Text(
+            "\n\n[An image was sent here. This model does not accept images, so it was left out.]"
+                .into(),
+        ));
+        m
+    }
+
     /// Base64 encodings of this message's image parts, in part order. Encoded
     /// once and shared by every provider body builder.
     pub(crate) fn image_b64(&self) -> &[String] {
@@ -156,6 +198,12 @@ impl Message {
             .iter()
             .any(|p| matches!(p, ContentPart::Image { .. }))
     }
+}
+
+/// What the model is told about one attached file. zorp's words, never the
+/// person's and never stored as theirs.
+pub(crate) fn attached_line(path: &str) -> String {
+    format!("[Attached file, saved in the workspace at {path}]")
 }
 
 /// Additive reasoning metadata associated with a transcript message.
@@ -694,6 +742,9 @@ fn build_message_json(m: &Message) -> Value {
             .iter()
             .map(|part| match part {
                 ContentPart::Text(t) => json!({"type": "text", "text": t}),
+                ContentPart::File { path } => {
+                    json!({"type": "text", "text": attached_line(path)})
+                }
                 ContentPart::Image { mime_type, .. } => {
                     let b64 = &encoded[image_idx];
                     image_idx += 1;
@@ -708,7 +759,7 @@ fn build_message_json(m: &Message) -> Value {
             .collect();
         obj.insert("content".into(), Value::Array(blocks));
     } else {
-        let text = m.text();
+        let text = m.model_text();
         let content = if let Some(reasoning) = &m.reasoning_content {
             format!("<think>\n{}\n</think>\n{}", reasoning, text)
         } else {
@@ -758,15 +809,19 @@ pub trait Model: Send + Sync {
     /// buffered call is one blocking request with nothing to check between,
     /// so there is no point in the middle of it to notice anything. See
     /// `streaming::stream_sse`.
+    ///
+    /// `on_wait` receives a sentence for the person when the provider sits out
+    /// a long wait before asking again. The default never does.
     fn complete_streaming(
         &self,
         messages: &[Message],
         tools: &[Value],
         options: &crate::reasoning::CompletionOptions,
         cancel: Option<&crate::sandbox::CancelToken>,
+        on_wait: &mut dyn FnMut(&str),
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCompletion, BoxErr> {
-        let _ = cancel;
+        let _ = (cancel, on_wait);
         let completion = self.complete_with_options(messages, tools, options)?;
         if !completion.message.content.is_empty() {
             on_delta(&completion.message.content);
@@ -990,6 +1045,7 @@ impl Model for HttpModel {
         tools: &[Value],
         options: &crate::reasoning::CompletionOptions,
         cancel: Option<&crate::sandbox::CancelToken>,
+        on_wait: &mut dyn FnMut(&str),
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCompletion, BoxErr> {
         // Anthropic's streaming protocol is a different set of events and is
@@ -1053,6 +1109,7 @@ impl Model for HttpModel {
                 &headers,
                 body,
                 Some(&stop),
+                on_wait,
                 &mut |payload| {
                     if let Some(visible) = accumulator.apply(payload) {
                         on_delta(&visible);
@@ -1264,13 +1321,14 @@ impl Model for ConfiguredHttpModel {
         tools: &[Value],
         options: &crate::reasoning::CompletionOptions,
         cancel: Option<&crate::sandbox::CancelToken>,
+        on_wait: &mut dyn FnMut(&str),
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCompletion, BoxErr> {
         let options = crate::reasoning::CompletionOptions {
             reasoning_mode: effective_reasoning_mode(self.default_reasoning_mode, options),
         };
         self.inner
-            .complete_streaming(messages, tools, &options, cancel, on_delta)
+            .complete_streaming(messages, tools, &options, cancel, on_wait, on_delta)
     }
 
     fn session_reasoning_mode(&self) -> Option<crate::reasoning::ReasoningMode> {
@@ -2120,6 +2178,33 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_file_is_told_to_the_model_and_is_not_the_persons_words() {
+        let file = ContentPart::File {
+            path: "scratch/attachments/a.pdf".into(),
+        };
+        let line = "[Attached file, saved in the workspace at scratch/attachments/a.pdf]";
+        let m = Message::user_multimodal(vec![ContentPart::Text("read".into()), file.clone()]);
+        assert_eq!(m.text(), "read");
+        // No image, so the content stays the plain string every provider takes.
+        assert_eq!(
+            super::message_to_json(&m)["content"],
+            format!("read\n\n{line}")
+        );
+
+        let m = Message::user_multimodal(vec![
+            ContentPart::Text("look".into()),
+            file,
+            ContentPart::Image {
+                data: vec![1],
+                mime_type: "image/png".into(),
+            },
+        ]);
+        let json = super::message_to_json(&m);
+        assert_eq!(json["content"][1]["text"], line);
+        assert_eq!(json["content"][2]["type"], "image_url");
+    }
+
+    #[test]
     fn text_only_message_has_no_images() {
         let m = Message::user("hello");
         assert!(!m.has_images());
@@ -2253,6 +2338,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2296,6 +2382,7 @@ mod tests {
                 &crate::reasoning::CompletionOptions::default(),
                 None,
                 &mut |_| {},
+                &mut |_| {},
             )
             .unwrap();
 
@@ -2328,6 +2415,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2362,6 +2450,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2399,6 +2488,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2467,6 +2557,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |chunk| deltas.push(chunk.to_string()),
             )
             .unwrap();
@@ -2554,6 +2645,7 @@ mod tests {
                 &crate::reasoning::CompletionOptions::default(),
                 None,
                 &mut |_| {},
+                &mut |_| {},
             )
             .unwrap();
         assert_eq!(
@@ -2590,6 +2682,7 @@ mod tests {
                 &[],
                 &crate::reasoning::CompletionOptions::default(),
                 None,
+                &mut |_| {},
                 &mut |_| {},
             )
             .unwrap();
@@ -2640,6 +2733,7 @@ mod tests {
             &crate::reasoning::CompletionOptions::default(),
             Some(&cancel),
             &mut |_| {},
+            &mut |_| {},
         );
         assert!(result.is_err(), "a cancelled read must not return a reply");
         assert!(started.elapsed() < std::time::Duration::from_millis(1500));
@@ -2663,6 +2757,7 @@ mod tests {
             &[],
             &crate::reasoning::CompletionOptions::default(),
             Some(&cancel),
+            &mut |_| {},
             &mut |_| {},
         );
         assert!(

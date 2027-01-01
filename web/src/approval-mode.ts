@@ -13,10 +13,10 @@
  */
 
 /** Toolbar pill, gate up. */
-export const ASKING_LABEL = "Auto-approve off";
+export const ASKING_LABEL = "Auto mode off";
 
 /** Toolbar pill, gate down. */
-export const AUTO_LABEL = "Auto-approve on";
+export const AUTO_LABEL = "Auto mode on";
 
 /** The elements that say what the session is doing. */
 export interface AutoApproveView {
@@ -51,6 +51,6 @@ export function renderAutoApprove(view: AutoApproveView, on: boolean): void {
   view.button.dataset.state = on ? "on" : "asking";
   view.label.textContent = on ? AUTO_LABEL : ASKING_LABEL;
   view.button.title = on
-    ? "Tools are running without asking, after a safety check. Click to start asking again."
-    : "Every tool that can change this machine asks first. Click to stop asking.";
+    ? "Auto mode: tools run without asking, after a safety check. Click to be asked again."
+    : "Every tool that can change this machine asks first. Click to turn Auto mode on.";
 }

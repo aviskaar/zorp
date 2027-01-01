@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BRIDGE_DIR="${REPO_ROOT}/zorp-desktop/bridge"
 OUTPUT_DIR="${REPO_ROOT}/zorp-desktop/Zorp/Frameworks"
-INCLUDE_DIR="${REPO_ROOT}/zorp-desktop/Zorp/Bridge"
+INCLUDE_DIR="${REPO_ROOT}/zorp-desktop/Zorp/CZorpBridge/include"
 
 mkdir -p "${OUTPUT_DIR}" "${INCLUDE_DIR}"
 

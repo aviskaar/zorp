@@ -456,7 +456,7 @@
               <path d="M12 3l7 3v5.5c0 4.2-2.9 7.9-7 9.5-4.1-1.6-7-5.3-7-9.5V6l7-3z" />
               <path d="M12 8.5v4m0 3h.01" />
             </svg>
-            <span id="auto-approve-label">Auto-approve off</span>
+            <span id="auto-approve-label">Auto mode off</span>
           </button>
           <!--
             Read-aloud mode: when on, each answer is spoken as it finishes.
@@ -518,7 +518,24 @@
         </div>
 
         <form class="composer" id="composer">
+          <ul class="attachment-list" id="attachment-list" aria-label="Files to send" hidden></ul>
+          <p class="attachment-note" id="attachment-note" role="status" aria-live="polite" hidden></p>
           <div class="composer-box">
+            <!--
+              Files go with the message. The button opens the browser's own
+              picker, and dropping a file on the composer or pasting an image
+              does the same. Nothing is sent until the message is.
+            -->
+            <button
+              class="attach-btn"
+              id="attach-btn"
+              type="button"
+              aria-label="Attach files"
+              title="Attach files"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+            <input id="attach-input" type="file" multiple hidden />
             <textarea
               id="input"
               rows="1"
@@ -566,34 +583,6 @@
               </svg>
               <svg class="stop-icon" viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="7" y="7" width="10" height="10" rx="1.5" />
-              </svg>
-            </button>
-            <!--
-              Zorp mode, as a bolt beside send. What is in the composer is
-              the question, so there is no second box to fill in and no
-              form to open first: the metric and the kill threshold are
-              read out of the question by a model and committed before the
-              attempt runs.
-
-              Still a button, and still the sharper reason the review one
-              is: an attempt writes to a pre-registered evidence record, so
-              a model that could start one could feed the record it is
-              later read against. A person clicks this. A model cannot.
-
-              When the proposal is not confident enough, the panel below
-              opens with the fields to fill in by hand. That is the
-              escalation, and it is the same path a person was always on.
-            -->
-            <button
-              class="composer-bolt"
-              id="zorp-bolt"
-              type="button"
-              aria-label="Investigate this question"
-              title="Investigate: run one pre-registered attempt"
-              hidden
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z" />
               </svg>
             </button>
             <!--
@@ -658,38 +647,7 @@
           </p>
         </form>
 
-        <!--
-          Adversarial review, launched by a person. Several reviewers read
-          the same material at once from deliberately different angles and
-          none of them sees what the others said, which is what makes
-          their agreement worth counting.
-
-          A button rather than something the model can call: an agent that
-          can spawn agents can spawn agents that spawn agents, and nothing
-          in the loop bounds that.
-
-          Outside the composer form, not in it. The composer keeps one
-          primary control, an arrow that becomes a square, because a separate
-          stop button was the original bug. Voice recording is an input
-          affordance beside the text field, not a second submit control.
-        -->
         <div class="composer-actions">
-          <button class="composer-action-btn" id="review-panel" type="button">
-            Review what you typed with a panel of reviewers
-          </button>
-          <!--
-            Zorp mode: one pre-registered investigate attempt, launched by
-            a person. There is no aryabhatta engine behind this button.
-            aryabhatta is a record plus readers and ships no command;
-            investigate is what writes to it, so this runs one attempt and
-            then shows what landed.
-
-            The button that used to be here is gone. Zorp mode is the bolt
-            in the composer now: the question is what a person already
-            typed, and the pre-registration is read out of it rather than
-            asked for up front.
-          -->
-
           <!--
             Read earlier conversations before answering this one.
 
@@ -708,33 +666,6 @@
             Hidden until the server says it can do this: it is off unless
             the server was built with the `memory` feature.
           -->
-          <!--
-            Ask at every research checkpoint instead of approving them all.
-
-            It starts unticked and stays where it is put for as long as the
-            page is open, which is the opposite of the memory box below and
-            deliberately so. Leaving that one on silently widens what a
-            model sees; leaving this one on only asks more questions, and
-            somebody who ticked it wants to supervise the session rather
-            than one press. It is sent with the run and saved nowhere.
-
-            Ticking it is a promise to be watching for the next few
-            minutes: a checkpoint parks the run until somebody answers, and
-            five minutes of silence ends the run rather than approving or
-            rejecting anything, because a rejection kills the track and
-            nobody answering is not the same fact as somebody saying no.
-
-            It is recorded either way. `checkpoint_mode` is one of the
-            conditions every attempt writes, so the ledger says whether a
-            person was in the loop for this attempt or not.
-
-            Hidden until the server says it can run an attempt at all.
-          -->
-          <label class="composer-checkpoints" id="composer-checkpoints" hidden>
-            <input id="ask-checkpoints" type="checkbox" />
-            <span>Ask me at each research checkpoint</span>
-          </label>
-
           <label class="composer-connection" id="composer-connection" hidden>
             <span>Runs on</span>
             <select id="connection-select" aria-label="Where this conversation runs"></select>
@@ -747,8 +678,8 @@
         </div>
 
         <!--
-          The escalation, not the front door. The bolt in the composer is
-          how an attempt starts; this opens only when the model would not
+          The escalation, not the front door. Investigator in the agents pane
+          is how an attempt starts; this opens only when the model would not
           propose a pre-registration confidently enough to commit one, and
           it is outside the composer form so the composer keeps its one
           control.
@@ -1117,9 +1048,10 @@
           <section class="settings-section" id="settings-section-approval">
             <h3 class="settings-section-title">Approval</h3>
             <p class="settings-section-desc">
-              Auto-approve is per session state controlled from the shield toggle in the top bar.
-              When auto-approve is off, every tool that modifies the machine or executes commands
-              asks for human confirmation before running.
+              Auto mode is on for a new chat and is switched per chat from the shield toggle in
+              the top bar. With it on, tools run without asking after a safety check, and a call
+              the check does not clear still asks you. With it off, every tool that modifies the
+              machine or executes commands asks for human confirmation before running.
             </p>
           </section>
         </div>
@@ -1158,6 +1090,72 @@
             Choose a profile for this conversation. An agent configures the model, system prompt, tool restrictions, and approval preset.
           </p>
           <div id="agents-host"></div>
+
+          <!--
+            Runs a person starts: one pre-registered investigate attempt, and
+            a review panel. They sit beside the agents because this is where
+            somebody looks for who does the work, and they are not agents:
+            nothing here can be picked for a conversation, locked to one, or
+            stored on it. Each works on what is typed in the composer.
+
+            Buttons, and never something a model can call. An attempt writes
+            to a pre-registered evidence record, so a model that could start
+            one could feed the record it is later read against. And an agent
+            that can spawn agents can spawn agents that spawn agents, and
+            nothing in the loop bounds that.
+          -->
+          <section class="agent-runs" aria-labelledby="agent-runs-title">
+            <h3 class="agent-runs-title" id="agent-runs-title">Runs you start</h3>
+            <p class="agents-lead">
+              These are not agents to pick. Each runs once, on what is typed in the composer, and
+              only you can start one.
+            </p>
+            <!--
+              The metric and the kill threshold are read out of the question
+              by a model and committed before the attempt runs. When it is
+              not sure enough, the form under the composer opens to fill them
+              in by hand. Hidden until the server says it can run an attempt.
+            -->
+            <button class="agent-run" id="investigate-run" type="button" hidden>
+              <span class="agent-run-name">Investigator</span>
+              <span class="agent-run-desc">Run one pre-registered attempt at your question.</span>
+            </button>
+            <!--
+              Ask at every research checkpoint instead of approving them all.
+
+              It starts unticked and stays where it is put for as long as the
+              page is open, which is the opposite of the memory box under the
+              composer and deliberately so. Leaving that one on silently widens what a
+              model sees; leaving this one on only asks more questions, and
+              somebody who ticked it wants to supervise the session rather
+              than one press. It is sent with the run and saved nowhere.
+
+              Ticking it is a promise to be watching for the next few
+              minutes: a checkpoint parks the run until somebody answers, and
+              five minutes of silence ends the run rather than approving or
+              rejecting anything, because a rejection kills the track and
+              nobody answering is not the same fact as somebody saying no.
+
+              It is recorded either way. `checkpoint_mode` is one of the
+              conditions every attempt writes, so the ledger says whether a
+              person was in the loop for this attempt or not.
+
+              Hidden until the server says it can run an attempt at all.
+            -->
+            <label class="composer-checkpoints" id="composer-checkpoints" hidden>
+              <input id="ask-checkpoints" type="checkbox" />
+              <span>Ask me at each research checkpoint</span>
+            </label>
+            <!--
+              Several reviewers read the same material at once from
+              deliberately different angles and none of them sees what the
+              others said, which is what makes their agreement worth counting.
+            -->
+            <button class="agent-run" id="review-panel" type="button">
+              <span class="agent-run-name">Review panel</span>
+              <span class="agent-run-desc">Have several reviewers read what you typed.</span>
+            </button>
+          </section>
         </div>
       </aside>
     </div>

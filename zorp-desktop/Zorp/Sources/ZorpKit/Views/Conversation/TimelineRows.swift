@@ -10,10 +10,14 @@ struct TimelineRow: View {
 
     var body: some View {
         switch item.kind {
-        case .user(let text):
-            UserMessageRow(text: text)
+        case .user(let text, let files):
+            VStack(alignment: .trailing, spacing: 6) {
+                UserMessageRow(text: text)
+                if !files.isEmpty { SentFiles(names: files) }
+            }
         case .assistant(let text, let streaming, let ordinal):
-            AssistantMessageRow(text: text, streaming: streaming, ordinal: ordinal, onBranch: onBranch) {
+            // Read here and nowhere above, so only this row follows the deltas.
+            AssistantMessageRow(text: streaming ? session.streamingText : text, streaming: streaming, ordinal: ordinal, onBranch: onBranch) {
                 AnswerFeedback(session: session, itemId: item.id, answer: text)
             }
         case .tool(let name, let phrase, let summary, let state):

@@ -1,16 +1,18 @@
 import SwiftUI
 
-/// The sidebar's Assistant sections. Today is the whole page; the others
-/// show their one card with everything in it.
+/// The sidebar's Assistant sections. On the greeting page Today is the whole
+/// page and the others show their one card. Beside a conversation they open
+/// that section of the side pane in full.
 enum AssistantSection: String, CaseIterable {
     case today, tasks, scheduled, recent
 
     var title: String { rawValue.capitalized }
 }
 
-/// The Assistant tab (ADR 0159): a greeting, an ask bar into the one long
-/// thread, the tasks, the scheduled jobs and the recent pings, with the
-/// thread itself under them on Today.
+/// The Assistant tab (ADR 0159). Until the one long thread has a message it
+/// is a greeting, an ask bar and three cards. After that it is a chat, with
+/// a summary of it, the tasks, the scheduled jobs and the recent pings in a
+/// side pane.
 public struct AssistantView: View {
     @Bindable var app: AppState
     private var model: AssistantModel { app.assistant }
@@ -51,40 +53,89 @@ struct AssistantMain: View {
     @Environment(\.zorpTheme) private var theme
     /// Text "Schedule a job" puts in the ask bar.
     @State private var prefill = ""
-    @State private var earlier = false
     @State private var cancelling: AssistantJob?
+    @AppStorage("assistant.showPane") private var showPane = true
+    /// The pane in a popover, when the page is too narrow for it beside the chat.
+    @State private var showPopover = false
+    @State private var width: CGFloat = 0
+    /// The summary card shows its first lines until the person asks for all.
+    @State private var wholeSummary = false
     private var model: AssistantModel { app.assistant }
     private var thread: SessionViewModel { model.thread }
     private var state: AssistantState? { model.state }
     private var openTasks: Int { (state?.tasks ?? []).filter { !$0.done }.count }
+    private var talking: Bool { model.isConversation }
+    private var paneFits: Bool { Self.paneFits(width) }
 
-    /// The thread's newest rows on Today, unless the person asked for all.
-    private static let recentRows = 24
+    /// The thread's newest rows, unless the person asked for all.
+    private static let recentRows = 60
+    static let paneWidth: CGFloat = 280
 
+    /// Whether the pane goes beside the chat and still leaves the composer's
+    /// controls room.
+    static func paneFits(_ width: CGFloat) -> Bool { width >= paneWidth + 540 }
+
+    /// The composer keeps one place in this tree in both states, between
+    /// what is above it and what is below, so the first message moves it to
+    /// the bottom without losing its text, its focus or a send.
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    header
-                    askBar
-                    notices
-                    cards
-                    if section == .today, !thread.items.isEmpty {
-                        conversation
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                if talking {
+                    if !paneFits || !showPane {
+                        paneButton
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    TranscriptView(session: thread, recent: Self.recentRows) { ordinal in
+                        Task {
+                            await app.branch(from: thread, at: ordinal)
+                            app.mode = .chat
+                        }
+                    }
+                    notices
+                } else {
+                    header
+                        .padding(.top, 36)
+                        .padding(.horizontal, 40)
+                        .padding(.bottom, 28)
                 }
-                .padding(.top, 36)
-                .padding(.horizontal, 40)
-                .padding(.bottom, 40)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .onChange(of: thread.items.count) {
-                // Follow a turn as it answers, not the thread loading.
-                if section == .today, thread.isRunning {
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                composer
+                    .padding(.horizontal, talking ? 0 : 40)
+                if !talking {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 28) {
+                            notices
+                            cards
+                        }
+                        .padding(.top, 28)
+                        .padding(.horizontal, 40)
+                        .padding(.bottom, 40)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if talking, paneFits, showPane {
+                pane
+                    .frame(width: Self.paneWidth)
+                    .overlay(alignment: .leading) { Rectangle().fill(theme.hairline).frame(width: 1) }
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        // A minimum of zero makes this the width on offer, not the width the
+        // columns ask for.
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onChange(of: section) {
+            if talking, section != .today { openPane() }
+        }
+        .confirmationDialog("Cancel this job?", isPresented: Binding(
+            get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }
+        ), presenting: cancelling) { job in
+            Button("Cancel Job", role: .destructive) { Task { await model.cancelJob(job) } }
+            Button("Keep It", role: .cancel) {}
+        } message: { job in
+            Text("“\(job.prompt)” will not run again.")
         }
         .background(theme.bg)
         .environment(\.workspaceFiles, app.knownFiles)
@@ -114,14 +165,18 @@ struct AssistantMain: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            Button {
-                prefill = "Every weekday at 9:00, "
-            } label: {
-                Label("Schedule a job", systemImage: "clock")
-            }
-            .buttonStyle(ZorpLargePillStyle())
-            .help("Start a message asking the assistant to schedule something")
+            scheduleButton.buttonStyle(ZorpLargePillStyle())
         }
+    }
+
+    private var scheduleButton: some View {
+        Button {
+            showPopover = false
+            prefill = "Every weekday at 9:00, "
+        } label: {
+            Label("Schedule a job", systemImage: "clock")
+        }
+        .help("Start a message asking the assistant to schedule something")
     }
 
     private var needs: String {
@@ -134,11 +189,12 @@ struct AssistantMain: View {
         }
     }
 
-    /// The real composer, drawn as the design's ask bar: voice, memory,
-    /// the review panel and Investigate, approvals both ways, the
-    /// connection and the context meter all stay.
-    private var askBar: some View {
-        ComposerView(app: app, session: thread, style: .askBar,
+    /// The real composer, drawn as the design's ask bar on the greeting page
+    /// and as chat's under a conversation: voice, memory, the review panel
+    /// and Investigate, approvals both ways, the connection and the context
+    /// meter are there in both.
+    private var composer: some View {
+        ComposerView(app: app, session: thread, style: talking ? .chat : .askBar,
                      placeholder: "Ask the assistant to keep a to-do list, watch a PR, or run something daily",
                      prefill: $prefill) {
             section = .today
@@ -150,10 +206,10 @@ struct AssistantMain: View {
     private var approvals: some View {
         Toggle(isOn: Binding(get: { thread.autoApprove },
                              set: { on in Task { await thread.setAutoApprove(on) } })) {
-            Text("Tool calls run without asking").foregroundStyle(theme.warning)
+            Text("Auto mode: tool calls run after a safety check").foregroundStyle(theme.warning)
         }
         .toggleStyle(.checkbox)
-        .help("Stands approvals down for the Assistant thread. Untick to be asked again.")
+        .help("Auto mode is on for the Assistant thread. Untick to be asked before each tool call.")
     }
 
     @ViewBuilder private var notices: some View {
@@ -172,7 +228,74 @@ struct AssistantMain: View {
                 }
             }
             .font(.zorp(12))
-            .padding(.top, -14)
+            .padding(.top, talking ? 8 : -14)
+            .padding(.horizontal, talking ? 36 : 0)
+            .padding(.bottom, talking ? 8 : 0)
+            .frame(maxWidth: talking ? 784 : nil, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: talking ? .center : .leading)
+        }
+    }
+
+    // MARK: Side pane
+
+    /// The summary and the three cards stacked, the picked section in full. A new section is
+    /// one more card here.
+    private var pane: some View {
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Today").font(.zorp(14, weight: .semibold, relativeTo: .headline))
+                        .foregroundStyle(theme.text)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if paneFits {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.15)) { showPane = false }
+                        } label: {
+                            Image(systemName: "chevron.right.2").accessibilityLabel("Hide tasks and schedule")
+                        }
+                        .buttonStyle(ZorpChipButtonStyle())
+                        .help("Hide tasks and schedule")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                ScrollView {
+                    VStack(spacing: 12) {
+                        if let summary = state?.summary { summaryCard(summary) }
+                        tasksCard(limit: section == .tasks ? nil : 6).id(AssistantSection.tasks)
+                        scheduledCard(limit: section == .scheduled ? nil : 4).id(AssistantSection.scheduled)
+                        recentCard(limit: section == .recent ? nil : 3).id(AssistantSection.recent)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 16)
+                }
+            }
+            .onAppear { proxy.scrollTo(section, anchor: .top) }
+            .onChange(of: section) {
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(section, anchor: .top) }
+            }
+        }
+        .background(theme.chrome)
+    }
+
+    private var paneButton: some View {
+        Button(action: openPane) {
+            Label("\(openTasks)", systemImage: "checklist")
+        }
+        .buttonStyle(ZorpChipButtonStyle())
+        .help("Show tasks and schedule")
+        .accessibilityLabel("Show tasks and schedule, \(openTasks) open")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            pane.frame(width: Self.paneWidth + 20, height: 440)
+        }
+    }
+
+    private func openPane() {
+        if paneFits {
+            withAnimation(.easeOut(duration: 0.15)) { showPane = true }
+        } else {
+            showPopover = true
         }
     }
 
@@ -206,6 +329,28 @@ struct AssistantMain: View {
             .font(.zorp(13)).foregroundStyle(theme.muted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 4)
+    }
+
+    /// What the thread has covered, written by the model. Plain text: it is a
+    /// model's sentence, so nothing in it becomes a link.
+    private func summaryCard(_ summary: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            cardHeader("Summary", nil)
+            Text(verbatim: summary)
+                .font(.zorp(13)).foregroundStyle(theme.text)
+                .lineLimit(wholeSummary ? nil : 8)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if summary.count > 240 {
+                Button { wholeSummary.toggle() } label: {
+                    Text(wholeSummary ? "Show less" : "Show all")
+                        .font(.zorp(12)).underline().foregroundStyle(theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .zorpPanel()
     }
 
     private func tasksCard(limit: Int?) -> some View {
@@ -267,7 +412,7 @@ struct AssistantMain: View {
                     Spacer(minLength: 0)
                     Toggle("Scheduled", isOn: Binding(
                         get: { true },
-                        set: { on in if !on { cancelling = job } }
+                        set: { on in if !on { showPopover = false; cancelling = job } }
                     ))
                     .toggleStyle(ZorpSwitchStyle())
                     .help("Turn off to cancel this job")
@@ -277,6 +422,7 @@ struct AssistantMain: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(theme.hairline))
             }
             if let limit, jobs.count > limit { seeAll(.scheduled, jobs.count - limit) }
+            if talking { scheduleButton.buttonStyle(ZorpPillButtonStyle()) }
             if limit == nil {
                 Text("Jobs run while Zorp is open. A job that needs approval waits for you and is declined after five minutes.")
                     .font(.zorp(12)).foregroundStyle(theme.dim)
@@ -284,14 +430,6 @@ struct AssistantMain: View {
             }
         }
         .zorpPanel()
-        .confirmationDialog("Cancel this job?", isPresented: Binding(
-            get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }
-        ), presenting: cancelling) { job in
-            Button("Cancel Job", role: .destructive) { Task { await model.cancelJob(job) } }
-            Button("Keep It", role: .cancel) {}
-        } message: { job in
-            Text("“\(job.prompt)” will not run again.")
-        }
     }
 
     private func recentCard(limit: Int?) -> some View {
@@ -339,50 +477,6 @@ struct AssistantMain: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
-    }
-
-    // MARK: Thread
-
-    private var conversation: some View {
-        let rows = TimelineItem.rows(thread.items)
-        let shown = earlier ? rows : Array(rows.suffix(Self.recentRows))
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Conversation").font(.zorp(14, weight: .semibold, relativeTo: .headline))
-                    .foregroundStyle(theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if rows.count > shown.count {
-                    Button { earlier = true } label: {
-                        Text("Show \(rows.count - shown.count) earlier").font(.zorp(12)).underline()
-                            .foregroundStyle(theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(shown) { row in
-                    switch row {
-                    case .single(let item):
-                        TimelineRow(item: item, session: thread) { ordinal in
-                            Task {
-                                await app.branch(from: thread, at: ordinal)
-                                app.mode = .chat
-                            }
-                        }
-                    case .activity(let lines):
-                        ActivityGroupRow(lines: lines, session: thread)
-                    }
-                }
-                if thread.isThinking {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Thinking…").font(.zorp(13)).foregroundStyle(theme.muted)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: 820, alignment: .leading)
     }
 
     // MARK: Formatting

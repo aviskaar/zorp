@@ -278,6 +278,125 @@ jobs:
             For macOS users, a standalone native desktop app (`Zorp.dmg`) is
             also attached to this release.
 
+            ### New in v0.14.0
+
+            - **Free OpenRouter models wait out a rate limit**: when
+              `openrouter/free` or any `:free` model is rate limited, Zorp
+              now waits and tries again instead of failing the turn. After
+              the usual quick retries it waits 20 to 30 seconds, then 40 to
+              60 seconds each time, for up to 5 minutes per model call, and
+              shows a line like "Free model is rate limited, trying again
+              in 40s" before each wait. Stop ends the wait at once. Paid
+              models and real errors such as a bad key still fail fast
+              (ADR 0179).
+            - **One command installs the Mac app**: run
+              `curl -fsSL https://zorp.dev/mac-install | bash` in Terminal.
+              It downloads the latest DMG, checks its checksum, copies
+              Zorp into Applications and opens it with no security prompt.
+              Quit Zorp first if it is running.
+
+            ### New in v0.13.0
+
+            - **A running summary of the Assistant thread**: the side pane
+              in the Mac app's Assistant tab now has a Summary card above
+              Tasks. After a turn, once about 500 tokens of new conversation
+              have built up, one model call folds the summary so far and the
+              new messages into an updated one. It reads only what you and
+              the assistant said, never tool calls or results. It uses the
+              thread's own model, so expect about one extra model call per
+              turn, and there is no switch to turn it off yet. A summary
+              that fails keeps the old one and never delays a reply
+              (ADR 0178).
+
+            ### New in v0.12.0
+
+            - **Attach files to a message**: the plus button in the composer
+              now attaches files, in the browser and the Mac app. Pick them,
+              drop them on the composer, or paste an image. Up to 10 files,
+              20 MB each and 50 MB together. They are saved under
+              `scratch/attachments` in your workspace, the model is told
+              where they are, and an image is also sent to the model as an
+              image. A model that refuses images gets the message once more
+              without them, and the chat says so. A message still needs
+              some text (ADR 0177).
+            - **Investigator and Review panel moved**: the two runs the plus
+              button used to hold are now under "Runs you start", in the
+              Agents pane in the browser and the agent menu in the Mac app.
+              They are still started only by you. In the Mac app the memory
+              switch is a button beside the plus.
+
+            ### New in v0.11.0
+
+            - **Assistant tab, laid out as a conversation**: in the Mac app
+              the empty Assistant still opens on its composer. Once you send
+              a message the composer moves to the bottom, the one long chat
+              fills the left, and Tasks, Scheduled and Recent move to a side
+              pane you can fold away. A long thread shows its latest 60
+              rows, with a link above them to show the earlier ones.
+            - **Auto mode, on by default**: a new conversation in the browser
+              and the Mac app now runs tool calls without asking, after the
+              safety check reads each one. A call the check does not clear
+              still asks you, and the denylist still runs first. Switch a
+              conversation to asking with the shield pill in the browser or
+              the composer menu in the Mac app. The choice is per
+              conversation and is not saved. A job the Assistant wants to
+              schedule always asks you, in Auto mode too. The terminal is
+              unchanged (ADR 0047).
+
+            ### New in v0.10.0
+
+            - **Free Models Router**: with OpenRouter, first-run setup in the
+              browser now offers `openrouter/free` beside AutoRouter.
+              OpenRouter picks a free model for each message. It is offered
+              only when the listing prices it at zero. Free models are rate
+              limited, so a turn can be slow or refused (ADR 0090).
+            - **Fewer pauses with auto-approve on**: the safety check that
+              reads each call now knows your workspace and your installed
+              skill folders, so reading a skill's folder and running its own
+              scripts should no longer ask each time. Changing a skill's
+              folder is still out of scope. The pause notice says whether the
+              check answered UNSAFE or gave no clear answer (ADR 0084).
+            - **Can your model drive the agent**: `zorp-agent tryout` runs
+              eighteen small tasks against the configured model and prints a
+              pass rate, speed and hardware block that is safe to paste
+              (ADR 0164). A **Test this model** button in the browser and in
+              the Mac app runs a quick set of five (ADR 0168). The Mac app
+              does not bundle `zorp-agent`, so its button needs one on
+              `PATH`.
+            - **First run finds your local model server**: `zorp --init` and a
+              bare `zorp-agent chat` look on this machine for Ollama,
+              LM Studio, llama.cpp and oMLX, and suggest an installed model
+              (ADR 0163).
+            - **Send into a running turn**: Control+Enter in the browser, or
+              Command+Enter on a Mac, sends your message to the turn that is
+              already running. Enter still queues it for after the turn
+              (ADR 0171).
+            - **Mac app browser pane**: an HTML file in the Files pane runs as
+              a real page, and an address bar opens a web address you type.
+              For a page from a file, loopback addresses are blocked and the
+              rest of the network is off until you allow it for that page
+              (ADR 0161). The Files pane also refreshes as each tool call
+              finishes, and an approval that timed out no longer reads
+              Approved.
+            - **Better with local models**: a tool call written as text is
+              run, and a repeated call gets one correction before the run
+              stops (ADR 0162). Tool errors name the next step, and common
+              shell names such as `bash` run as `run_command` (ADR 0169). An
+              empty reply, or one that was all reasoning at the output limit,
+              is asked again. A configured `max_tokens` now reaches
+              OpenAI-compatible servers (ADR 0170).
+            - **Time limit**: set `ZORP_DEADLINE_SECS` and the agent is told
+              its limit and fits commands inside it (ADR 0172).
+            - **Terminal chat**: `/skill <name> <prompt>` applies the skill to
+              that one turn only (ADR 0165), a refused call shows its reason,
+              and conversations started close together get different short ids.
+            - **Security fix**: under a `--sandbox` mode, background processes
+              now go through the same sandbox as other commands. Before, they
+              ran unconfined.
+            - **Redaction fix**: environment values shorter than eight bytes
+              are no longer treated as secrets, so ordinary output is not
+              replaced with `[REDACTED]`.
+
             ### New in v0.9.0
 
             - **Mac app redesign**: Chat, Assistant and RL Studio share one

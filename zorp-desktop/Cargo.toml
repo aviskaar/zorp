@@ -1,3 +1,16 @@
 [workspace]
 resolver = "2"
 members = ["bridge"]
+
+# The root workspace excludes zorp-desktop, so its release profile does not
+# reach the bridge. Mirror it here: the same size settings the CLI ships
+# with, and the same exemption for the analytic research stack. panic stays
+# at unwind for the reason the root manifest gives.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.release.package.zorp-track]
+opt-level = 2

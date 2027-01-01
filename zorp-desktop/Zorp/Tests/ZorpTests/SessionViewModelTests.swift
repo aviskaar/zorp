@@ -166,11 +166,51 @@ func stubClient() -> ZorpClient {
         vm.apply(ServerEvent(seq: 1, kind: .working))
         vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "Hel")))
         vm.apply(ServerEvent(seq: 3, kind: .assistantDelta(text: "lo")))
-        #expect(vm.items.last?.kind == .assistant(text: "Hello", streaming: true, ordinal: nil))
+        #expect(vm.items.last?.kind == .assistant(text: "", streaming: true, ordinal: nil))
+        #expect(vm.streamingText == "Hello")
         vm.apply(ServerEvent(seq: 4, kind: .assistant(text: "Hello")))
         #expect(vm.items.last?.kind == .assistant(text: "Hello", streaming: false, ordinal: 1))
+        #expect(vm.streamingText.isEmpty)
         vm.apply(ServerEvent(seq: 5, kind: .done))
         #expect(!vm.isRunning)
+    }
+
+    /// The transcript redraws when `items` changes, so a delta that touched
+    /// it would redraw every earlier message once per token.
+    @Test func aDeltaChangesTheStreamingTextAndNotTheItems() {
+        final class Flag: @unchecked Sendable { var raised = false }
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4c")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "a")))
+        let items = Flag(), text = Flag()
+        withObservationTracking { _ = vm.items } onChange: { items.raised = true }
+        withObservationTracking { _ = vm.streamingText } onChange: { text.raised = true }
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "b")))
+        #expect(text.raised)
+        #expect(!items.raised)
+        #expect(vm.streamingText == "ab")
+    }
+
+    /// Opening again replaces the items, and the streaming row with them.
+    @Test func aDeltaAfterReopeningStartsARowOfItsOwn() async {
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4e")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "before")))
+        await vm.open()
+        #expect(vm.items.isEmpty)
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "after")))
+        #expect(vm.items.count == 1)
+        #expect(vm.streamingText == "after")
+        vm.close()
+    }
+
+    /// `stop` answered with "nothing is running" ends the turn with no
+    /// `done` frame, and what had streamed has to survive that.
+    @Test func aStopWithNothingRunningKeepsWhatStreamed() async {
+        StubProtocol.reset(["POST /api/sessions/s4d/stop": (409, "nothing is running")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s4d")
+        vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "half an ")))
+        vm.apply(ServerEvent(seq: 2, kind: .assistantDelta(text: "answer")))
+        await vm.stop()
+        #expect(vm.items.map(\.kind) == [.assistant(text: "half an answer", streaming: false, ordinal: nil)])
     }
 
     @Test func theAnswerLandsAfterTheToolsItFollows() {
@@ -203,6 +243,8 @@ func stubClient() -> ZorpClient {
         vm.apply(ServerEvent(seq: 1, kind: .assistantDelta(text: "partial")))
         vm.apply(ServerEvent(seq: 2, kind: .assistantWithdrawn(events: 1, reask: 1, bound: 2)))
         #expect(vm.items.isEmpty)
+        vm.apply(ServerEvent(seq: 3, kind: .assistantDelta(text: "again")))
+        #expect(vm.streamingText == "again")
     }
 
     @Test func aToolLineStartsRunningAndSettlesInPlace() {
@@ -245,8 +287,51 @@ func stubClient() -> ZorpClient {
         let vm = SessionViewModel(client: stubClient(), sessionId: "s10")
         vm.apply(ServerEvent(seq: 1, kind: .working))
         await vm.send("later")
-        #expect(vm.queue == ["later"])
+        #expect(vm.queue.map(\.text) == ["later"])
         #expect(vm.items.isEmpty)
+    }
+
+    @Test func attachedFilesGoWithTheTurnAsNameAndBase64() async throws {
+        StubProtocol.reset(["POST /api/sessions/s11/turn": (202, "")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s11")
+        await vm.send("read this", attachments: [PendingAttachment(name: "a.txt", data: Data("hello".utf8))])
+        vm.close()
+        let body = try #require(StubProtocol.bodies(for: "/api/sessions/s11/turn").first)
+        #expect(body["message"] as? String == "read this")
+        #expect(body["attachments"] as? [[String: String]] == [["name": "a.txt", "data": "aGVsbG8="]])
+        #expect(vm.items.first?.kind == .user(text: "read this", files: ["a.txt"]))
+        #expect(vm.attachments.isEmpty)
+    }
+
+    @Test func aMessageWithoutFilesSendsNoAttachmentsField() async throws {
+        StubProtocol.reset(["POST /api/sessions/s12/turn": (202, "")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s12")
+        await vm.send("hi")
+        vm.close()
+        let body = try #require(StubProtocol.bodies(for: "/api/sessions/s12/turn").first)
+        #expect(body["attachments"] == nil)
+    }
+
+    @Test func aRefusedMessageGivesItsFilesBack() async {
+        StubProtocol.reset(["POST /api/sessions/s13/turn": (413, "the attachments are too large")])
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s13")
+        let file = PendingAttachment(name: "a.txt", data: Data("hello".utf8))
+        await vm.send("read this", attachments: [file])
+        vm.close()
+        #expect(vm.attachments == [file])
+        guard case .error(let text)? = vm.items.last?.kind else {
+            Issue.record("the refusal was not shown")
+            return
+        }
+        #expect(text.contains("too large"))
+    }
+
+    @Test func aQueuedMessageKeepsItsFiles() async {
+        let vm = SessionViewModel(client: stubClient(), sessionId: "s14")
+        vm.apply(ServerEvent(seq: 1, kind: .working))
+        let file = PendingAttachment(name: "a.txt", data: Data("hello".utf8))
+        await vm.send("later", attachments: [file])
+        #expect(vm.queue == [QueuedMessage(text: "later", attachments: [file])])
     }
 }
 

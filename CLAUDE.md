@@ -178,9 +178,12 @@ resulting artifact, deliver it in the right form.
   --features ensemble` whenever any of it changes. See
   `docs/superpowers/specs/2026-09-05-ensemble-dag-design.md` and
   `docs/DECISIONS.md` (2026-09-05) before changing any of it.
-- The bolt in the composer (once "Zorp mode") is `investigate` attempts
-  from the browser, the write-up they produce, and a read of what landed
-  in the aryabhatta ledger. It is not a fifth capability and there is no
+- The bolt (once "Zorp mode") is `investigate` attempts from the browser or
+  the Mac app, the write-up they produce, and a read of what landed in the
+  aryabhatta ledger. Its control is "Investigator" in the agents pane, or in
+  the Mac app's agent menu, under "Runs you start", with the review panel
+  beside it. Neither is an agent: a flavor picks what a conversation runs
+  under, and these are runs a person starts (ADR 0177). It is not a fifth capability and there is no
   aryabhatta engine behind it; `investigate` is the only thing that
   writes to the record. One press runs `ZORP_BOLT_ATTEMPTS` attempts,
   three by default and capped at ten, truncating the transcript back to
@@ -767,6 +770,20 @@ resulting artifact, deliver it in the right form.
   and no tool reaches it. The Mac app and the terminal do not send steers
   yet. Run `cargo test -p zorp-web --test steer` and the `web/` commands
   whenever it changes. See `docs/DECISIONS.md` (2026-12-23).
+- Attachments (`zorp-web/src/attachments.rs`, ADR 0177) are files a person
+  sends with a message. The turn body's `attachments` carries `{name, data}`
+  in base64, up to 10 files, 20 MB each and 50 MB together, and the server
+  saves them under `<workspace>/scratch/attachments`. The client never names
+  a path. Each file is a `ContentPart::File` in the message, stored in
+  `message_attachments`; the line that tells the model its path is made when
+  a request is built, so `messages.content` and `sessions.task` stay the
+  person's words and recall never quotes a sentence zorp wrote. An image,
+  sniffed from its bytes, is also an image part
+  (`zorp-agent/src/image_input.rs`). A provider that refuses images is asked
+  once more without them, in the terminal too. An attachment grants no tool
+  and loosens no approval, and no tool attaches one. Run `cargo test -p
+  zorp-web attachments`, the `web/` commands and `swift test` whenever it
+  changes.
 - Branching (`POST /api/sessions/:id/branch`, `Store::branch_session`)
   copies a chat's stored messages up to and including its Nth answer into
   a new session, named by ordinal because the browser counts answers as
@@ -898,7 +915,8 @@ resulting artifact, deliver it in the right form.
   fixed session id `assistant`, left out of the sidebar, with a task list,
   scheduled jobs and pings kept in `assistant.json` beside the session store.
   Only that thread gets the `tasks` tool (allowed) and the `schedule` tool
-  (Ask under every preset, except `list`), so a person approves every job. A
+  (Ask under every preset, except `list`), so a person approves every job,
+  in Auto mode too: the safety reviewer never clears a `schedule` call. A
   30 second loop in `zorp-web` starts a due job as an ordinary turn through
   `spawn_turn`, under the same policy and approver as a typed message: it
   never interleaves with a running turn, collapses missed slots into one run,
@@ -906,9 +924,15 @@ resulting artifact, deliver it in the right form.
   scheduled job because the prompt may be model-written. Reminders ping and
   run no model. `GET /api/assistant`, `DELETE /api/assistant/jobs/:id` and
   `PUT`/`DELETE /api/assistant/tasks/:id` serve the tab, which polls and turns
-  new pings into notifications. Jobs run only while the app is open. Run
-  `cargo test -p zorp-agent` and `cargo test -p zorp-web --test assistant`
-  whenever it changes.
+  new pings into notifications. Jobs run only while the app is open. The
+  same `GET` carries `summary`, a running summary of the thread
+  (`zorp-agent/src/summary.rs`, ADR 0178): after a turn ends, once about 500
+  tokens of new conversation have built up, one model call folds the old
+  summary and the new messages into a new one. It is for the person only. It
+  is kept in columns on `sessions` and never in `messages`, no turn is seeded
+  with it, and a failed call keeps the old one. Run
+  `cargo test -p zorp-agent` and `cargo test -p zorp-web --test assistant
+  --test assistant_summary` whenever it changes.
 - `zorp-model-pkg/`, `zorp-runtime/` and `zorp-core/` are the on-device model
   platform (ADR 0155), consumed by the native apps in
   [`aviskaar/zorp-apps`](https://github.com/aviskaar/zorp-apps). The apps hold
@@ -1132,7 +1156,13 @@ resulting artifact, deliver it in the right form.
   is a gateway relaying an
   upstream that failed rather than our wrong URL or model id, and it is
   retried on the status line or inside a 200 stream alike, while no delta
-  has reached the caller. And
+  has reached the caller. A free OpenRouter model (`openrouter/free` or a
+  `:free` one) that is rate limited, by a 429 or by an upstream error whose
+  `previous_errors` hold one, is waited for on the streaming path for up to
+  `FREE_RETRY_BUDGET_SECS` (300) per model call. Each wait is a `notice` the
+  person sees and Stop ends it, both variables still override it, and a
+  buffered call never does it, because nobody could see or stop it. See
+  ADR 0179. And
   every retry says so on stderr, for the same reason the bound above is
   loud. It came from a 250 crate calibration run losing 25 of its first
   48 attempts to one 429 whose own body said "Please retry shortly", and
@@ -1187,7 +1217,7 @@ resulting artifact, deliver it in the right form.
   endpoints kept beside the main model, one of them the default for a new
   conversation. A conversation pins its connection and model on the session
   row, a turn may change them, a branch copies them, and every model call for
-  that conversation (turn, title, compaction, tool safety, skill offer) uses
+  that conversation (turn, title, summary, compaction, tool safety, skill offer) uses
   them. Bring your own key: a connection uses only its own key, typed and held
   in server memory and the Mac keychain, or read from the variable it names,
   and never falls back to `ZORP_API_KEY`. The settings file has no field for a

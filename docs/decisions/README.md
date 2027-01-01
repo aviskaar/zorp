@@ -11,7 +11,10 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
-| 0177 | 2026-12-30 | [A reply whose reasoning loops is stopped](0177-a-reply-whose-reasoning-loops-is-stopped.md) | accepted |
+| 0180 | 2026-12-30 | [A reply whose reasoning loops is stopped](0180-a-reply-whose-reasoning-loops-is-stopped.md) | accepted |
+| 0179 | 2026-12-30 | [A rate limited free model is waited for, in view, for up to five minutes](0179-a-rate-limited-free-model-is-waited-for.md) | accepted |
+| 0178 | 2026-12-30 | [The Assistant thread keeps a running summary, for the person only](0178-the-assistant-thread-keeps-a-running-summary.md) | accepted |
+| 0177 | 2026-12-29 | [Attachments are workspace files, and an image is also shown to the model](0177-attachments-are-workspace-files.md) | accepted |
 | 0176 | 2026-12-28 | [Inkling 2 Mini's reasoning is capped too](0176-inkling-2-mini-reasoning-is-capped-too.md) | accepted |
 | 0175 | 2026-12-27 | [Qwen 4's reasoning is capped before it acts](0175-qwen-4-reasoning-is-capped-before-it-acts.md) | accepted |
 | 0174 | 2026-12-26 | [git push is asked about, the repeat guard names the call, and a reply cut inside a backtick goes on](0174-git-push-is-asked-about-and-the-repeat-guard-names-the-call.md) | accepted |

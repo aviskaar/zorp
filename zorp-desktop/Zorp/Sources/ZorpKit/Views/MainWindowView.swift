@@ -90,6 +90,8 @@ public struct MainWindowView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     withAnimation(.easeOut(duration: 0.15)) { app.showFiles.toggle() }
+                    // Something other than Zorp may have changed the folder.
+                    if app.showFiles { Task { await app.refreshListing() } }
                 } label: {
                     Image(systemName: "sidebar.trailing")
                         .accessibilityLabel("Files")
@@ -98,16 +100,6 @@ public struct MainWindowView: View {
                 .help(app.showFiles ? "Hide the workspace's files" : "Show the workspace's files")
             }
             .zorpOwnBackground()
-        }
-        .onChange(of: app.filesGeneration) {
-            // A turn that wrote files is worth a look; open the pane once.
-            if app.mode == .chat, !app.showFiles, app.current.items.contains(where: { $0.isTool }) {
-                Task {
-                    if let listing = try? await app.client.listArtifacts(), !listing.files.isEmpty {
-                        app.showFiles = true
-                    }
-                }
-            }
         }
     }
 }

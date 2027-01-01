@@ -243,6 +243,9 @@ export interface ArtifactStamp {
   modified_ms: number;
 }
 
+/** Where the server puts files a person attached. New ones there are theirs. */
+const ATTACHMENTS = "scratch/attachments/";
+
 /**
  * Which files a run produced, new files before edited ones, newest first
  * within each group.
@@ -273,7 +276,10 @@ export function producedSince(
   return after
     .filter((file) => {
       const previous = was.get(file.path);
-      return previous === undefined || file.modified_ms > previous;
+      if (previous === undefined) {
+        return !file.path.startsWith(ATTACHMENTS);
+      }
+      return file.modified_ms > previous;
     })
     .slice()
     .sort((a, b) => {

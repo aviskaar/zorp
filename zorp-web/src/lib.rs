@@ -9,6 +9,7 @@ pub mod api;
 pub mod approval;
 pub mod artifacts;
 pub mod assistant;
+pub mod attachments;
 pub mod auth;
 pub mod code;
 #[cfg(feature = "code")]
@@ -54,7 +55,6 @@ pub struct ServeOptions {
     pub ui_dir: Option<PathBuf>,
     pub workspace: Option<PathBuf>,
     pub allow_origin: Vec<String>,
-    pub additional_ui_candidates: Vec<PathBuf>,
 }
 
 pub struct Running {
@@ -83,7 +83,7 @@ pub fn is_loopback(bind: &str) -> bool {
     bind == "127.0.0.1" || bind == "localhost" || bind == "::1"
 }
 
-pub fn find_ui(explicit: Option<PathBuf>, additional_candidates: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_ui(explicit: Option<PathBuf>) -> Option<PathBuf> {
     let explicit = explicit.or_else(|| std::env::var_os("ZORP_UI_DIR").map(PathBuf::from));
     if let Some(dir) = explicit {
         if dir.join("index.html").is_file() {
@@ -96,7 +96,6 @@ pub fn find_ui(explicit: Option<PathBuf>, additional_candidates: &[PathBuf]) -> 
         return None;
     }
     let mut candidates = Vec::new();
-    candidates.extend(additional_candidates.iter().cloned());
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(PathBuf::from(home).join(".local/share/zorp/web"));
     }
@@ -124,7 +123,7 @@ pub async fn serve(options: ServeOptions) -> Result<Running, ServeError> {
         .map_err(ServeError::Bind)?;
     let addr = listener.local_addr().map_err(ServeError::Bind)?;
 
-    let ui = find_ui(options.ui_dir.clone(), &options.additional_ui_candidates);
+    let ui = find_ui(options.ui_dir.clone());
     eprintln!("zorp-web: listening on http://{addr}");
     match &ui {
         Some(dir) => eprintln!("zorp-web: serving the chat UI from {}", dir.display()),

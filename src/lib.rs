@@ -209,6 +209,12 @@ pub struct ProviderError {
     /// `metadata.provider_name`. A gateway relaying an upstream's failure
     /// says whose; a refusal of our own request names nobody.
     pub provider: Option<String>,
+    /// `metadata.previous_errors` holds a 429: OpenRouter's router was rate
+    /// limited on the way to the error it finally reported.
+    pub rate_limited_before: bool,
+    /// The free tier's allowance for the day is spent. Waiting a few minutes
+    /// does not bring it back.
+    pub daily_limit: bool,
 }
 
 impl ProviderError {
@@ -255,10 +261,17 @@ impl ProviderError {
             }
             _ => return None,
         };
+        let rate_limited_before = error
+            .get("metadata")
+            .and_then(|metadata| metadata.get("previous_errors"))
+            .and_then(Value::as_array)
+            .is_some_and(|errors| errors.iter().any(|e| e["code"] == 429));
         Some(Self {
             code,
             message,
             provider,
+            rate_limited_before,
+            daily_limit: error.to_string().contains("free-models-per-day"),
         })
     }
 
@@ -326,6 +339,19 @@ pub const RETRY_ATTEMPTS_VAR: &str = "ZORP_RETRY_ATTEMPTS";
 pub const DEFAULT_RETRY_BUDGET_SECS: u64 = 30;
 pub const RETRY_BUDGET_VAR: &str = "ZORP_RETRY_BUDGET_SECS";
 
+/// The same two bounds for a rate limited free OpenRouter model, whose limit
+/// is counted per minute, so half a minute of retrying cannot outlast it. The
+/// budget is the one meant to bind. The two variables above override these
+/// too. Only a caller that can show the wait and stop it uses them, see
+/// [`Retrying::watched`] and ADR 0179.
+pub const FREE_RETRY_ATTEMPTS: u32 = 12;
+pub const FREE_RETRY_BUDGET_SECS: u64 = 300;
+
+/// The least a free model waits once the quick retries are spent: the first
+/// time, and every time after. Up to half as much again is added as jitter.
+const FREE_FIRST_WAIT: Duration = Duration::from_secs(20);
+const FREE_WAIT: Duration = Duration::from_secs(40);
+
 /// The wait before the first retry, doubled for each retry after it.
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
 
@@ -359,7 +385,18 @@ impl RetryPolicy {
     /// can set it and a long-running process can be told to stop retrying
     /// without being restarted.
     pub fn from_env() -> Self {
-        let default = Self::default();
+        Self::from_env_or(Self::default())
+    }
+
+    /// The policy for a rate limited free OpenRouter model.
+    pub fn free_from_env() -> Self {
+        Self::from_env_or(Self {
+            attempts: FREE_RETRY_ATTEMPTS,
+            budget: Duration::from_secs(FREE_RETRY_BUDGET_SECS),
+        })
+    }
+
+    fn from_env_or(default: Self) -> Self {
         Self {
             attempts: std::env::var(RETRY_ATTEMPTS_VAR)
                 .ok()
@@ -458,6 +495,23 @@ pub fn retry_after(resp: &ureq::Response) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
+/// `X-RateLimit-Reset`, which OpenRouter sends with a free model's 429, as
+/// time from now. Only the milliseconds since the epoch form is read; the
+/// header has a duration form too, and a moment already past says nothing.
+fn rate_limit_reset(resp: &ureq::Response) -> Option<Duration> {
+    let at: u64 = resp.header("X-RateLimit-Reset")?.trim().parse().ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Duration::from_millis(at).checked_sub(now)
+}
+
+/// Is this a model OpenRouter serves for free, the router over them included?
+pub fn is_free_openrouter(url: &str, model: &str) -> bool {
+    url.starts_with("https://openrouter.ai/")
+        && (model == "openrouter/free" || model.ends_with(":free"))
+}
+
 /// One request's retrying: how many times it has been sent and what its
 /// waits have cost so far, against the policy in force.
 ///
@@ -466,14 +520,19 @@ pub fn retry_after(resp: &ureq::Response) -> Option<Duration> {
 /// with an error object inside a 200 body, which only whoever reads the body
 /// sees, and both refusals count against one bound. With two counters a
 /// stream could be sent `attempts` times for each of `attempts` statuses.
-#[derive(Debug)]
-pub struct Retrying {
+pub struct Retrying<'a> {
     policy: RetryPolicy,
+    /// The longer bound, when the model is a free OpenRouter one.
+    free: Option<RetryPolicy>,
+    /// This request has been rate limited, so `free` is the bound in force.
+    limited: bool,
     sent: u32,
     waited: Duration,
+    /// Sits out one wait. False means it was abandoned.
+    pause: Box<dyn FnMut(Duration) -> bool + 'a>,
 }
 
-impl Retrying {
+impl<'a> Retrying<'a> {
     /// Nothing sent yet, under the policy the environment names.
     pub fn from_env() -> Self {
         Self::with_policy(RetryPolicy::from_env())
@@ -486,9 +545,61 @@ impl Retrying {
     pub fn with_policy(policy: RetryPolicy) -> Self {
         Self {
             policy,
+            free: None,
+            limited: false,
             sent: 0,
             waited: Duration::ZERO,
+            pause: Box::new(|wait| {
+                std::thread::sleep(wait);
+                true
+            }),
         }
+    }
+
+    /// For a call somebody is watching and can stop. `pause` sits out each
+    /// wait and returns false if it was abandoned, which ends the retrying.
+    /// `free` is the bound to use once a free model has been rate limited,
+    /// and `None` for every other model.
+    pub fn watched(free: Option<RetryPolicy>, pause: impl FnMut(Duration) -> bool + 'a) -> Self {
+        Self {
+            free,
+            pause: Box::new(pause),
+            ..Self::from_env()
+        }
+    }
+
+    /// [`retry_reason`], plus one case for a free model: any upstream error
+    /// that rate limiting led to.
+    fn reason(&self, code: u16, error: Option<&ProviderError>) -> Option<&'static str> {
+        retry_reason(code, error.and_then(|e| e.provider.as_deref())).or_else(|| {
+            (self.free.is_some()
+                && matches!(code, 404 | 500..=599)
+                && error.is_some_and(|e| e.rate_limited_before))
+            .then_some("upstream provider error")
+        })
+    }
+
+    /// The bound in force.
+    fn bound(&self) -> RetryPolicy {
+        self.free.filter(|_| self.limited).unwrap_or(self.policy)
+    }
+
+    /// How long to wait before the next send, or `None` to stop. A rate
+    /// limited free model gets the ordinary quick retries first and then
+    /// waits sized for a limit counted per minute.
+    fn next_wait(&self, asked: Option<Duration>) -> Option<Duration> {
+        let slow = self.free.is_some() && self.limited && self.sent >= DEFAULT_RETRY_ATTEMPTS;
+        let asked = if slow {
+            let least = if self.sent == DEFAULT_RETRY_ATTEMPTS {
+                FREE_FIRST_WAIT
+            } else {
+                FREE_WAIT
+            };
+            Some(asked.unwrap_or_default().max(least + jitter(least / 2)))
+        } else {
+            asked
+        };
+        self.bound().delay(self.sent, self.waited, asked)
     }
 
     /// How many times the request has been sent so far, counting the first.
@@ -499,8 +610,8 @@ impl Retrying {
     /// The provider refused with `code` and, when it named one, asked for
     /// `asked`. Wait and return true if the request should go again; false
     /// if the code is not one that is retried or the bound is spent. `said`
-    /// is what the provider said, for the line on stderr, and `provider` is
-    /// the upstream its body named, if any, which is what decides a 404.
+    /// is what the provider said, for the line on stderr, and `error` is the
+    /// error object in its body, if any, which is what decides a 404.
     ///
     /// Loud, because a retry nobody can see is a run that got slower for no
     /// stated reason. One line per retry on stderr, which is where everything
@@ -510,13 +621,15 @@ impl Retrying {
         &mut self,
         url: &str,
         code: u16,
-        provider: Option<&str>,
+        error: Option<&ProviderError>,
         asked: Option<Duration>,
         said: &dyn std::fmt::Display,
     ) -> bool {
-        let Some(why) = retry_reason(code, provider) else {
+        let Some(why) = self.reason(code, error) else {
             return false;
         };
+        self.limited |= code == 429 || error.is_some_and(|e| e.rate_limited_before);
+        self.limited &= !error.is_some_and(|e| e.daily_limit);
         self.again_for(url, why, asked, said)
     }
 
@@ -531,7 +644,7 @@ impl Retrying {
         asked: Option<Duration>,
         said: &dyn std::fmt::Display,
     ) -> bool {
-        let Some(wait) = self.policy.delay(self.sent, self.waited, asked) else {
+        let Some(wait) = self.next_wait(asked) else {
             return false;
         };
         eprintln!(
@@ -539,9 +652,11 @@ impl Retrying {
              (try {} of {})",
             wait.as_secs_f64(),
             self.sent + 1,
-            self.policy.attempts
+            self.bound().attempts
         );
-        std::thread::sleep(wait);
+        if !(self.pause)(wait) {
+            return false;
+        }
         self.waited += wait;
         true
     }
@@ -553,8 +668,9 @@ impl Retrying {
     /// A run losing half its attempts to rate limiting should be able to say
     /// that from one error line, rather than from somebody noticing a tally
     /// later.
-    pub fn exhausted(&self, code: u16, provider: Option<&str>) -> String {
-        retry_reason(code, provider).map_or_else(String::new, |reason| self.exhausted_for(reason))
+    pub fn exhausted(&self, code: u16, error: Option<&ProviderError>) -> String {
+        self.reason(code, error)
+            .map_or_else(String::new, |reason| self.exhausted_for(reason))
     }
 
     /// [`Retrying::exhausted`] for a reason already decided.
@@ -614,27 +730,22 @@ pub fn send_json_retrying(
             Ok(resp) => return Ok(resp),
             Err(ureq::Error::Status(code, resp)) => {
                 let url = resp.get_url().to_string();
-                let asked = retry_after(&resp);
+                let asked = retry_after(&resp)
+                    .or_else(|| retrying.free.and_then(|_| rate_limit_reset(&resp)));
                 // The body is read before the decision and not after it,
                 // because for a 404 the decision is in the body: one naming
                 // an upstream provider is that upstream's failure relayed,
                 // one naming none is ours.
                 let text = error_body(resp);
-                let provider = ProviderError::in_payload(&text).and_then(|e| e.provider);
-                let said = match &provider {
+                let error = ProviderError::in_payload(&text);
+                let said = match error.as_ref().and_then(|e| e.provider.as_ref()) {
                     Some(name) => format!("status code {code} from {name}"),
                     None => format!("status code {code}"),
                 };
                 // Nothing to retry, or nothing left to retry with. Either way
                 // the caller gets the status and the body behind it.
-                if !retrying.again(&url, code, provider.as_deref(), asked, &said) {
-                    return Err(status_error(
-                        &url,
-                        code,
-                        &text,
-                        retrying,
-                        provider.as_deref(),
-                    ));
+                if !retrying.again(&url, code, error.as_ref(), asked, &said) {
+                    return Err(status_error(&url, code, &text, retrying, error.as_ref()));
                 }
             }
             // A connection the peer closed before a status line is a
@@ -742,14 +853,14 @@ fn status_error(
     code: u16,
     text: &str,
     retrying: &Retrying,
-    provider: Option<&str>,
+    error: Option<&ProviderError>,
 ) -> BoxErr {
     let mut message = if text.is_empty() {
         format!("{url}: status code {code}")
     } else {
         format!("{url}: status code {code}: {text}")
     };
-    message.push_str(&retrying.exhausted(code, provider));
+    message.push_str(&retrying.exhausted(code, error));
     message.into()
 }
 
@@ -777,13 +888,13 @@ pub fn zorp_raw(url: &str, headers: &[(&str, &str)], body: Value) -> Result<Valu
         let said = format!("{error} inside a 200 body");
         if error
             .code
-            .is_some_and(|code| retrying.again(url, code, error.provider.as_deref(), asked, &said))
+            .is_some_and(|code| retrying.again(url, code, Some(&error), asked, &said))
         {
             continue;
         }
-        let tail = error.code.map_or(String::new(), |c| {
-            retrying.exhausted(c, error.provider.as_deref())
-        });
+        let tail = error
+            .code
+            .map_or(String::new(), |c| retrying.exhausted(c, Some(&error)));
         return Err(format!(
             "{url}: the provider reported an error inside a 200 response: {error}{tail}"
         )
@@ -1369,6 +1480,157 @@ mod retry_tests {
                 budget: Duration::from_secs(DEFAULT_RETRY_BUDGET_SECS),
             }
         );
+    }
+
+    /// A rate limited free model, with the waits recorded and not slept.
+    fn free(waits: &mut Vec<u64>) -> Retrying<'_> {
+        Retrying {
+            sent: 1,
+            ..Retrying::watched(
+                Some(RetryPolicy {
+                    attempts: FREE_RETRY_ATTEMPTS,
+                    budget: Duration::from_secs(FREE_RETRY_BUDGET_SECS),
+                }),
+                |wait| {
+                    waits.push(wait.as_secs());
+                    true
+                },
+            )
+        }
+    }
+
+    /// Fail with `body` until the retrying stops.
+    fn fail(mut retrying: Retrying, code: u16, body: &Value, asked: Option<Duration>) -> Duration {
+        let error = ProviderError::in_body(body);
+        while retrying.again("u", code, error.as_ref(), asked, &"no") {
+            retrying.sent += 1;
+        }
+        retrying.waited
+    }
+
+    fn relayed(code: u16, previous: Value) -> Value {
+        json!({"error": {"code": code, "message": "Provider returned error", "metadata":
+            {"provider_name": "Nvidia", "previous_errors": previous}}})
+    }
+
+    fn per_minute() -> Value {
+        json!([{"code": 429, "message": "Rate limit exceeded: free-models-per-min. "}])
+    }
+
+    #[test]
+    fn only_openrouters_free_models_are_free() {
+        let openrouter = "https://openrouter.ai/api/v1/chat/completions";
+        assert!(is_free_openrouter(openrouter, "openrouter/free"));
+        assert!(is_free_openrouter(openrouter, "google/gemma:free"));
+        assert!(!is_free_openrouter(openrouter, "openrouter/auto"));
+        assert!(!is_free_openrouter(openrouter, "google/gemma"));
+        assert!(!is_free_openrouter("http://localhost:11434/v1", "x:free"));
+        assert!(!is_free_openrouter(
+            "https://openrouter.ai.evil.test/",
+            "x:free"
+        ));
+    }
+
+    /// Quick retries, then waits a per minute limit can clear in, and a
+    /// total that stays inside the budget.
+    #[test]
+    fn a_rate_limited_free_model_is_waited_for() {
+        for (code, body) in [
+            (429, relayed(429, json!([]))),
+            (404, relayed(404, per_minute())),
+            (500, relayed(500, per_minute())),
+        ] {
+            let mut waits = Vec::new();
+            let waited = fail(free(&mut waits), code, &body, None);
+            assert!(waits[..3].iter().all(|w| *w < 3), "{code}: {waits:?}");
+            assert!((20..=30).contains(&waits[3]), "{code}: {waits:?}");
+            assert!(
+                waits[4..].iter().all(|w| (40..=60).contains(w)),
+                "{waits:?}"
+            );
+            assert!(
+                (200..=300).contains(&waited.as_secs()),
+                "{code}: {waited:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_waiting_cannot_fix_is_not_waited_for() {
+        let daily = json!([{"code": 429, "message": "Rate limit exceeded: free-models-per-day. "}]);
+        for (code, body, tries) in [
+            (400, relayed(400, per_minute()), 0),
+            (401, relayed(401, per_minute()), 0),
+            (
+                404,
+                json!({"error": {"code": 404, "message": "No such model"}}),
+                0,
+            ),
+            (500, relayed(500, json!([])), 0),
+            (404, relayed(404, json!([])), 3),
+            (404, relayed(404, daily), 3),
+        ] {
+            let mut waits = Vec::new();
+            fail(free(&mut waits), code, &body, None);
+            assert_eq!(waits.len(), tries, "{body}: {waits:?}");
+            assert!(waits.iter().all(|w| *w < 3), "{body}: {waits:?}");
+        }
+        // A paid model keeps the bound it had, whatever led to the error.
+        let mut waits = Vec::new();
+        let paid = Retrying {
+            free: None,
+            ..free(&mut waits)
+        };
+        fail(paid, 429, &relayed(429, per_minute()), None);
+        assert_eq!(waits.len(), 3, "{waits:?}");
+        assert!(waits.iter().all(|w| *w < 3), "{waits:?}");
+    }
+
+    #[test]
+    fn a_free_model_waits_as_long_as_it_was_asked_to_or_not_at_all() {
+        let body = relayed(429, json!([]));
+        let mut waits = Vec::new();
+        fail(free(&mut waits), 429, &body, Some(Duration::from_secs(70)));
+        assert_eq!(waits, [70, 70, 70, 70]);
+        let mut waits = Vec::new();
+        fail(
+            free(&mut waits),
+            429,
+            &body,
+            Some(Duration::from_secs(3600)),
+        );
+        assert!(waits.is_empty(), "{waits:?}");
+    }
+
+    /// Milliseconds since the epoch and still ahead, or nothing.
+    #[test]
+    fn the_rate_limit_reset_header_is_read_as_time_from_now() {
+        let reset = |value: String| {
+            let head = format!("HTTP/1.1 429 No\r\nX-RateLimit-Reset: {value}\r\n\r\n");
+            rate_limit_reset(&head.parse().unwrap())
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let wait = reset((now + 45_000).to_string()).unwrap();
+        assert!((40..=45).contains(&wait.as_secs()), "{wait:?}");
+        assert_eq!(reset((now - 1_000).to_string()), None);
+        assert_eq!(reset("58s".into()), None);
+    }
+
+    #[test]
+    fn an_abandoned_wait_ends_the_retrying() {
+        let mut asked = 0;
+        let retrying = Retrying {
+            sent: DEFAULT_RETRY_ATTEMPTS,
+            ..Retrying::watched(Some(RetryPolicy::free_from_env()), |_| {
+                asked += 1;
+                false
+            })
+        };
+        fail(retrying, 429, &relayed(429, json!([])), None);
+        assert_eq!(asked, 1);
     }
 }
 

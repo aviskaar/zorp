@@ -366,3 +366,41 @@ fn a_provider_that_is_always_rate_limited_gives_up_and_says_why() {
         "the number of sends is not the bound"
     );
 }
+
+/// What OpenRouter's free router sent, trimmed: the last upstream it tried
+/// answered 404, and it only got there because the ones before were limited.
+const FREE_ROUTER_404: &str = r#"{"error":{"message":"Provider returned error","code":404,"metadata":{"raw":"Function is not found","provider_name":"Nvidia","previous_errors":[{"code":429,"message":"Rate limit exceeded: free-models-per-min. "}]}}}"#;
+
+/// A free model is waited for past the ordinary bound, and a bound set in the
+/// environment still wins. The waits are recorded and not slept.
+#[test]
+fn a_rate_limited_free_model_is_asked_until_it_answers() {
+    bound_the_retrying();
+    static SCRIPT: &[Reply] = &[
+        Reply::status(404, FREE_ROUTER_404),
+        Reply::status(429, RATE_LIMITED),
+        Reply::status(404, FREE_ROUTER_404),
+        Reply::status(429, RATE_LIMITED),
+        Reply::status(429, RATE_LIMITED),
+        Reply::status(200, ANSWER),
+    ];
+    let shipped = zorp::RetryPolicy {
+        attempts: zorp::FREE_RETRY_ATTEMPTS,
+        budget: Duration::from_secs(zorp::FREE_RETRY_BUDGET_SECS),
+    };
+    for (policy, sends) in [(shipped, 6), (zorp::RetryPolicy::free_from_env(), ATTEMPTS)] {
+        let (url, connections) = scripted(SCRIPT);
+        let mut waits = Vec::new();
+        let answer = zorp::send_json_retrying(
+            &zorp::http_agent().post(&url),
+            &json!({}),
+            &mut zorp::Retrying::watched(Some(policy), |wait| {
+                waits.push(wait);
+                true
+            }),
+        );
+        assert_eq!(answer.is_ok(), sends == 6, "{answer:?}");
+        assert_eq!(connections.load(Ordering::SeqCst), sends as usize);
+        assert_eq!(waits.len() as u32, sends - 1);
+    }
+}

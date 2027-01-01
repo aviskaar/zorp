@@ -263,7 +263,7 @@ const REASONING_CAP_NUDGE: &str = "Your reasoning ran long without an action, so
 
 /// What the model is told after zorp stopped reading a reply whose reasoning
 /// was repeating the same lines. Like a capped reply it never ends the run,
-/// and each one costs a step. See ADR 0177.
+/// and each one costs a step. See ADR 0180.
 const REASONING_LOOP_NUDGE: &str =
     "Your reasoning was repeating the same lines without an action, \
      so it was stopped. Do the step you kept coming back to: make that tool call now, and think \
@@ -1547,6 +1547,9 @@ impl Agent {
         let mut failed_verify_changes: Option<usize> = None;
         let mut failed_verify_attempts = 0;
         let mut denial_streak = 0usize;
+        // Set when the model refuses a request for its images. Per run, so a
+        // person who moves to a model that can see gets their images back.
+        let mut images_refused = false;
         // Re-asks spent on the step in progress. Outside the loop because a
         // re-ask goes back round it, so the count has to survive the trip;
         // reset once a step's reply lands.
@@ -1613,7 +1616,7 @@ impl Agent {
                 // buffered call and report their answer as one delta, so this
                 // is the same code path for both and there is no second
                 // branch here to keep in step.
-                let renderer = &mut self.renderer;
+                let renderer = std::cell::RefCell::new(&mut self.renderer);
                 // A turn note rides the request and nothing else. Cloning
                 // the transcript is the price, paid only on a turn that has
                 // one.
@@ -1631,19 +1634,29 @@ impl Agent {
                     }
                     None => &self.messages,
                 };
+                let blind: Vec<Message>;
+                let outgoing = if images_refused {
+                    blind = outgoing.iter().map(Message::without_images).collect();
+                    &blind
+                } else {
+                    outgoing
+                };
                 let completed = self.model.complete_streaming(
                     outgoing,
                     &schemas,
                     &crate::reasoning::CompletionOptions::default(),
                     Some(&self.cancel),
+                    &mut |text| renderer.borrow_mut().notice(text),
                     &mut |chunk| {
                         if !holding {
-                            return renderer.assistant_delta(chunk);
+                            return renderer.borrow_mut().assistant_delta(chunk);
                         }
                         held.push_str(chunk);
                         if !crate::model::may_open_text_tool_call(&held) {
                             holding = false;
-                            renderer.assistant_delta(&std::mem::take(&mut held));
+                            renderer
+                                .borrow_mut()
+                                .assistant_delta(&std::mem::take(&mut held));
                         }
                     },
                 );
@@ -1705,6 +1718,21 @@ impl Agent {
                     );
                 }
                 let Some(stated) = stated_window(&e.to_string()) else {
+                    // A model that cannot see refuses the whole request, and
+                    // the image is stored, so every later turn would fail the
+                    // same way. Send the step once more without the images.
+                    if !images_refused
+                        && self.messages.iter().any(Message::has_images)
+                        && crate::image_input::refuses_images(&e.to_string())
+                    {
+                        images_refused = true;
+                        eprintln!("zorp-agent: the provider refused the images: {e}");
+                        self.renderer.notice(
+                            "The model did not accept the attached image, so this was sent \
+                             without it. Pick a model that reads images to have it looked at.",
+                        );
+                        continue;
+                    }
                     break 'run Outcome::Error(e);
                 };
                 // The raw refusal stays on stderr, where the workspace says
@@ -1769,7 +1797,7 @@ impl Agent {
                 // A bare nudge rarely broke a loop: the looping reasoning is
                 // not sent back, so the model rebuilt the same thoughts from
                 // the same context. Quoting the line it kept repeating names
-                // the step it was circling. See ADR 0177.
+                // the step it was circling. See ADR 0180.
                 let nudge = match msg
                     .reasoning_content
                     .as_deref()
@@ -4255,6 +4283,70 @@ mod tests {
         assert!(a.messages[1].has_images());
     }
 
+    /// A model with no eyes: it refuses any request that carries an image.
+    #[derive(Clone, Default)]
+    struct Blind {
+        sent: Arc<Mutex<Vec<Value>>>,
+    }
+    impl Model for Blind {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
+        }
+        fn complete(
+            &self,
+            messages: &[Message],
+            _tools: &[Value],
+        ) -> Result<AssistantMessage, BoxErr> {
+            let body = crate::model::messages_to_body("m", messages);
+            self.sent.lock().unwrap().push(body);
+            if messages.iter().any(Message::has_images) {
+                return Err(
+                    "u: status code 404: No endpoints found that support image input".into(),
+                );
+            }
+            Ok(text("read the path instead"))
+        }
+    }
+
+    /// The image is in the transcript for good, so without this every later
+    /// turn of the conversation would fail the way the first did.
+    #[test]
+    fn a_model_that_refuses_images_is_asked_again_without_them() {
+        let model = Blind::default();
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let mut a = Agent::new(
+            Box::new(model.clone()),
+            "sys",
+            10,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .with_renderer(Box::new(ContextRenderer {
+            notices: notices.clone(),
+            ..ContextRenderer::default()
+        }));
+        let outcome = a.run_multimodal(vec![
+            ContentPart::Text("look".into()),
+            ContentPart::File {
+                path: "scratch/attachments/a.png".into(),
+            },
+            ContentPart::Image {
+                data: vec![1],
+                mime_type: "image/png".into(),
+            },
+        ]);
+
+        assert!(matches!(outcome, Outcome::Complete(_)));
+        let sent = model.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        let second = sent[1].to_string();
+        assert!(second.contains("scratch/attachments/a.png"), "{second}");
+        assert!(second.contains("does not accept images"), "{second}");
+        assert!(notices.lock().unwrap()[0].contains("did not accept"));
+        assert!(a.messages[1].has_images(), "the stored message was changed");
+    }
+
     #[test]
     fn model_error_stops_renderer_working_state() {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -4865,6 +4957,7 @@ mod tests {
             _tools: &[Value],
             _options: &crate::reasoning::CompletionOptions,
             _cancel: Option<&CancelToken>,
+            _on_wait: &mut dyn FnMut(&str),
             on_delta: &mut dyn FnMut(&str),
         ) -> Result<ModelCompletion, BoxErr> {
             let completion = self.0.pop()?;
@@ -4873,6 +4966,53 @@ mod tests {
             }
             Ok(completion)
         }
+    }
+
+    /// A model that sits out a wait before it answers.
+    #[derive(Clone)]
+    struct Waits(Scripted);
+    impl Model for Waits {
+        fn clone_box(&self) -> Box<dyn Model> {
+            Box::new(self.clone())
+        }
+        fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[Value],
+        ) -> Result<AssistantMessage, BoxErr> {
+            self.0.complete(messages, tools)
+        }
+        fn complete_streaming(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _options: &crate::reasoning::CompletionOptions,
+            _cancel: Option<&CancelToken>,
+            on_wait: &mut dyn FnMut(&str),
+            _on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ModelCompletion, BoxErr> {
+            on_wait("trying again in 40s");
+            self.0.pop()
+        }
+    }
+
+    #[test]
+    fn a_models_wait_reaches_the_person_as_a_notice() {
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let mut a = Agent::new(
+            Box::new(Waits(Scripted::new(vec![text("done")]))),
+            "sys",
+            10,
+            PathBuf::from("."),
+            cancel_token(),
+            ApprovalMode::NonInteractive,
+        )
+        .with_renderer(Box::new(ContextRenderer {
+            notices: notices.clone(),
+            ..Default::default()
+        }));
+        assert!(matches!(a.run("hi"), Outcome::Complete(_)));
+        assert_eq!(*notices.lock().unwrap(), ["trying again in 40s"]);
     }
 
     /// The gate one character at a time: a call split across deltas is never
@@ -6166,6 +6306,20 @@ mod tests {
                 "{forbidden} is registered as a tool: {names:?}"
             );
         }
+    }
+
+    /// A person attaches a file to their own message. A model cannot: an
+    /// attachment is shown as something the person sent.
+    #[test]
+    fn no_tool_attaches_a_file_to_a_message() {
+        let a = agent(Scripted::new(vec![])).register_builtins_filtered(None);
+        let names = a.tool_names();
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.contains("attach") || n.contains("upload")),
+            "a tool attaches files: {names:?}"
+        );
     }
 
     /// Clearing data is a person's decision every time.

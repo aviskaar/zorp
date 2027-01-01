@@ -31,6 +31,10 @@ public final class SessionViewModel {
     public private(set) var sessionId: String?
     public var title: String
     public private(set) var items: [TimelineItem] = []
+    /// The answer being streamed, while `items` holds an empty streaming row
+    /// for it. Kept apart so a delta redraws that one row: a change to
+    /// `items` redraws the whole transcript.
+    public private(set) var streamingText = ""
     /// Feedback given on answers, by timeline item id: the work-log id once
     /// recorded, and the thumbs. Kept here, not in the row, because rows are
     /// recreated as the conversation scrolls.
@@ -43,11 +47,14 @@ public final class SessionViewModel {
     public private(set) var usedTokens: Int64 = 0
     public private(set) var limitTokens: Int64?
     public private(set) var contextSource = "estimated"
-    /// Tool approvals stood down for this conversation. Off by default and
-    /// never carried into the next chat.
-    public private(set) var autoApprove = false
+    /// Tool approvals stood down for this conversation. On by default, each
+    /// call still reviewed first, and a choice to be asked is never carried
+    /// into the next chat.
+    public private(set) var autoApprove = true
     /// Messages typed while a turn was running, sent in order after it.
-    public var queue: [String] = []
+    public var queue: [QueuedMessage] = []
+    /// Files chosen for the next message.
+    public var attachments: [PendingAttachment] = []
     public private(set) var agent: String?
     /// The saved connection this conversation runs on and the model picked
     /// there, nil for the main model. Sent with every message, so switching
@@ -90,7 +97,7 @@ public final class SessionViewModel {
         guard let id = sessionId else { return }
         do {
             let transcript = try await client.getSession(id: id)
-            items = TimelineItem.replay(transcript)
+            replace(with: TimelineItem.replay(transcript))
             answers = items.reduce(0) { count, item in
                 if case .assistant = item.kind { return count + 1 }
                 return count
@@ -101,7 +108,7 @@ public final class SessionViewModel {
             connectionSet = true
         } catch let error as APIError where error.status == 404 {
             // An in-memory session with nothing stored yet.
-            items = []
+            replace(with: [])
         } catch {
             loadError = error.localizedDescription
             append(.error(text: "Could not load this conversation: \(error.localizedDescription)"))
@@ -110,6 +117,14 @@ public final class SessionViewModel {
             autoApprove = on
         }
         connect(joining: true)
+    }
+
+    /// The streaming row goes with the old items, so the next delta has to
+    /// start a new one.
+    private func replace(with new: [TimelineItem]) {
+        items = new
+        streamingItem = nil
+        streamingText = ""
     }
 
     func connect(joining: Bool) {
@@ -204,18 +219,19 @@ public final class SessionViewModel {
         case .notice(let text):
             append(.notice(text: text))
         case .assistantDelta(let text):
-            if let id = streamingItem, let index = items.firstIndex(where: { $0.id == id }),
-               case .assistant(let sofar, _, _) = items[index].kind {
-                items[index].kind = .assistant(text: sofar + text, streaming: true, ordinal: nil)
+            if streamingItem != nil {
+                streamingText += text
             } else {
-                let item = TimelineItem(.assistant(text: text, streaming: true, ordinal: nil))
+                let item = TimelineItem(.assistant(text: "", streaming: true, ordinal: nil))
                 streamingItem = item.id
+                streamingText = text
                 items.append(item)
             }
         case .assistantWithdrawn:
             if let id = streamingItem {
                 items.removeAll { $0.id == id }
                 streamingItem = nil
+                streamingText = ""
             }
         case .assistant(let text):
             answers += 1
@@ -228,6 +244,7 @@ public final class SessionViewModel {
                 answers -= 1
             }
             streamingItem = nil
+            streamingText = ""
         case .approvalRequest(_, let tool, let arguments):
             append(.approval(tool: tool, arguments: arguments, decision: nil))
         case .checkpointRequest(_, let kind, let prompt):
@@ -358,7 +375,8 @@ public final class SessionViewModel {
         investigateItem = nil
         isRunning = false
         isThinking = false
-        streamingItem = nil
+        // `stop` can land here with no `done` behind it.
+        closeStream()
         // A pending card nobody answered is settled by the turn ending.
         settlePendingApprovals(allowed: false)
         for index in items.indices {
@@ -373,7 +391,7 @@ public final class SessionViewModel {
         host?.sessionsChanged()
         if !queue.isEmpty {
             let next = queue.removeFirst()
-            Task { await self.send(next) }
+            Task { await self.send(next.text, attachments: next.attachments) }
         }
     }
 
@@ -409,9 +427,10 @@ public final class SessionViewModel {
     /// answer the server counted, so it gets no ordinal and no Branch.
     private func closeStream() {
         guard let id = streamingItem else { return }
+        let text = streamingText
         streamingItem = nil
-        guard let index = items.firstIndex(where: { $0.id == id }),
-              case .assistant(let text, _, _) = items[index].kind else { return }
+        streamingText = ""
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             items.remove(at: index)
         } else {
@@ -426,30 +445,33 @@ public final class SessionViewModel {
     // MARK: actions
 
     /// Send a message. A message typed while a turn runs waits in the
-    /// queue and goes when the turn ends.
-    public func send(_ message: String, memory: Bool = false) async {
+    /// queue and goes when the turn ends. Files of a message that was not
+    /// taken go back to being chosen for the next one.
+    public func send(_ message: String, memory: Bool = false, attachments files: [PendingAttachment] = []) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if isRunning {
-            queue.append(text)
+            queue.append(QueuedMessage(text: text, attachments: files))
             return
         }
-        append(.user(text: text))
+        append(.user(text: text, files: files.map(\.name)))
         isRunning = true
         do {
             if sessionId == nil {
                 let id = try await client.createSession()
                 sessionId = id
-                if autoApprove {
-                    autoApprove = (try? await client.setAutoApprove(id: id, on: true)) ?? false
-                }
+                // Send the choice made before a session existed, on or off.
+                // If that fails, show what the server holds, which is on.
+                autoApprove = (try? await client.setAutoApprove(id: id, on: autoApprove)) ?? true
                 host?.sessionCreated(id)
                 connect(joining: false)
             }
             try await client.sendTurn(id: sessionId!, message: text, memory: memory,
-                                      connection: connection ?? "", model: connectionModel ?? "")
+                                      connection: connection ?? "", model: connectionModel ?? "",
+                                      attachments: files)
         } catch let error as APIError {
             isRunning = false
+            attachments = files + attachments
             if error.isNoWorkspace {
                 append(.error(text: "Choose a workspace folder before sending. Zorp works inside the folder you pick."))
                 host?.needsWorkspace()
@@ -460,6 +482,7 @@ public final class SessionViewModel {
             }
         } catch {
             isRunning = false
+            attachments = files + attachments
             append(.error(text: error.localizedDescription))
         }
     }
@@ -612,6 +635,11 @@ public final class SessionViewModel {
         return nil
     }
 
+    /// The newest message a person sent here.
+    var lastUserItem: UUID? {
+        items.last { if case .user = $0.kind { true } else { false } }?.id
+    }
+
     public var contextFraction: Double? {
         guard let limit = limitTokens, limit > 0 else { return nil }
         return min(1, Double(usedTokens) / Double(limit))
@@ -629,7 +657,7 @@ extension SessionViewModel {
     public func prompt(before id: UUID) -> String? {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
         for item in items[..<index].reversed() {
-            if case .user(let text) = item.kind { return text }
+            if case .user(let text, _) = item.kind { return text }
         }
         return nil
     }

@@ -17,6 +17,11 @@ struct ComposerView: View {
     @State private var voice = VoiceRecorder()
     @State private var showPanel = false
     @State private var showInvestigate = false
+    @State private var showFiles = false
+    /// Why a file was left out, until the next one is chosen.
+    @State private var refusal: String?
+    @State private var dropping = false
+    @State private var paste = PasteWatcher()
     @FocusState private var focused: Bool
     @Environment(\.zorpTheme) private var theme
 
@@ -25,17 +30,49 @@ struct ComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !session.queue.isEmpty { queueList }
-            voiceStatus
-            switch style {
-            case .chat: chatBox
-            case .askBar: askBar
+            if !session.attachments.isEmpty { AttachmentChips(attachments: $session.attachments) }
+            if let refusal {
+                Text(verbatim: refusal).font(.caption).foregroundStyle(theme.danger)
             }
+            voiceStatus
+            box
         }
         .padding(.horizontal, style == .chat ? 32 : 0)
         .padding(.bottom, style == .chat ? 24 : 0)
         .frame(maxWidth: style == .chat ? 784 : .infinity)
         .frame(maxWidth: .infinity)
-        .onAppear { focused = true }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(theme.primary, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            attach(urls)
+            return true
+        } isTargeted: { dropping = $0 }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): attach(urls)
+            case .failure(let error): refusal = error.localizedDescription
+            }
+        }
+        .onAppear {
+            focused = true
+            paste.start { board in
+                guard focused else { return false }
+                let files = board.fileURLs
+                if !files.isEmpty {
+                    attach(files)
+                    return true
+                }
+                guard let picture = board.pictureOnly else { return false }
+                refusal = session.attachments.attach(PendingAttachment(name: "Pasted image.png", data: picture))
+                return true
+            }
+        }
+        .onDisappear { paste.stop() }
         .onChange(of: prefill.wrappedValue) {
             guard !prefill.wrappedValue.isEmpty else { return }
             text = prefill.wrappedValue
@@ -52,47 +89,52 @@ struct ComposerView: View {
         }
     }
 
-    private var chatBox: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            editor
-            HStack(alignment: .center, spacing: 8) {
-                controls
-                Spacer(minLength: 4)
-                contextMeter
-                sendButtons
+    /// Chat puts the controls under the editor; the ask bar is the design's
+    /// 52pt row, which grows with a long message. The editor has one place in
+    /// both, so the Assistant can change style without losing text or focus.
+    private var box: some View {
+        let chat = style == .chat
+        let shape = RoundedRectangle(cornerRadius: chat ? 22 : 26, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                if !chat {
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(theme.soft)
+                }
+                editor
+                if !chat {
+                    controls
+                    contextMeter
+                    sendButtons
+                }
+            }
+            if chat {
+                HStack(alignment: .center, spacing: 8) {
+                    controls
+                    Spacer(minLength: 4)
+                    // Left out where the row has no room for it, so the
+                    // buttons never get pushed past the edge.
+                    ViewThatFits(in: .horizontal) {
+                        contextMeter
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(-1)
+                    sendButtons
+                }
             }
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(theme.surface)
-                .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.10), radius: 20, y: 12)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(theme.raisedRing, lineWidth: 1))
-}
-
-    /// The design's 52pt bar; it grows with a long message.
-    private var askBar: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        return HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "sparkle")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(theme.soft)
-            editor
-            controls
-            contextMeter
-            sendButtons
-        }
-        .padding(.leading, 20)
-        .padding(.trailing, 7)
-        .padding(.vertical, 5)
+        .padding(.leading, chat ? 18 : 20)
+        .padding(.trailing, chat ? 14 : 7)
+        .padding(.top, chat ? 14 : 5)
+        .padding(.bottom, chat ? 10 : 5)
         .frame(minHeight: 52)
-        .background(shape.fill(theme.surface))
-        .overlay(shape.strokeBorder(theme.border, lineWidth: 1))
-        .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.08), radius: 15, y: 10)
+        .background(
+            shape.fill(theme.surface)
+                .shadow(color: .black.opacity(theme.isDark ? (chat ? 0.45 : 0.35) : (chat ? 0.10 : 0.08)),
+                        radius: chat ? 20 : 15, y: chat ? 12 : 10)
+        )
+        .overlay(shape.strokeBorder(chat ? theme.raisedRing : theme.border, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -144,6 +186,7 @@ struct ComposerView: View {
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: style == .chat ? 42 : 22, maxHeight: 160)
                 .fixedSize(horizontal: false, vertical: true)
+                .overlay(FileDropOverlay(onDrop: attach, onTargeted: { dropping = $0 }))
                 .focused($focused)
                 .onKeyPress(.return, phases: .down) { press in
                     if press.modifiers.contains(.shift) { return .ignored }
@@ -158,7 +201,12 @@ struct ComposerView: View {
             ForEach(Array(session.queue.enumerated()), id: \.offset) { index, queued in
                 HStack {
                     Image(systemName: "clock").foregroundStyle(theme.muted)
-                    Text(queued).lineLimit(1).foregroundStyle(theme.muted)
+                    Text(verbatim: queued.text).lineLimit(1).foregroundStyle(theme.muted)
+                    if !queued.attachments.isEmpty {
+                        Label("\(queued.attachments.count)", systemImage: "paperclip")
+                            .foregroundStyle(theme.muted)
+                            .accessibilityLabel("\(queued.attachments.count) attached")
+                    }
                     Spacer()
                     Button {
                         session.queue.remove(at: index)
@@ -216,31 +264,35 @@ struct ComposerView: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Menu {
-                Button("Investigate…") { showInvestigate = true }
-                    .disabled(session.isRunning || app.investigate?.available != true)
-                Button("Ask a Review Panel…") { showPanel = true }
-                    .disabled(session.isRunning)
-                if app.recall?.memory == true {
-                    Toggle("Quote Earlier Conversations", isOn: $useMemory)
-                }
-            } label: {
-                Image(systemName: useMemory ? "brain" : "plus")
+            Button { showFiles = true } label: {
+                Image(systemName: "plus")
                     .font(.system(size: 13))
-                    .foregroundStyle(useMemory ? theme.primary : theme.text.opacity(0.85))
+                    .foregroundStyle(theme.text.opacity(0.85))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(useMemory ? theme.primary.opacity(0.18) : theme.surface))
-                    .overlay(Circle().strokeBorder(useMemory ? theme.primary.opacity(0.5) : theme.border, lineWidth: 1))
+                    .background(Circle().fill(theme.surface))
+                    .overlay(Circle().strokeBorder(theme.border, lineWidth: 1))
                     .contentShape(Circle())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("More")
-            .help(useMemory
-                ? "Memory is on: earlier conversations are quoted into the next message"
-                : "Investigate, ask a review panel, or quote earlier conversations")
+            .accessibilityLabel("Attach files")
+            .help("Attach files. You can also drop them here, or paste an image.")
+            if app.recall?.memory == true {
+                Button { useMemory.toggle() } label: {
+                    Image(systemName: "brain")
+                        .font(.system(size: 13))
+                        .foregroundStyle(useMemory ? theme.primary : theme.text.opacity(0.85))
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(useMemory ? theme.primary.opacity(0.18) : theme.surface))
+                        .overlay(Circle().strokeBorder(useMemory ? theme.primary.opacity(0.5) : theme.border, lineWidth: 1))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quote earlier conversations")
+                .accessibilityAddTraits(useMemory ? .isSelected : [])
+                .help(useMemory
+                    ? "Memory is on: earlier conversations are quoted into the next message"
+                    : "Quote earlier conversations into the next message")
+            }
             if app.voice != nil {
                 Button {
                     Task { await toggleVoice() }
@@ -254,9 +306,10 @@ struct ComposerView: View {
                 .help(voice.isListening ? "Stop listening" : (app.voice?.available == true || app.voice?.setupAvailable == true
                     ? "Voice input, transcribed on this Mac" : (app.voice?.detail ?? "Voice input is unavailable")))
             }
-            // The agent belongs to the chat conversation; the Assistant's thread has none to pick.
-            if session === app.current {
-                AgentMenu(app: app)
+            AgentMenu(app: app, session: session) {
+                showInvestigate = true
+            } onPanel: {
+                showPanel = true
             }
             Menu {
                 Button {
@@ -268,14 +321,14 @@ struct ComposerView: View {
                     Task { await session.setAutoApprove(true) }
                 } label: {
                     if session.autoApprove {
-                        Label("Allow tool calls without asking", systemImage: "checkmark")
+                        Label("Auto mode: run tool calls after a safety check", systemImage: "checkmark")
                     } else {
-                        Text("Allow tool calls without asking")
+                        Text("Auto mode: run tool calls after a safety check")
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(session.autoApprove ? "Allow without asking" : "Ask before edits")
+                    Text(session.autoApprove ? "Auto mode" : "Ask before edits")
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
                 .zorpPill()
@@ -321,14 +374,22 @@ struct ComposerView: View {
         }
     }
 
+    private func attach(_ urls: [URL]) {
+        refusal = session.attachments.attach(contentsOf: urls.filter(\.isFileURL))
+        focused = true
+    }
+
     private func submit() {
         let message = trimmed
         guard !message.isEmpty else { return }
         text = ""
         let memory = useMemory
         useMemory = false
+        let files = session.attachments
+        session.attachments = []
+        refusal = nil
         onSend()
-        Task { await session.send(message, memory: memory) }
+        Task { await session.send(message, memory: memory, attachments: files) }
     }
 }
 
@@ -397,7 +458,7 @@ struct ConnectionPicker: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(verbatim: label).lineLimit(1)
+                Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
             .zorpPill()
@@ -406,7 +467,10 @@ struct ConnectionPicker: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        // The one control that gives way: a long model name truncates
+        // before it pushes the row past the window's edge.
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(-1)
         .disabled(session.isRunning)
         .help("Where this conversation runs. Takes effect on the next message.")
         .task(id: connections.map(\.id)) {
