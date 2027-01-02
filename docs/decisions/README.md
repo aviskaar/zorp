@@ -11,6 +11,7 @@ To add one, copy the last file, take the next number, and add a row below.
 
 | # | Date | Decision | Status |
 |---|------|----------|--------|
+| 0181 | 2027-01-02 | [RL Studio changes a model Ollama serves in place](0181-rl-studio-changes-an-ollama-model-in-place.md) | accepted |
 | 0180 | 2026-12-30 | [A reply whose reasoning loops is stopped](0180-a-reply-whose-reasoning-loops-is-stopped.md) | accepted |
 | 0179 | 2026-12-30 | [A rate limited free model is waited for, in view, for up to five minutes](0179-a-rate-limited-free-model-is-waited-for.md) | accepted |
 | 0178 | 2026-12-30 | [The Assistant thread keeps a running summary, for the person only](0178-the-assistant-thread-keeps-a-running-summary.md) | accepted |

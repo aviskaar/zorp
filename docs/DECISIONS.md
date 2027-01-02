@@ -9,6 +9,7 @@ This table maps each date to its record so those references still resolve.
 
 | Date | Record |
 |------|--------|
+| 2027-01-02 | [0181](decisions/0181-rl-studio-changes-an-ollama-model-in-place.md) RL Studio changes a model Ollama serves in place |
 | 2026-12-30 | [0180](decisions/0180-a-reply-whose-reasoning-loops-is-stopped.md) A reply whose reasoning loops is stopped |
 | 2026-12-30 | [0179](decisions/0179-a-rate-limited-free-model-is-waited-for.md) A rate limited free model is waited for, in view, for up to five minutes |
 | 2026-12-30 | [0178](decisions/0178-the-assistant-thread-keeps-a-running-summary.md) The Assistant thread keeps a running summary, for the person only |
