@@ -909,7 +909,16 @@ resulting artifact, deliver it in the right form.
   Fine-tune execution needs Apple Silicon, so its Rust plumbing is tested at
   the manifest level and the run itself is verified on Metal. Run `cargo test
   -p zorp-train` and `cargo test -p zorp-web --features train` whenever it
-  changes.
+  changes. `python/ollama_weights.py` (ADR 0181) changes a model Ollama
+  serves in place: `link` exposes its blobs to MLX, `merge` adds a LoRA into
+  its BF16 tensors and `import` swaps in the tensors a fine-tuned checkpoint
+  changed, each writing a new manifest that reuses every other blob byte for
+  byte. Only BF16 tensors of unchanged shape may change, so quantized
+  experts are never requantized, and nothing is deleted.
+  `python/inkling2_train.py` makes mlx-vlm's Inkling 2 trainable; memory,
+  not code, is what stops a 64 GB Mac training it. Run
+  `python -m pytest zorp-train/python/test_ollama_weights.py` (numpy and
+  pytest) whenever it changes.
 - The Assistant (`zorp-agent/src/assistant.rs`, `zorp-web/src/assistant.rs`,
   the Mac app's Assistant mode, ADR 0159) is one long conversation on the
   fixed session id `assistant`, left out of the sidebar, with a task list,
