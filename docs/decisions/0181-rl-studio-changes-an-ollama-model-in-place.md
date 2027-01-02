@@ -45,6 +45,14 @@ stay the same bytes.
   reasoning efforts. So training rows rendered with the template match what
   Ollama feeds the model.
 
+- `import` on caveman-so/caveling-2-mini, a published Inkling 2 Mini
+  fine-tune: 168 BF16 attention tensors changed (7 kinds in each of 24
+  layers), the other 1,076 tensors, experts included, equal Ollama's bytes,
+  none refused. That is what its model card says it changed. Ollama packs
+  each expert weight with its scale in one blob and labels the bytes
+  differently from the checkpoint (U32 and U8 against U8 and F8_E4M3), so
+  `import` compares tensors by name and by bytes, one at a time.
+
 ## Training Inkling here is not solved
 
 `inkling2_train.py` makes mlx-vlm's Inkling 2 trainable: its attention mask

@@ -123,6 +123,27 @@ def test_import_refuses_a_changed_quantized_tensor(store, tmp_path):
         store.manifest("ft")
 
 
+def test_import_reads_packed_blobs_and_ignores_dtype_labels(store, tmp_path):
+    # Ollama packs a quantized weight with its scale; the checkpoint labels
+    # the same bytes differently. Equal bytes are unchanged.
+    scale = np.arange(4, dtype=np.uint8).tobytes()
+    d, n = store.put(safetensor({
+        "q.weight": ("U32", [1, 1], np.array([7], np.uint32).tobytes()),
+        "q.weight_scale": ("U8", [4], scale),
+    }))
+    m = store.manifest("base")
+    m["layers"].append({"mediaType": ow.TENSOR, "digest": d, "size": n, "name": "q.weight"})
+    store.write_model(m, "packed")
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    (ckpt / "model.safetensors").write_bytes(safetensor({
+        "q.weight": ("U8", [4], np.array([7], np.uint32).tobytes()),
+        "q.weight_scale": ("F8_E4M3", [4], scale),
+    }))
+    changed, _, summary = ow.import_checkpoint(store, "packed", str(ckpt), "ft")
+    assert changed == 0 and summary["same"] == 2 and not summary["refused"]
+
+
 def test_link_skips_the_drafter_and_keeps_config_names(store, tmp_path):
     out = tmp_path / "linked"
     assert ow.link(store, "base", out) == 2

@@ -69,16 +69,23 @@ def blob_bytes(name, meta, raw, header_len):
     return struct.pack("<Q", len(h)) + h + raw
 
 
-def read_safetensors(path):
-    """All tensors of a safetensors file as {name: (meta, raw bytes)}."""
+def index_safetensors(path):
+    """Where each tensor of a safetensors file is: {name: (meta, path, offset, length)}."""
     header, start = read_header(path)
-    out = {}
+    return {n: (m, path, start + m["data_offsets"][0], m["data_offsets"][1] - m["data_offsets"][0])
+            for n, m in header.items()}
+
+
+def read_raw(entry):
+    _, path, offset, length = entry
     with open(path, "rb") as f:
-        for name, meta in header.items():
-            a, b = meta["data_offsets"]
-            f.seek(start + a)
-            out[name] = (meta, f.read(b - a))
-    return out
+        f.seek(offset)
+        return f.read(length)
+
+
+def read_safetensors(path):
+    """All tensors of a (small) safetensors file as {name: (meta, raw bytes)}."""
+    return {n: (e[0], read_raw(e)) for n, e in index_safetensors(path).items()}
 
 
 def as_float32(meta, raw):
@@ -225,24 +232,41 @@ def merge(store, model, adapter, scale, new_model, tensor_name=inkling2_tensor):
     return replace_tensors(store, model, new_model, new_values)
 
 
+def tensors_by_name(store, manifest):
+    """Where every tensor in a model's blobs is, by name (see index_safetensors).
+
+    Most blobs hold one tensor; Ollama packs a quantized weight and its scale
+    into one blob. Nothing is read until asked for, so a 20 GB model is
+    compared one tensor at a time.
+    """
+    out = {}
+    for layer in manifest["layers"]:
+        if layer["mediaType"] == TENSOR:
+            out.update(index_safetensors(store.blob(layer["digest"])))
+    return out
+
+
 def import_checkpoint(store, model, checkpoint_dir, new_model):
     """Swap in the tensors a fine-tuned checkpoint changed; refuse if more changed than BF16 weights.
 
-    Returns (changed, manifest digest, summary dict).
+    A tensor whose bytes are equal counts as unchanged even when the two files
+    label them differently: a Hugging Face checkpoint stores NVFP4 weights as
+    U8 and scales as F8_E4M3 where Ollama says U32 and U8. Returns (changed,
+    manifest digest, summary dict).
     """
-    manifest = store.manifest(model)
-    ours = {l.get("name"): l for l in manifest["layers"] if l["mediaType"] == TENSOR}
+    ours = tensors_by_name(store, store.manifest(model))
     files = sorted(Path(checkpoint_dir).glob("model*.safetensors"))
     if not files:
         raise FileNotFoundError(f"no model*.safetensors in {checkpoint_dir}")
     same, new_values, refused, absent = 0, {}, [], []
     for f in files:
-        for name, (meta, raw) in read_safetensors(f).items():
+        for name, entry in index_safetensors(f).items():
             if name not in ours:
                 absent.append(name)
                 continue
-            _, ometa, oraw, _ = read_blob(store.blob(ours[name]["digest"]))
-            if ometa["dtype"] == meta["dtype"] and ometa["shape"] == meta["shape"] and oraw == raw:
+            meta, ometa = entry[0], ours[name][0]
+            raw = read_raw(entry)
+            if entry[3] == ours[name][3] and read_raw(ours[name]) == raw:
                 same += 1
             elif meta["dtype"] == "BF16" and ometa["dtype"] == "BF16" and ometa["shape"] == meta["shape"]:
                 new_values[name] = np.frombuffer(raw, dtype=np.uint16).reshape(meta["shape"])
